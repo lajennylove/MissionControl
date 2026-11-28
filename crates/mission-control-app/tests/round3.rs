@@ -194,9 +194,14 @@ async fn posts_dates_saves_authors_and_counts(client: &Client, db: &Database) {
         &[("title", "Seconds"), ("status", "publish")],
     )
     .await;
+    // PostgreSQL does not take text for a timestamp column: cast it in SQL.
+    let stamp = match db.driver() {
+        orbit_orm::Driver::Postgres => "CAST(CAST(? AS TEXT) AS TIMESTAMP)",
+        _ => "?",
+    };
     raw::execute(
         db,
-        "UPDATE posts SET published_at = ? WHERE id = ?",
+        &format!("UPDATE posts SET published_at = {stamp} WHERE id = ?"),
         &["2026-11-20 02:43:22".into(), id.into()],
     )
     .await
