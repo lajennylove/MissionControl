@@ -4,7 +4,8 @@
  *
  * - A hierarchical taxonomy (`tax_<taxonomy>`, with `new_<taxonomy>`): the category checklist,
  *   a tree of checkboxes (the choices are listed in tree order, a child's label indented by three
- *   no-break spaces per level), with "+ Add New Category" at the bottom. A category added there
+ *   no-break spaces per level), with "+ Add New Category" at the bottom (the taxonomy's own
+ *   `add_new_item` label: "+ Add New Genre" for a Genre taxonomy). A category added there
  *   shows checked at the top of the list and is created by the save.
  * - A flat taxonomy (`tax_<taxonomy>`, with `tax_input_<taxonomy>`): the tags box, a text box
  *   where tags are typed separated by commas, with the existing tags suggested, and the post's
@@ -146,7 +147,14 @@
       });
     }
 
-    var toggle = button('+ Add New Category', 'mc-terms-toggle');
+    // The taxonomy's own words: the label of the new terms' field is its `add_new_item`
+    // ("Add New Category", "Add New Genre"), and its singular name makes "New Genre Name".
+    var addNewLabel = newWrap.querySelector('label');
+    var addNew = (addNewLabel && addNewLabel.textContent.trim()) || 'Add New Category';
+    var singular = /^Add New (.+)$/i.exec(addNew);
+    var newName = singular ? 'New ' + singular[1] + ' Name' : 'New Category Name';
+
+    var toggle = button('+ ' + addNew, 'mc-terms-toggle');
     toggle.setAttribute('aria-expanded', 'false');
     var form = document.createElement('div');
     form.className = 'mc-terms-add';
@@ -154,8 +162,8 @@
     var text = document.createElement('input');
     text.type = 'text';
     text.className = 'ig-input';
-    text.setAttribute('aria-label', 'New Category Name');
-    var add = button('Add New Category', 'ig-btn ig-btn-outline');
+    text.setAttribute('aria-label', newName);
+    var add = button(addNew, 'ig-btn ig-btn-outline');
     form.appendChild(text);
     form.appendChild(add);
 

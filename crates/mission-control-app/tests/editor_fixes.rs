@@ -32,3 +32,62 @@ fn the_install_buttons_keep_their_text_on_one_line() {
         "{finished}"
     );
 }
+
+// Item 7: a custom taxonomy's box uses the taxonomy's own labels.
+
+use ignite_panel::ignite_core::RuntimeResource;
+use mission_control_core::types::{
+    Origin, PostTypeDef, Registry, Support, TaxonomyDef, post_type_resource,
+};
+
+/// A public Books type with a hierarchical Genre taxonomy attached to it.
+fn books_with_genres() -> (PostTypeDef, Registry) {
+    let def = PostTypeDef {
+        public: true,
+        supports: vec![Support::Title, Support::Editor],
+        ..PostTypeDef::new("book", "Books", "Book")
+    };
+    let genre = TaxonomyDef {
+        hierarchical: true,
+        origin: Origin::Code,
+        ..TaxonomyDef::new("genre", &["book"], "Genres", "Genre")
+    };
+    let registry = Registry::default();
+    registry.register(genre).unwrap();
+    (def, registry)
+}
+
+fn label_of<'a>(resource: &'a RuntimeResource, name: &str) -> &'a str {
+    &resource
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("the form has a `{name}` field"))
+        .label
+}
+
+#[test]
+fn the_genre_box_is_labelled_with_the_taxonomys_singular_name() {
+    let (def, registry) = books_with_genres();
+    let resource = post_type_resource(&def, &registry);
+    assert_eq!(label_of(&resource, "tax_genre"), "Genres");
+    // The text field of the new terms carries `add_new_item`: the box's link and button.
+    assert_eq!(label_of(&resource, "new_genre"), "Add New Genre");
+
+    // The script reads that label instead of a fixed "Category".
+    let script = repository_file("assets/editor/terms.js");
+    assert!(script.contains("newWrap.querySelector('label')"), "{script}");
+    assert!(script.contains("button('+ ' + addNew,"), "{script}");
+    assert!(!script.contains("button('+ Add New Category'"), "{script}");
+    assert!(!script.contains("setAttribute('aria-label', 'New Category Name')"));
+}
+
+#[test]
+fn the_category_box_keeps_wordpresss_words() {
+    let def = mission_control_core::types::builtin_post_types()
+        .into_iter()
+        .find(|def| def.slug == "post")
+        .unwrap();
+    let resource = post_type_resource(&def, &Registry::default());
+    assert_eq!(label_of(&resource, "new_category"), "Add New Category");
+}
