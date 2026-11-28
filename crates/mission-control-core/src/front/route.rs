@@ -2,7 +2,8 @@
 //! [`permalink`]. It follows WordPress's two steps:
 //!
 //! 1. The rewrite rules (`WP_Rewrite`, `WP::parse_request`) read the path into query variables,
-//!    in WordPress's order: the category and tag bases, custom post types, the root
+//!    in WordPress's order: the category and tag bases, the custom taxonomies' bases (when the
+//!    registry is known, see [`ArchiveRules::with_taxonomies`]), custom post types, the root
 //!    (`/page/2/`), `search/`, `author/`, the date archives, then the posts and pages. Variables
 //!    in the query string win over the path's, as `$_GET` does.
 //! 2. The query (`WP_Query::parse_query`, `get_posts` and `WP::handle_404`) turns the variables
@@ -126,6 +127,14 @@ pub enum Archive {
     Category(Term),
     /// The posts of a tag (`is_tag`).
     Tag(Term),
+    /// The posts of a term of a custom taxonomy (`is_tax`), such as `genre` and `fiction`, and
+    /// of the terms under it.
+    Taxonomy {
+        /// The term; its `taxonomy` is the taxonomy's name.
+        term: Term,
+        /// The post types listed: the taxonomy's own (`object_type`).
+        post_types: Vec<String>,
+    },
     /// The posts of an author (`is_author`), by user id.
     Author(i64),
 }
@@ -201,6 +210,63 @@ pub struct ArchiveRules {
     pub with_archive: Vec<(String, String)>,
     /// The types the registry knows that have none.
     pub without_archive: Vec<String>,
+    /// The custom taxonomies with term archives (`is_tax`), as the registry knows them. Empty
+    /// when the registry is not known: no custom taxonomy has an archive then.
+    pub taxonomies: Vec<TaxonomyRule>,
+}
+
+/// How a custom taxonomy's term archives are reached: `register_taxonomy`'s `rewrite` and
+/// `query_var`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaxonomyRule {
+    /// The taxonomy, for its terms and its post types.
+    pub taxonomy: Taxonomy,
+    /// The singular label ("Genre"), for the archive's title.
+    pub label: String,
+    /// The permalink base (`rewrite.slug`, or the taxonomy's name), or `None` without
+    /// permalinks (`rewrite` is false).
+    pub path: Option<String>,
+    /// Whether the base comes after the permalink structure's front (`rewrite.with_front`).
+    pub with_front: bool,
+    /// Whether a term's path holds its ancestors (`rewrite.hierarchical`).
+    pub nested: bool,
+    /// The query variable that names a term (`?genre=fiction`): `query_var`, the taxonomy's name
+    /// when it is not set, or `None` when it is false.
+    pub query_var: Option<String>,
+}
+
+impl TaxonomyRule {
+    /// The rule of the taxonomy `def`, or `None` when its archives are not served
+    /// (`publicly_queryable`, or `public`, is off).
+    pub fn of(def: &crate::types::TaxonomyDef) -> Option<Self> {
+        use crate::types::Rewrite;
+        if !def.publicly_queryable.unwrap_or(def.public) {
+            return None;
+        }
+        let (with_front, nested) = match &def.rewrite {
+            Rewrite::Rules(rules) => (
+                rules.with_front.unwrap_or(true),
+                rules.hierarchical.unwrap_or(false),
+            ),
+            Rewrite::Enabled(_) => (true, false),
+        };
+        let query_var = match def.settings.get("query_var") {
+            Some(Value::Bool(false)) => None,
+            Some(Value::String(name)) if !name.is_empty() => Some(name.clone()),
+            _ => Some(def.slug.clone()),
+        };
+        Some(Self {
+            taxonomy: def.to_taxonomy(),
+            label: def.labels.singular_name.clone(),
+            path: def
+                .effective_rewrite_slug()
+                .map(|slug| slug.trim_matches('/').to_owned())
+                .filter(|slug| !slug.is_empty()),
+            with_front,
+            nested,
+            query_var,
+        })
+    }
 }
 
 impl ArchiveRules {
@@ -224,6 +290,20 @@ impl ArchiveRules {
             }
         }
         rules
+    }
+
+    /// These rules with the term archives of the taxonomies `defs` (those that are public).
+    #[must_use]
+    pub fn with_taxonomies(mut self, defs: &[crate::types::TaxonomyDef]) -> Self {
+        self.taxonomies = defs.iter().filter_map(TaxonomyRule::of).collect();
+        self
+    }
+
+    /// The rule of the taxonomy named `name`.
+    pub fn taxonomy(&self, name: &str) -> Option<&TaxonomyRule> {
+        self.taxonomies
+            .iter()
+            .find(|rule| rule.taxonomy.name == name)
     }
 
     /// Whether the archive of `post_type` may be shown.
@@ -356,6 +436,17 @@ pub async fn query_posts(db: &Database, resolved: &Resolved) -> Result<MainQuery
                     term_taxonomy_ids: Some(vec![term.term_taxonomy_id]),
                     ..Listing::default()
                 },
+                Archive::Taxonomy { term, post_types } => {
+                    let taxonomy = Taxonomy::new(term.taxonomy.clone(), true, Vec::new());
+                    let terms = Categories::of(Term::all(db, &taxonomy).await?);
+                    let types = taxonomy_types(post_types);
+                    let posts = Listing {
+                        post_types: &types,
+                        term_taxonomy_ids: Some(terms.with_descendants(term)),
+                        ..Listing::default()
+                    };
+                    return list_page(db, &site, &posts, *paged).await;
+                }
                 Archive::Author(id) => Listing {
                     author: Some(*id),
                     ..Listing::default()
@@ -372,6 +463,16 @@ pub async fn query_posts(db: &Database, resolved: &Resolved) -> Result<MainQuery
         }
     };
     list_page(db, &site, &listing, paged).await
+}
+
+/// The post types a taxonomy's archive lists, as the borrowed names a [`Listing`] takes; `post`
+/// when the taxonomy has none.
+fn taxonomy_types(post_types: &[String]) -> Vec<&str> {
+    if post_types.is_empty() {
+        vec!["post"]
+    } else {
+        post_types.iter().map(String::as_str).collect()
+    }
 }
 
 /// Page `paged` of `listing`, with its totals.
@@ -450,6 +551,23 @@ pub async fn term_links(
     structure: &PermalinkStructure,
     terms: &[Term],
 ) -> Result<Vec<Option<String>>, Error> {
+    term_links_with(db, structure, terms, &ArchiveRules::default()).await
+}
+
+/// [`term_links`], with the archives of `archives`' custom taxonomies too: `/genre/fiction/`
+/// under the taxonomy's rewrite base (the term's ancestors in the path when its rewrite is
+/// hierarchical), or `/?genre=fiction` with plain permalinks (`/?taxonomy=genre&term=fiction`
+/// when the taxonomy has no query variable). `None` for a taxonomy that has no archive.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn term_links_with(
+    db: &Database,
+    structure: &PermalinkStructure,
+    terms: &[Term],
+    archives: &ArchiveRules,
+) -> Result<Vec<Option<String>>, Error> {
     if terms.is_empty() {
         return Ok(Vec::new());
     }
@@ -458,13 +576,22 @@ pub async fn term_links(
         db,
         structure,
         site: &site,
-        archives: &ArchiveRules::default(),
+        archives,
     };
     let categories = if terms.iter().any(|t| t.taxonomy == Taxonomy::CATEGORY.name) {
         Some(Categories::load(db).await?)
     } else {
         None
     };
+    let mut custom: HashMap<String, Categories> = HashMap::new();
+    for rule in &archives.taxonomies {
+        if rule.nested && terms.iter().any(|t| t.taxonomy == rule.taxonomy.name) {
+            custom.insert(
+                rule.taxonomy.name.to_string(),
+                Categories::of(Term::all(db, &rule.taxonomy).await?),
+            );
+        }
+    }
     Ok(terms
         .iter()
         .map(|term| {
@@ -483,7 +610,24 @@ pub async fn term_links(
                     router.list_link(&router.tag_prefix(), &term.slug, 1)
                 })
             } else {
-                None
+                let rule = archives.taxonomy(&term.taxonomy)?;
+                Some(match (&rule.path, plain) {
+                    (Some(path), false) => {
+                        let prefix = if rule.with_front {
+                            router.with_front(path)
+                        } else {
+                            path.clone()
+                        };
+                        let name = custom
+                            .get(&*rule.taxonomy.name)
+                            .map_or_else(|| term.slug.clone(), |terms| terms.path(term));
+                        router.list_link(&prefix, &name, 1)
+                    }
+                    _ => match &rule.query_var {
+                        Some(var) => format!("/?{var}={}", term.slug),
+                        None => format!("/?taxonomy={}&term={}", term.taxonomy, term.slug),
+                    },
+                })
             }
         })
         .collect())
@@ -686,6 +830,11 @@ struct Vars {
     category_name: Option<String>,
     cat: Option<i64>,
     tag: Option<String>,
+    /// `?taxonomy=` and `?term=`: a custom taxonomy's term archive.
+    taxonomy: Option<String>,
+    term: Option<String>,
+    /// A custom taxonomy's name and the term path its rewrite rule matched.
+    tax_path: Option<(String, String)>,
     author: Option<i64>,
     author_name: Option<String>,
     s: Option<String>,
@@ -731,6 +880,8 @@ impl Vars {
                 "category_name" => self.category_name = non_empty(v),
                 "cat" => self.cat = v.parse().ok(),
                 "tag" => self.tag = non_empty(v),
+                "taxonomy" => self.taxonomy = non_empty(v),
+                "term" => self.term = non_empty(v),
                 "author" => self.author = v.parse().ok(),
                 "author_name" => self.author_name = non_empty(v),
                 "s" => self.s = Some(v.to_owned()),
@@ -863,6 +1014,21 @@ impl Router<'_> {
         if let Some(rest) = strip_dir(base, &self.tag_prefix()) {
             vars.tag = Some(decode(rest, false));
             return Ok(Some(vars));
+        }
+        // A custom taxonomy's base (`register_taxonomy`'s `rewrite`), `{front}{base}/{term}`.
+        for rule in &self.archives.taxonomies {
+            let Some(path) = &rule.path else { continue };
+            let prefix = if rule.with_front {
+                self.with_front(path)
+            } else {
+                path.clone()
+            };
+            if let Some(rest) = strip_dir(base, &prefix)
+                && (rule.nested || !rest.contains('/'))
+            {
+                vars.tax_path = Some((rule.taxonomy.name.to_string(), decode(rest, false)));
+                return Ok(Some(vars));
+            }
         }
         // A post type's archive path (`has_archive`), `{front}{type}`.
         let front = self.with_front("");
@@ -1040,6 +1206,9 @@ impl Router<'_> {
                 paged,
             });
         }
+        if let Some((taxonomy, path)) = self.taxonomy_request(vars) {
+            return self.taxonomy_archive(&taxonomy, &path, paged).await;
+        }
         if let Some(post_type) = vars.post_type.as_deref().filter(|t| *t != "post") {
             if !is_custom_type(post_type)
                 || !self.archives.allows(post_type)
@@ -1091,6 +1260,59 @@ impl Router<'_> {
             return self.date(vars, paged).await;
         }
         self.home(paged).await
+    }
+
+    /// The custom taxonomy and term path the request names, when the taxonomy is known: the
+    /// rewrite rule's match, `?taxonomy=genre&term=fiction`, or the taxonomy's query variable,
+    /// `?genre=fiction`.
+    fn taxonomy_request(&self, vars: &Vars) -> Option<(String, String)> {
+        let rules = &self.archives.taxonomies;
+        if let Some(found) = &vars.tax_path {
+            return Some(found.clone());
+        }
+        if let (Some(name), Some(term)) = (&vars.taxonomy, &vars.term)
+            && self.archives.taxonomy(name).is_some()
+        {
+            return Some((name.clone(), term.clone()));
+        }
+        vars.custom.iter().find_map(|(key, value)| {
+            rules
+                .iter()
+                .find(|rule| rule.query_var.as_deref() == Some(key))
+                .map(|rule| (rule.taxonomy.name.to_string(), value.clone()))
+        })
+    }
+
+    /// A custom taxonomy's term archive: the term by its path (or its slug), and its posts.
+    async fn taxonomy_archive(
+        &self,
+        taxonomy: &str,
+        path: &str,
+        paged: u32,
+    ) -> Result<Resolved, Error> {
+        let Some(rule) = self.archives.taxonomy(taxonomy) else {
+            return Ok(Resolved::NotFound);
+        };
+        let terms = Categories::of(Term::all(self.db, &rule.taxonomy).await?);
+        let path = path.trim_matches('/');
+        let leaf = path.rsplit('/').next().unwrap_or(path);
+        let Some(term) = terms.by_path(path).or_else(|| terms.by_slug(leaf)).cloned() else {
+            return Ok(Resolved::NotFound);
+        };
+        let post_types: Vec<String> = rule
+            .taxonomy
+            .object_types
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        let types = taxonomy_types(&post_types);
+        let listing = Listing {
+            post_types: &types,
+            term_taxonomy_ids: Some(terms.with_descendants(&term)),
+            ..Listing::default()
+        };
+        let count = listing.count(self.db).await?;
+        Ok(self.list(Archive::Taxonomy { term, post_types }, count, paged, true))
     }
 
     /// The first `?{type}={slug}` pair whose type has posts, found with one query.
@@ -1552,9 +1774,12 @@ struct Categories {
 
 impl Categories {
     async fn load(db: &Database) -> Result<Self, Error> {
-        Ok(Self {
-            terms: Term::all(db, &Taxonomy::CATEGORY).await?,
-        })
+        Ok(Self::of(Term::all(db, &Taxonomy::CATEGORY).await?))
+    }
+
+    /// The terms of any taxonomy, for its paths and children.
+    fn of(terms: Vec<Term>) -> Self {
+        Self { terms }
     }
 
     fn by_term_id(&self, term_id: i64) -> Option<&Term> {

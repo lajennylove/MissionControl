@@ -1,0 +1,6 @@
+{{-- Block `post-featured-image` for `post`, as `get_the_post_thumbnail` outputs it: the file, its
+     size and alt text, and the `srcset` of its sub-sizes. Nothing when the post has none.
+     Twenty Twenty-Five's `single` template crops it to 3:2. --}}
+@if ($post.featured_image)
+<figure class="wp-block-post-featured-image" style="margin-bottom:var(--wp--preset--spacing--60)"><img@if ($post.featured_image.width) width="{{ $post.featured_image.width }}"@endif@if ($post.featured_image.height) height="{{ $post.featured_image.height }}"@endif src="{{ $post.featured_image.url }}" class="attachment-post-thumbnail size-post-thumbnail wp-post-image" alt="{{ $post.featured_image.alt }}"@if ($post.featured_image.srcset) srcset="{{ $post.featured_image.srcset }}"@endif@if ($post.featured_image.sizes) sizes="{{ $post.featured_image.sizes }}"@endif style="aspect-ratio:3/2;object-fit:cover"></figure>
+@endif

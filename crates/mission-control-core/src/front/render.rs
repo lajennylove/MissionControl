@@ -28,10 +28,10 @@
 //! | `head` | the robots meta tag (WordPress's `wp_robots`), the global styles made from the theme's `theme.json` (the `--wp--preset--*` variables, the layout, the element and block styles and the `has-*` classes) and its bundled fonts, then the tags that load the theme's built CSS and JavaScript; output raw | `wp_head` |
 //! | `document_title` | the `<title>` text | `wp_get_document_title` |
 //! | `body_class` | the classes for `<body>` | `body_class` |
-//! | `is.*` | the conditional tags: `front_page`, `home`, `singular`, `single`, `page`, `attachment`, `archive`, `category`, `tag`, `author`, `date`, `post_type_archive`, `search`, `not_found`, `paged` | `is_*` |
+//! | `is.*` | the conditional tags: `front_page`, `home`, `singular`, `single`, `page`, `attachment`, `archive`, `category`, `tag`, `tax` (a custom taxonomy's term), `author`, `date`, `post_type_archive`, `search`, `not_found`, `paged` | `is_*` |
 //! | `post` | the post of a singular request, or `null` | `$post` |
 //! | `posts` | the loop's posts; the one post of a singular request | The Loop |
-//! | `archive.title`, `archive.description` | an archive's heading and its term's description | `the_archive_title` |
+//! | `archive.title`, `archive.description` | an archive's heading and its term's description; a custom taxonomy's term is headed with the taxonomy's singular label (`Genre: Fiction`) | `the_archive_title` |
 //! | `search_query` | the search terms as typed | `get_search_query` |
 //! | `pagination.*` | `current`, `total`, `has_pages`, and the `previous` (newer) and `next` (older) page links or `null` | `posts_nav_link` |
 //! | `theme.slug`, `theme.name`, `theme.version` | the active theme | `wp_get_theme` |
@@ -41,7 +41,14 @@
 //!
 //! A post has `id`, `post_type`, `slug`, `title`, `url`, `content` (filtered by `the_content`;
 //! output raw), `excerpt` (HTML-safe: an auto excerpt is tag-stripped, a manual one escaped; output raw), `date`, `datetime` (ISO 8601), `author`,
-//! `classes` and `password_required`. A manual excerpt stays escaped although kses filters
+//! `classes` and `password_required`. The post of a singular request also has, as WordPress's
+//! `post-featured-image`, `post-terms` and `post-navigation-link` blocks output them,
+//! `featured_image` (`url`, `width`, `height`, `alt`, `srcset`, `sizes`, or `null`), `categories`
+//! and `tags` (each term has `name`, `url`, which is empty when the taxonomy has no archive, and
+//! `separator`, true when another term follows), and, for a single post, `previous` (older) and
+//! `next` (newer) posts of its type, each with `title` and `url`, or `null`. `author` is the
+//! user's display name (`display_name`, the username when unset). In a list these fields are
+//! empty. A manual excerpt stays escaped although kses filters
 //! excerpts on save ([`kses_post_fields`](crate::content::kses_post_fields)), because rows can
 //! be written without kses, by an import or before it existed (Ruling R34).
 //!
@@ -56,17 +63,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{FixedOffset, NaiveDateTime};
-use orbit_orm::{Database, Error, Value as Sql, raw};
+use orbit_orm::{Database, Error, Model, raw};
 use propel_runtime::{AssetSource, Assets, RenderError, render_with_assets};
 use serde::Serialize;
 
 use super::route::{option, text};
 use super::{
     Archive, ArchiveRules, MainQuery, Query, Resolved, post_links, query_posts,
-    resolve_with_archives,
+    resolve_with_archives, term_links_with,
 };
-use crate::content::{MetaError, PermalinkStructure, Post, get_post_meta};
+use crate::content::{MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta};
 use crate::hooks::{Hooks, THE_CONTENT};
+use crate::media::get_attachment;
+use crate::rest::media::UPLOADS_PATH;
 use crate::text::{escape_html, html_class, strip_all_tags};
 #[cfg(doc)]
 use crate::theme::NavMenuItem;
@@ -74,6 +83,7 @@ use crate::theme::{
     NavMenu, PageRequest, SidebarView, Theme, ThemeError, ThemeLoader, font_faces,
     global_stylesheet, load_theme, templates_for, theme_json, theme_menus, theme_sidebars,
 };
+use crate::users::profile::display_names;
 
 /// The front-end theme used when no theme is active or the active one cannot be loaded, as
 /// WordPress's `WP_DEFAULT_THEME` (`twentytwentyfive` in WordPress 6.8): Twenty Twenty-Six, the
@@ -377,14 +387,17 @@ impl Frontend {
     ) -> Result<Response, FrontError> {
         let db = &*self.db;
         let options = Options::load(db).await?;
+        let rules = self
+            .registry
+            .as_ref()
+            .map(|registry| {
+                ArchiveRules::of(&registry.all_post_types())
+                    .with_taxonomies(&registry.all_taxonomies())
+            })
+            .unwrap_or_default();
         let resolved = match preview {
             Some(id) => preview_resolved(db, id).await?,
             None => {
-                let rules = self
-                    .registry
-                    .as_ref()
-                    .map(|registry| ArchiveRules::of(&registry.all_post_types()))
-                    .unwrap_or_default();
                 resolve_with_archives(db, path, &Query::parse(query), &options.structure, &rules)
                     .await?
             }
@@ -413,8 +426,11 @@ impl Frontend {
                 &resolved,
                 main,
                 page_template.as_deref(),
-                path,
-                query,
+                &Asked {
+                    path,
+                    query,
+                    rules: &rules,
+                },
             )
             .await?;
         let html = render_with_assets(&self.loader, &self.assets, &located.view, &context)?;
@@ -433,10 +449,14 @@ impl Frontend {
         resolved: &Resolved,
         main: MainQuery,
         page_template: Option<&str>,
-        path: &str,
-        query: &str,
+        asked: &Asked<'_>,
     ) -> Result<Context, FrontError> {
-        let posts = self.post_views(options, &main.posts).await?;
+        let Asked { path, query, rules } = *asked;
+        let mut posts = self.post_views(options, &main.posts).await?;
+        if let (Some(source), Some(view)) = (singular_post(resolved), posts.first_mut()) {
+            self.singular_details(options, resolved, source, view, rules)
+                .await?;
+        }
         let post = singular_post(resolved).and_then(|_| posts.first().cloned());
         let is = Conditionals::of(resolved);
         // `wp_robots` runs first in `wp_head` (priority 1), before the styles.
@@ -599,9 +619,78 @@ impl Frontend {
                     author: authors.get(&post.author_id).cloned().unwrap_or_default(),
                     classes: post_class(post),
                     password_required,
+                    featured_image: None,
+                    categories: Vec::new(),
+                    tags: Vec::new(),
+                    previous: None,
+                    next: None,
                 }
             })
             .collect())
+    }
+
+    /// What a singular request shows beyond the post's own fields: the featured image, the
+    /// categories and tags, and for a single post the posts before and after it.
+    async fn singular_details(
+        &self,
+        options: &Options,
+        resolved: &Resolved,
+        source: &Post,
+        view: &mut PostView,
+        rules: &ArchiveRules,
+    ) -> Result<(), FrontError> {
+        let db = &*self.db;
+        view.featured_image = featured_image(db, &options.home, source).await?;
+        let mut terms: Vec<Term> = Vec::new();
+        for taxonomy in [Taxonomy::CATEGORY, Taxonomy::POST_TAG] {
+            if taxonomy.is_for(&source.post_type) {
+                terms.extend(source.terms(db, &taxonomy).await?);
+            }
+        }
+        let links = term_links_with(db, &options.structure, &terms, rules).await?;
+        let mut categories = Vec::new();
+        let mut tags = Vec::new();
+        for (term, link) in terms.iter().zip(links) {
+            let entry = TermView {
+                name: term.name.clone(),
+                url: link
+                    .map(|path| format!("{}{path}", options.home))
+                    .unwrap_or_default(),
+                separator: false,
+            };
+            if term.taxonomy == Taxonomy::CATEGORY.name {
+                categories.push(entry);
+            } else {
+                tags.push(entry);
+            }
+        }
+        for list in [&mut categories, &mut tags] {
+            let last = list.len().saturating_sub(1);
+            for (at, entry) in list.iter_mut().enumerate() {
+                entry.separator = at < last;
+            }
+        }
+        view.categories = categories;
+        view.tags = tags;
+        if matches!(resolved, Resolved::Single(_)) {
+            let (previous, next) = adjacent_posts(db, source).await?;
+            let found: Vec<Post> = previous.iter().chain(next.iter()).cloned().collect();
+            let mut links = post_links(db, &options.structure, &found)
+                .await?
+                .into_iter();
+            let mut view_of = |post: Option<Post>| {
+                // `links` is read only for a post that is there: one link per post found.
+                post.and_then(|post| {
+                    links.next().map(|link| AdjacentView {
+                        title: post.title,
+                        url: format!("{}{link}", options.home),
+                    })
+                })
+            };
+            view.previous = view_of(previous);
+            view.next = view_of(next);
+        }
+        Ok(())
     }
 
     /// The heading and description of an archive, or empty ones.
@@ -612,6 +701,21 @@ impl Frontend {
         let (prefix, name, description) = match archive {
             Archive::Category(term) => ("Category", term.name.clone(), term.description.clone()),
             Archive::Tag(term) => ("Tag", term.name.clone(), term.description.clone()),
+            Archive::Taxonomy { term, .. } => {
+                // `get_the_archive_title`: the taxonomy's singular label, then the term.
+                let label = self
+                    .registry
+                    .as_ref()
+                    .and_then(|registry| registry.taxonomy(&term.taxonomy))
+                    .map(|def| def.labels.singular_name)
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| term.taxonomy.clone());
+                return Ok(ArchiveView {
+                    title: format!("{label}: {}", term.name),
+                    name: term.name.clone(),
+                    description: term.description.clone(),
+                });
+            }
             Archive::Author(id) => {
                 let names = author_names_by_id(&self.db, &[*id]).await?;
                 (
@@ -641,6 +745,126 @@ impl Frontend {
             description,
         })
     }
+}
+
+/// The featured image of `post` (`get_the_post_thumbnail`): the attachment `_thumbnail_id` names,
+/// when it is an image, with its address, size, alt text and `srcset` made from the files under
+/// the uploads' address. `None` when the post has no featured image or the attachment is gone.
+async fn featured_image(
+    db: &Database,
+    home: &str,
+    post: &Post,
+) -> Result<Option<FeaturedImageView>, FrontError> {
+    let id = match get_post_meta(db, post.id, "_thumbnail_id").await {
+        Ok(Some(value)) => value
+            .as_i64()
+            .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok())),
+        Ok(None) | Err(MetaError::InvalidJson(_)) => None,
+        Err(MetaError::Database(e)) => return Err(e.into()),
+    };
+    let Some(id) = id.filter(|id| *id > 0) else {
+        return Ok(None);
+    };
+    let attachment = match get_attachment(db, id).await {
+        Ok(Some(attachment)) => attachment,
+        Ok(None) => return Ok(None),
+        Err(crate::media::AttachmentError::Database(e)) => return Err(e.into()),
+        Err(e) => {
+            log::warn!(
+                "the featured image {id} of post {} is unreadable: {e}",
+                post.id
+            );
+            return Ok(None);
+        }
+    };
+    if attachment.file.is_empty() || !attachment.mime_type.starts_with("image/") {
+        return Ok(None);
+    }
+    let base = format!("{home}{UPLOADS_PATH}");
+    let url = format!("{base}/{}", attachment.file);
+    let (mut width, mut height, mut srcset) = (None, None, String::new());
+    if let Some(metadata) = &attachment.metadata {
+        width = Some(metadata.width);
+        height = Some(metadata.height);
+        let folder = attachment
+            .file
+            .rsplit_once('/')
+            .map_or(String::new(), |(folder, _)| format!("{folder}/"));
+        let mut sources: Vec<(u32, String)> = metadata
+            .sizes
+            .values()
+            .map(|size| (size.width, format!("{base}/{folder}{}", size.file)))
+            .collect();
+        sources.push((metadata.width, url.clone()));
+        sources.sort_by_key(|(width, _)| *width);
+        sources.dedup_by_key(|(width, _)| *width);
+        if sources.len() > 1 {
+            srcset = sources
+                .iter()
+                .map(|(width, source)| format!("{source} {width}w"))
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
+    Ok(Some(FeaturedImageView {
+        sizes: width
+            .map(|w| format!("(max-width: {w}px) 100vw, {w}px"))
+            .unwrap_or_default(),
+        url,
+        width,
+        height,
+        alt: attachment.alt,
+        srcset,
+    }))
+}
+
+/// The published posts of `post`'s type just before and after it by date (`get_adjacent_post`
+/// with no term restriction): the older one first, then the newer. Posts published in the same
+/// second keep the order of their ids.
+async fn adjacent_posts(
+    db: &Database,
+    post: &Post,
+) -> Result<(Option<Post>, Option<Post>), FrontError> {
+    let at = post.published_at.unwrap_or(post.modified_at);
+    let find = |older: bool| async move {
+        let (cmp, id_cmp, order) = if older {
+            ("<", "<", "DESC")
+        } else {
+            (">", ">", "ASC")
+        };
+        let sql = format!(
+            "SELECT id FROM posts WHERE status = ? AND post_type = ? AND id <> ? \
+             AND (published_at {cmp} ? OR (published_at = ? AND id {id_cmp} ?)) \
+             ORDER BY published_at {order}, id {order} LIMIT 1"
+        );
+        let found: Vec<(i64,)> = raw::fetch_all(
+            db,
+            &sql,
+            &[
+                crate::content::PostStatus::Publish.into(),
+                post.post_type.as_str().into(),
+                post.id.into(),
+                at.into(),
+                at.into(),
+                post.id.into(),
+            ],
+        )
+        .await?;
+        match found.first() {
+            Some((id,)) => Ok::<_, FrontError>(Post::query().find(db, *id).await?),
+            None => Ok(None),
+        }
+    };
+    Ok((find(true).await?, find(false).await?))
+}
+
+/// What a request asked for, besides what it resolved to: its path and query string, and the
+/// rules the registry gives its archives.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    path: &'a str,
+    query: &'a str,
+    rules: &'a ArchiveRules,
 }
 
 /// The theme and its parent, the theme first.
@@ -684,7 +908,7 @@ async fn page_template(db: &Database, post_id: i64) -> Result<Option<String>, Fr
     }
 }
 
-/// The display names of the posts' authors, by user id.
+/// The display names of the posts' authors, by user id ([`author_names_by_id`]).
 async fn author_names(db: &Database, posts: &[Post]) -> Result<HashMap<i64, String>, FrontError> {
     let mut ids: Vec<i64> = posts.iter().map(|post| post.author_id).collect();
     ids.sort_unstable();
@@ -692,7 +916,8 @@ async fn author_names(db: &Database, posts: &[Post]) -> Result<HashMap<i64, Stri
     author_names_by_id(db, &ids).await
 }
 
-/// The names of users `ids`, from Ignite's `users` table.
+/// The names of users `ids` as WordPress shows them publicly: each user's `display_name` ("Display
+/// name publicly as" on the Users screen), or the username when none is set.
 async fn author_names_by_id(
     db: &Database,
     ids: &[i64],
@@ -700,15 +925,7 @@ async fn author_names_by_id(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let marks = vec!["?"; ids.len()].join(", ");
-    let binds: Vec<Sql> = ids.iter().map(|id| Sql::from(*id)).collect();
-    let rows: Vec<(i64, String)> = raw::fetch_all(
-        db,
-        &format!("SELECT id, name FROM users WHERE id IN ({marks})"),
-        &binds,
-    )
-    .await?;
-    Ok(rows.into_iter().collect())
+    Ok(display_names(db, ids).await?)
 }
 
 /// A UTC date in the site's time zone.
@@ -823,6 +1040,11 @@ fn body_class(resolved: &Resolved, found_posts: i64, page_template: Option<&str>
                     push("tag".to_owned());
                     push(format!("tag-{}", html_class(&term.slug)));
                     push(format!("tag-{}", term.term_id));
+                }
+                Archive::Taxonomy { term, .. } => {
+                    push(format!("tax-{}", html_class(&term.taxonomy)));
+                    push(format!("term-{}", html_class(&term.slug)));
+                    push(format!("term-{}", term.term_id));
                 }
                 Archive::Author(id) => {
                     push("author".to_owned());
@@ -1138,6 +1360,48 @@ struct PostView {
     author: String,
     classes: String,
     password_required: bool,
+    /// The featured image (`_thumbnail_id`) of a singular request, or `null`.
+    featured_image: Option<FeaturedImageView>,
+    /// A singular request's categories, ordered by name; empty in a list.
+    categories: Vec<TermView>,
+    /// A singular request's tags, ordered by name; empty in a list.
+    tags: Vec<TermView>,
+    /// The previous (older) post of a single post, or `null`.
+    previous: Option<AdjacentView>,
+    /// The next (newer) post of a single post, or `null`.
+    next: Option<AdjacentView>,
+}
+
+/// A featured image as `get_the_post_thumbnail` outputs it.
+#[derive(Debug, Clone, Serialize)]
+struct FeaturedImageView {
+    /// The file's address.
+    url: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    /// The alt text (`_wp_attachment_image_alt`).
+    alt: String,
+    /// `srcset` from the file and its sub-sizes, or empty.
+    srcset: String,
+    /// `sizes` for the image, or empty without a width.
+    sizes: String,
+}
+
+/// A term of a post, linked.
+#[derive(Debug, Clone, Serialize)]
+struct TermView {
+    name: String,
+    /// The archive's address; empty when the taxonomy has no archive.
+    url: String,
+    /// Whether another term follows, so the template writes a separator after this one.
+    separator: bool,
+}
+
+/// The post before or after a single post.
+#[derive(Debug, Clone, Serialize)]
+struct AdjacentView {
+    title: String,
+    url: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1170,6 +1434,7 @@ struct Conditionals {
     archive: bool,
     category: bool,
     tag: bool,
+    tax: bool,
     author: bool,
     date: bool,
     post_type_archive: bool,
@@ -1214,6 +1479,7 @@ impl Conditionals {
                 match archive {
                     Archive::Category(_) => is.category = true,
                     Archive::Tag(_) => is.tag = true,
+                    Archive::Taxonomy { .. } => is.tax = true,
                     Archive::Author(_) => is.author = true,
                     Archive::Date { .. } => is.date = true,
                     Archive::PostType(_) => is.post_type_archive = true,

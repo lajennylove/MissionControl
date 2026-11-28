@@ -13,8 +13,8 @@
 //! - The privacy policy page (`privacy-policy`): it needs the `wp_page_for_privacy_policy`
 //!   option, which a [`Resolved`] does not carry. The page is listed by its slug, as any page.
 //! - The deprecated `paged` template, and `embed` templates.
-//! - Custom taxonomy archives (`taxonomy-{tax}-{term}`, `taxonomy-{tax}`, `taxonomy`):
-//!   [`Archive`] has no variant for them yet.
+//!
+//! A custom taxonomy's term archive is `taxonomy-{tax}-{term}`, `taxonomy-{tax}`, `taxonomy`.
 
 use crate::content::Post;
 use crate::front::{Archive, Resolved};
@@ -95,6 +95,14 @@ fn archive_rules(names: &mut Vec<String>, archive: &Archive) {
         Archive::PostType(post_type) => names.push(format!("archive-{post_type}")),
         Archive::Category(term) => term_rules(names, "category", &term.slug, term.term_id),
         Archive::Tag(term) => term_rules(names, "tag", &term.slug, term.term_id),
+        Archive::Taxonomy { term, .. } => {
+            let prefix = format!("taxonomy-{}", term.taxonomy);
+            for form in slug_forms(&term.slug) {
+                names.push(format!("{prefix}-{form}"));
+            }
+            names.push(prefix);
+            names.push("taxonomy".to_owned());
+        }
         Archive::Author(id) => {
             names.push(format!("author-{id}"));
             names.push("author".to_owned());
