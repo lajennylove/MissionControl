@@ -428,7 +428,13 @@ pub(crate) async fn mount_panel(
         }
     };
     // The Themes and Widgets screens (Appearance), beside Menus.
-    let (appearance, refused_appearance) = register_appearance_resources(themes_dir);
+    let updates = mission_control_core::admin::themes_with_updates(db, themes_dir)
+        .await
+        .unwrap_or_else(|e| {
+            log::error!("The themes' updates could not be counted: {e}");
+            0
+        });
+    let (appearance, refused_appearance) = register_appearance_resources(themes_dir, updates);
     for e in refused_appearance {
         log::error!("An Appearance screen is not served by this app: {e}");
     }
@@ -478,6 +484,9 @@ pub(crate) async fn mount_panel(
         .attach(panel.fairing())
         .attach(AdminAuthFairing)
         .attach(quick_draft::QuickDraft)
+        .attach(ThemesLabel {
+            themes_dir: themes_dir.to_path_buf(),
+        })
         .manage(quick_draft::QuickDraftNotices::default())
         .attach(menus::MenuBuilderViews)
         .attach(forms::FormViews)
@@ -505,6 +514,38 @@ pub(crate) async fn mount_panel(
             menus,
             terms,
         })
+}
+
+/// Keeps the Themes entry's label current (the number of themes with an update, WordPress's
+/// `Themes %s`): before each request under the admin it counts them again and, when the number
+/// changed, registers the Themes screen with the new label. Ignite's navigation label is text
+/// fixed at registration, so this is how the sidebar is live.
+struct ThemesLabel {
+    themes_dir: std::path::PathBuf,
+}
+
+#[rocket::async_trait]
+impl Fairing for ThemesLabel {
+    fn info(&self) -> Info {
+        Info {
+            name: "Mission Control Themes label",
+            kind: Kind::Request,
+        }
+    }
+
+    async fn on_request(&self, request: &mut Request<'_>, _: &mut Data<'_>) {
+        if request.uri().path().segments().next() != Some(ADMIN_SEGMENT) {
+            return;
+        }
+        let Some(db) = request.rocket().state::<Arc<Database>>() else {
+            return;
+        };
+        if let Err(e) =
+            mission_control_core::admin::refresh_themes_label(db, &self.themes_dir).await
+        {
+            log::error!("The Themes label could not be refreshed: {e}");
+        }
+    }
 }
 
 /// Grants a post type's capabilities to a role with Ignite's permissions (Task 5.7): each is

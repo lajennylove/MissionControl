@@ -232,6 +232,56 @@ pub async fn sidebars_widgets(db: &Database) -> Result<BTreeMap<String, Vec<Stri
         .collect())
 }
 
+/// The area WordPress keeps the widgets of no area in (`wp_inactive_widgets`): kept, never shown.
+pub const INACTIVE_AREA: &str = "wp_inactive_widgets";
+
+/// Moves the widgets of every area not in `declared` to [`INACTIVE_AREA`], after the widgets
+/// already there, in their order, and returns the ids moved. The areas in `declared` keep their
+/// widgets, and no widget instance is touched, so nothing is deleted. This is what WordPress's
+/// `switch_theme` does with the widgets of areas the new theme does not register
+/// (`retrieve_widgets`); an area that held no widgets just leaves the option.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn move_orphaned_widgets(
+    db: &Database,
+    declared: &[&str],
+) -> Result<Vec<String>, WidgetError> {
+    let Some(Value::Object(mut areas)) = readable_option(db, SIDEBARS_WIDGETS).await? else {
+        return Ok(Vec::new());
+    };
+    let orphans: Vec<String> = areas
+        .keys()
+        .filter(|key| !RESERVED_AREAS.contains(&key.as_str()) && !declared.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    if orphans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut inactive: Vec<Value> = match areas.get(INACTIVE_AREA) {
+        Some(Value::Array(ids)) => ids.clone(),
+        _ => Vec::new(),
+    };
+    let mut moved = Vec::new();
+    for key in orphans {
+        if let Some(Value::Array(ids)) = areas.remove(&key) {
+            for id in ids {
+                if let Some(text) = id.as_str()
+                    && !inactive.iter().any(|known| known.as_str() == Some(text))
+                {
+                    moved.push(text.to_owned());
+                    inactive.push(id);
+                }
+            }
+        }
+    }
+    areas.insert(INACTIVE_AREA.to_owned(), Value::Array(inactive));
+    areas.entry("array_version").or_insert_with(|| json!(3));
+    set_option(db, SIDEBARS_WIDGETS, &Value::Object(areas)).await?;
+    Ok(moved)
+}
+
 /// The stored instance of the widget `widget_id` (`text-2`) and its `id_base`, as
 /// `WP_Widget::get_settings` reads it for the widget's form; `None` when the id is not a widget
 /// id or the instance is gone.

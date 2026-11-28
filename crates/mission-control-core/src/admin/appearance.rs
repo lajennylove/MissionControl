@@ -12,16 +12,19 @@
 //!   whose parent is missing) is left out and logged, where WordPress lists it under "Broken
 //!   Themes". The active theme has an "Active" badge in the Status column.
 //! - **Activate** (a row action, on every theme but the active one) is `switch_theme`: it sets
-//!   the site's front theme with the `stylesheet` and `template` options, as WordPress does, and
-//!   nothing else. The admin theme (Ignite or WordPress) is a setting of each user and is not
+//!   the site's front theme with the `stylesheet` and `template` options, as WordPress does, moves
+//!   the widgets of areas the new theme lacks to the inactive area, and nothing else. The admin theme (Ignite or WordPress) is a setting of each user and is not
 //!   touched. The front end loads its theme at start, so the new theme shows on the front at the
 //!   next start (see `mission_control::rocket_with_options`); the Themes and Widgets screens
 //!   follow the option at once.
 //! - A theme's row opens a read-only details page (its name, version, author and description),
 //!   as WordPress's theme details overlay. There is no New and no Delete: installing and
 //!   deleting themes are not part of this screen yet.
-//! - The sidebar entry reads "Themes 2" with the number of themes in the folder when the app
-//!   started.
+//! - The sidebar entry reads "Themes 2" with the number of installed themes that have an update
+//!   available, and plain "Themes" with none, as WordPress's `Themes %s`. An update is an entry
+//!   for the theme in the `update_themes` option with a `new_version` other than the installed
+//!   version ([`UPDATE_THEMES`], [`themes_with_updates`]); nothing in Mission Control writes it
+//!   yet. The label is computed on each admin request ([`refresh_themes_label`]).
 //!
 //! # Widgets ([`WIDGETS`], WordPress's `widgets.php`, classic widgets)
 //!
@@ -40,8 +43,12 @@
 //!   does not render stays in its area, after the others. The save writes the instances, then
 //!   the area, then removes the deleted instances; the options API has no transaction, so a
 //!   database failure in the middle can leave an unused instance.
-//! - "Inactive Widgets" and dragging a widget between areas are not part of this screen: a
-//!   widget lives in one area, and removing it deletes it.
+//! - **Inactive widgets** is listed last, read-only: when a theme is activated
+//!   ([`activate_theme`]), the widgets of areas the new theme does not declare move there, as
+//!   WordPress's `switch_theme` does (`wp_inactive_widgets`), kept and not shown on the site; the
+//!   areas with the same id keep their widgets, and nothing is deleted. Dragging a widget
+//!   between areas, and editing or reactivating an inactive widget, are not part of this screen:
+//!   a widget lives in one area, and removing it deletes it.
 //!
 //! Both screens need `edit_theme_options` to open (as `themes.php` and `widgets.php` do);
 //! Activate needs `switch_themes`. They have no New or Delete (`do_not_allow`, as the Your
@@ -64,8 +71,9 @@ use super::{ScreenCaps, navigation};
 use crate::content::{MetaError, get_option, set_option};
 use crate::front::{DEFAULT_THEME, load_active_theme};
 use crate::theme::{
-    MAX_RECENT_POSTS, Theme, WIDGET_TYPES, WidgetError, delete_widget, load_theme, save_widget,
-    set_sidebar_widgets, sidebars_widgets, split_widget_id, widget_instance,
+    INACTIVE_AREA, MAX_RECENT_POSTS, Theme, WIDGET_TYPES, WidgetError, delete_widget, load_theme,
+    move_orphaned_widgets, save_widget, set_sidebar_widgets, sidebars_widgets, split_widget_id,
+    widget_instance,
 };
 
 /// The slug of the Themes screen.
@@ -145,6 +153,79 @@ pub async fn active_theme_slug(db: &Database) -> Result<String, Error> {
         .map_or_else(|| DEFAULT_THEME.to_owned(), str::to_owned))
 }
 
+/// The option that holds the themes' available updates, as WordPress's `update_themes` transient
+/// does: an object keyed by theme slug, each value an object with the `new_version` on offer,
+/// such as `{"default": {"new_version": "1.1.0"}}`. Mission Control has no update feed for
+/// themes yet, so nothing writes it but a site's own code.
+pub const UPDATE_THEMES: &str = "update_themes";
+
+/// How many installed themes have an update available: those whose entry in [`UPDATE_THEMES`]
+/// has a `new_version` that is not the installed version (WordPress counts a newer one). An
+/// entry for a theme that is not in the folder does not count.
+///
+/// # Errors
+///
+/// Fails with the database's error. A stored value that is not valid JSON counts as no updates.
+pub async fn themes_with_updates(db: &Database, themes_dir: &Path) -> Result<usize, Error> {
+    let stored = match get_option(db, UPDATE_THEMES).await {
+        Ok(value) => value,
+        Err(MetaError::Database(e)) => return Err(e),
+        Err(MetaError::InvalidJson(_)) => None,
+    };
+    let Some(Value::Object(updates)) = stored else {
+        return Ok(0);
+    };
+    Ok(installed_themes(themes_dir)
+        .iter()
+        .filter(|theme| {
+            updates
+                .get(theme.slug())
+                .and_then(|entry| entry.get("new_version"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|new| {
+                    !new.is_empty() && Some(new) != theme.manifest().version.as_deref()
+                })
+        })
+        .count())
+}
+
+/// The Themes entry's label: "Themes", and "Themes 2" with the number of themes that have an
+/// update, as WordPress's `Themes %s`; no number when there are none.
+pub fn themes_label(updates: usize) -> String {
+    if updates == 0 {
+        "Themes".to_owned()
+    } else {
+        format!("Themes {updates}")
+    }
+}
+
+/// Makes the Themes entry's label the current one: when the number of themes with an update is
+/// not the one the registered resource shows, registers the resource again with the new label.
+/// Call it before each admin request, so the sidebar is live as WordPress's is.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn refresh_themes_label(db: &Database, themes_dir: &Path) -> Result<(), Error> {
+    // So two requests do not both swap the resource.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let label = themes_label(themes_with_updates(db, themes_dir).await?);
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shown = ignite_core::runtime_resource(THEMES)
+        .map(|registered| registered.resource().navigation_label.clone());
+    // Only a resource this app registered (it has a label) is replaced.
+    if shown.as_ref().is_some_and(|s| s.as_deref() != Some(&label)) {
+        let _ = ignite_core::unregister_runtime(THEMES);
+        if let Err(e) = ignite_core::register_runtime(themes_resource(themes_dir, &label)) {
+            log::error!("The Themes entry could not be updated: {e}");
+        }
+    }
+    Ok(())
+}
+
 /// Why a theme was not activated.
 #[derive(Debug)]
 pub enum ActivateError {
@@ -196,6 +277,15 @@ pub async fn activate_theme(
     set_option(db, "stylesheet", &json!(theme.slug()))
         .await
         .map_err(database)?;
+    // The widgets of areas the new theme does not declare go to the inactive area, kept.
+    let declared: Vec<String> = theme.sidebars().into_iter().map(|s| s.id).collect();
+    let declared: Vec<&str> = declared.iter().map(String::as_str).collect();
+    move_orphaned_widgets(db, &declared)
+        .await
+        .map_err(|e| match e {
+            WidgetError::Database(e) => ActivateError::Database(e),
+            other => ActivateError::Database(refused_save(&other.to_string())),
+        })?;
     Ok(theme)
 }
 
@@ -232,10 +322,9 @@ fn column(key: &str, label: &str, sortable: bool, searchable: bool) -> ColumnDef
     }
 }
 
-/// The Themes screen as an Ignite runtime resource over the themes in `themes_dir`. Its sidebar
-/// label carries the number of themes ("Themes 2").
-pub fn themes_resource(themes_dir: &Path) -> RuntimeResource {
-    let count = installed_themes(themes_dir).len();
+/// The Themes screen as an Ignite runtime resource over the themes in `themes_dir`, with
+/// `label` in the sidebar (see [`themes_label`], kept current by [`refresh_themes_label`]).
+pub fn themes_resource(themes_dir: &Path, label: &str) -> RuntimeResource {
     let activate_dir = Arc::new(themes_dir.to_path_buf());
     let mut resource = RuntimeResource::new(THEMES, "Themes", "Theme", ThemesData::new(themes_dir))
         .record_route_key_name(T_SLUG)
@@ -278,7 +367,7 @@ pub fn themes_resource(themes_dir: &Path) -> RuntimeResource {
         column(COL_T_STATUS, "Status", false, false),
     ];
     place_under_appearance(&mut resource, navigation::THEMES_POSITION);
-    resource.navigation_label = Some(format!("Themes {count}"));
+    resource.navigation_label = Some(label.to_owned());
     ScreenCaps {
         view: EDIT_THEME_OPTIONS,
         create: DO_NOT_ALLOW,
@@ -403,6 +492,17 @@ const R_SHOW_DATE: &str = "show_date";
 const R_COUNT: &str = "count";
 const R_HIERARCHICAL: &str = "hierarchical";
 
+/// The name of the inactive area in the list.
+const INACTIVE_NAME: &str = "Inactive widgets";
+
+/// Whether the form is the inactive area's.
+fn is_inactive(form: &ignite_core::FormContext<'_>) -> bool {
+    form.record()
+        .and_then(|row| row.get(W_AREA))
+        .and_then(Value::as_str)
+        == Some(INACTIVE_AREA)
+}
+
 /// The label of a widget type in the type select, as WordPress's core widgets are named.
 fn widget_type_label(id_base: &str) -> &'static str {
     match id_base {
@@ -469,6 +569,16 @@ pub fn widgets_resource(themes_dir: &Path) -> RuntimeResource {
         WidgetsData::new(themes_dir),
     )
     .record_route_key_name(W_AREA)
+    // The inactive area is shown, not edited: its widgets are kept for the area they belonged
+    // to and are never rendered.
+    .read_only_when(is_inactive)
+    .read_only_notice(|form| {
+        is_inactive(form).then(|| {
+            "These widgets were in areas the active theme does not declare. They are kept, and \
+             not shown on the site."
+                .to_owned()
+        })
+    })
     .disabled_on(W_NAME, &[Operation::Edit])
     .repeater(
         W_WIDGETS,
@@ -498,11 +608,14 @@ pub fn widgets_resource(themes_dir: &Path) -> RuntimeResource {
 
 /// Registers the Themes and Widgets screens with Ignite. Returns the slugs registered and the
 /// refusals (a slug another registration holds).
-pub fn register_appearance_resources(themes_dir: &Path) -> (Vec<&'static str>, Vec<RuntimeError>) {
+pub fn register_appearance_resources(
+    themes_dir: &Path,
+    updates: usize,
+) -> (Vec<&'static str>, Vec<RuntimeError>) {
     let mut registered = Vec::new();
     let mut refused = Vec::new();
     for (slug, resource) in [
-        (THEMES, themes_resource(themes_dir)),
+        (THEMES, themes_resource(themes_dir, &themes_label(updates))),
         (WIDGETS, widgets_resource(themes_dir)),
     ] {
         match ignite_core::register_runtime(resource) {
@@ -627,6 +740,10 @@ impl WidgetsData {
             let ids = assigned.get(&sidebar.id).map_or(&[][..], Vec::as_slice);
             rows.push(Self::area_row(db, &sidebar.id, &sidebar.name, ids).await?);
         }
+        // WordPress's "Inactive Widgets", last: where the widgets of areas the theme does not
+        // declare were moved.
+        let ids = assigned.get(INACTIVE_AREA).map_or(&[][..], Vec::as_slice);
+        rows.push(Self::area_row(db, INACTIVE_AREA, INACTIVE_NAME, ids).await?);
         Ok(rows)
     }
 

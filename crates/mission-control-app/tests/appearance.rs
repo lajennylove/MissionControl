@@ -24,7 +24,7 @@ use mission_control_core::admin::navigation::{
 };
 use mission_control_core::admin::{
     ActivateError, THEMES, ThemesData, WIDGETS, WidgetsData, activate_theme, active_theme_slug,
-    installed_themes, themes_resource, widgets_resource,
+    installed_themes, themes_label, themes_resource, themes_with_updates, widgets_resource,
 };
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::migrations::migrator;
@@ -82,7 +82,11 @@ fn appearance_lists_themes_then_widgets_then_menus() {
     let themes = shipped_themes();
     let theme = load_theme(&themes.join("default")).expect("loads the default theme");
     let menus = nav_menus_resource(&theme, default_menu_object_types());
-    let all = [themes_resource(&themes), widgets_resource(&themes), menus];
+    let all = [
+        themes_resource(&themes, &themes_label(0)),
+        widgets_resource(&themes),
+        menus,
+    ];
     for resource in &all {
         assert_eq!(
             resource.navigation_parent_item.as_deref(),
@@ -110,11 +114,10 @@ fn appearance_lists_themes_then_widgets_then_menus() {
                 .unwrap_or_else(|| r.title.clone())
         })
         .collect();
-    // "Themes 2": WordPress's `Themes %s`, with the number of themes in the folder.
-    assert_eq!(
-        labels[0],
-        format!("Themes {}", installed_themes(&themes).len())
-    );
+    // WordPress's `Themes %s`: no number with no updates, "Themes 2" with two.
+    assert_eq!(labels[0], "Themes");
+    assert_eq!(themes_label(0), "Themes");
+    assert_eq!(themes_label(2), "Themes 2");
     assert_eq!(labels[1], "Widgets");
     assert_eq!(labels[2], "Menus");
 }
@@ -176,7 +179,7 @@ async fn the_themes_list_marks_the_active_theme_and_offers_activate_on_the_other
     assert!(text(row, "col_description").contains("Manrope"));
 
     // The Activate action is on every theme but the active one.
-    let resource = themes_resource(&shipped_themes());
+    let resource = themes_resource(&shipped_themes(), "Themes");
     let activate = resource
         .row_actions
         .iter()
@@ -314,16 +317,20 @@ async fn the_widget_areas_are_the_active_themes() {
     let test = site().await;
     let db = test.db();
     let data = WidgetsData::new(&shipped_themes());
-    // Twenty Twenty-Six declares no widget area: the list is empty.
-    assert_eq!(data.list(db, &query()).await.unwrap().total, 0);
+    // Twenty Twenty-Six declares no widget area: only the inactive one is listed.
+    let page = data.list(db, &query()).await.unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(text(&page.rows[0], "area"), "wp_inactive_widgets");
+    assert_eq!(text(&page.rows[0], "name"), "Inactive widgets");
     // The default theme declares `footer`.
     activate_theme(db, &shipped_themes(), "default")
         .await
         .unwrap();
     let page = data.list(db, &query()).await.unwrap();
-    assert_eq!(page.total, 1);
+    assert_eq!(page.total, 2);
     assert_eq!(text(&page.rows[0], "area"), "footer");
     assert_eq!(text(&page.rows[0], "name"), "Footer");
+    assert_eq!(text(&page.rows[1], "area"), "wp_inactive_widgets");
     assert_eq!(page.rows[0]["col_widgets"], json!(0));
     // An area the theme does not declare is not there.
     assert!(
@@ -515,6 +522,151 @@ async fn sidebars_keep(db: &Database) {
         .unwrap();
 }
 
+/// Writes a theme `slug` with `sidebars` (area ids) in `dir`.
+fn write_theme(dir: &Path, slug: &str, sidebars: &[&str]) {
+    let folder = dir.join(slug);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut manifest = format!("name = \"{slug}\"\nversion = \"1.0.0\"\n");
+    if !sidebars.is_empty() {
+        manifest.push_str("[sidebars]\n");
+        for id in sidebars {
+            manifest.push_str(&format!("{id} = \"{id}\"\n"));
+        }
+    }
+    std::fs::write(folder.join("theme.toml"), manifest).unwrap();
+    std::fs::write(folder.join("index.propel"), "x").unwrap();
+}
+
+async fn areas(db: &Database) -> std::collections::BTreeMap<String, Vec<String>> {
+    sidebars_widgets(db).await.unwrap()
+}
+
+#[rocket::async_test]
+async fn the_label_counts_only_themes_with_an_update() {
+    let test = site().await;
+    let db = test.db();
+    let themes = shipped_themes();
+    // No update data: no number.
+    assert_eq!(themes_with_updates(db, &themes).await.unwrap(), 0);
+    set_option(
+        db,
+        "update_themes",
+        &json!({"default": {"new_version": "1.1.0"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(themes_with_updates(db, &themes).await.unwrap(), 1);
+    assert_eq!(themes_label(1), "Themes 1");
+    // The installed version is not an update, nor is an entry without a version, a theme that
+    // is not installed, or text that is not an update list.
+    set_option(
+        db,
+        "update_themes",
+        &json!({"default": {"new_version": "1.0.0"}, "twentytwentysix": {}, "gone": {"new_version": "2"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(themes_with_updates(db, &themes).await.unwrap(), 0);
+    set_option(db, "update_themes", &json!("nope"))
+        .await
+        .unwrap();
+    assert_eq!(themes_with_updates(db, &themes).await.unwrap(), 0);
+    // Two themes with an update.
+    set_option(
+        db,
+        "update_themes",
+        &json!({"default": {"new_version": "1.1.0"}, "twentytwentysix": {"new_version": "0.2.0"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(themes_with_updates(db, &themes).await.unwrap(), 2);
+    assert_eq!(themes_label(2), "Themes 2");
+}
+
+#[rocket::async_test]
+async fn activate_moves_widgets_of_areas_the_new_theme_lacks_to_inactive() {
+    let test = site().await;
+    let db = test.db();
+    let dir = tempfile::tempdir().unwrap();
+    write_theme(dir.path(), "alpha", &["footer", "side"]);
+    write_theme(dir.path(), "beta", &["footer", "extra"]);
+    write_theme(dir.path(), "gamma", &[]);
+    activate_theme(db, dir.path(), "alpha").await.unwrap();
+    let data = WidgetsData::new(dir.path());
+
+    save(
+        &data,
+        db,
+        "footer",
+        vec![
+            row(None, "text", "Foot", &[]),
+            row(None, "search", "Find", &[]),
+        ],
+    )
+    .await
+    .expect("saves");
+    save(
+        &data,
+        db,
+        "side",
+        vec![row(None, "categories", "Cats", &[])],
+    )
+    .await
+    .expect("saves");
+    assert_eq!(areas(db).await["footer"], ["text-2", "search-2"]);
+    assert_eq!(areas(db).await["side"], ["categories-2"]);
+
+    // beta declares `footer` too, and not `side`: footer keeps its widgets, `side`'s move.
+    activate_theme(db, dir.path(), "beta").await.unwrap();
+    let now = areas(db).await;
+    assert_eq!(now["footer"], ["text-2", "search-2"], "{now:?}");
+    assert_eq!(now["wp_inactive_widgets"], ["categories-2"], "{now:?}");
+    assert!(!now.contains_key("side"), "{now:?}");
+    // Nothing was deleted.
+    for id in ["text-2", "search-2", "categories-2"] {
+        assert!(widget_instance(db, id).await.unwrap().is_some(), "{id}");
+    }
+    // The new theme's screen shows its areas, then Inactive widgets with what moved.
+    let beta = WidgetsData::new(dir.path());
+    let page = beta.list(db, &query()).await.unwrap();
+    let listed: Vec<(String, Value)> = page
+        .rows
+        .iter()
+        .map(|r| (text(r, "area"), r["col_widgets"].clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("footer".to_owned(), json!(2)),
+            ("extra".to_owned(), json!(0)),
+            ("wp_inactive_widgets".to_owned(), json!(1)),
+        ]
+    );
+    let inactive = beta
+        .find_by_key_for(db, &admin(), "wp_inactive_widgets")
+        .await
+        .unwrap()
+        .expect("the inactive area");
+    assert_eq!(text(&inactive, "name"), "Inactive widgets");
+    assert_eq!(inactive["widgets"][0]["widget_id"], json!("categories-2"));
+
+    // gamma declares no area: every widget is inactive, in order, after the earlier ones.
+    activate_theme(db, dir.path(), "gamma").await.unwrap();
+    let now = areas(db).await;
+    assert_eq!(
+        now["wp_inactive_widgets"],
+        ["categories-2", "text-2", "search-2"],
+        "{now:?}"
+    );
+    assert!(!now.contains_key("footer"), "{now:?}");
+    for id in ["text-2", "search-2", "categories-2"] {
+        assert!(widget_instance(db, id).await.unwrap().is_some(), "{id}");
+    }
+    // Activating again moves nothing twice.
+    activate_theme(db, dir.path(), "gamma").await.unwrap();
+    assert_eq!(areas(db).await["wp_inactive_widgets"].len(), 3);
+}
+
 // ----- The screens, in both admin themes -----
 
 const IGNITE: &str = "ignite";
@@ -552,14 +704,51 @@ fn both_admin_themes_list_appearance_with_themes_widgets_and_menus_in_order() {
     run("appearance_nav", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
-        let count = installed_themes(&shipped_themes()).len();
         for theme in [IGNITE, WORDPRESS] {
             choose_theme(&client, theme).await;
+            set_option(&db, "update_themes", &json!({})).await.unwrap();
             let (status, html) = get(&client, "/mc-admin").await;
             assert_eq!(status, Status::Ok, "{theme}: {html}");
             let nav = plain(sidebar(&html));
+            // No update: "Themes" with no number.
+            assert!(
+                nav.contains("Appearance Themes Widgets Menus"),
+                "{theme}: {nav}"
+            );
+            // One theme has an update (and an entry for a theme that is not installed, and one
+            // for the installed version, are not counted): the number shows at once, on the
+            // next request, with no restart.
+            set_option(
+                &db,
+                "update_themes",
+                &json!({
+                    "default": {"new_version": "1.1.0"},
+                    "twentytwentysix": {"new_version": "0.1.0"},
+                    "gone": {"new_version": "9.9.9"},
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                themes_with_updates(&db, &shipped_themes()).await.unwrap(),
+                1
+            );
+            let (_, html) = get(&client, "/mc-admin").await;
+            let nav = plain(sidebar(&html));
+            assert!(
+                nav.contains("Appearance Themes 1 Widgets Menus"),
+                "{theme}: {nav}"
+            );
+            // Cleared, the number goes away again.
+            set_option(&db, "update_themes", &json!({})).await.unwrap();
+            let (_, html) = get(&client, "/mc-admin").await;
+            let nav = plain(sidebar(&html));
+            assert!(
+                nav.contains("Appearance Themes Widgets Menus"),
+                "{theme}: {nav}"
+            );
             let mut at = after(&nav, "Appearance", 0);
-            at = after(&nav, &format!("Themes {count}"), at);
+            at = after(&nav, "Themes", at);
             at = after(&nav, "Widgets", at);
             at = after(&nav, "Menus", at);
             // Each is a link to its own screen.
@@ -583,6 +772,7 @@ fn both_admin_themes_list_appearance_with_themes_widgets_and_menus_in_order() {
             }
             let _ = at;
         }
+        // Hidden: the Themes screen's heading carries no number either.
         choose_theme(&client, "").await;
     });
 }
@@ -829,6 +1019,74 @@ fn widgets_screen_adds_and_removes_widgets_in_both_admin_themes() {
         // An area the theme does not declare is not found.
         let (status, _) = get(&client, "/mc-admin/widgets/sidebar-9/edit").await;
         assert_eq!(status, Status::NotFound);
+        choose_theme(&client, "").await;
+    });
+}
+
+#[test]
+fn activating_a_theme_shows_the_moved_widgets_as_inactive_in_both_admin_themes() {
+    run("appearance_inactive", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let data = WidgetsData::new(&shipped_themes());
+        for admin_theme in [IGNITE, WORDPRESS] {
+            choose_theme(&client, admin_theme).await;
+            activate_theme(&db, &shipped_themes(), "default")
+                .await
+                .unwrap();
+            save(
+                &data,
+                &db,
+                "footer",
+                vec![row(None, "text", "Moved along", &[])],
+            )
+            .await
+            .expect("saves");
+            let id = footer(&db).await.remove(0);
+
+            // Activate Twenty Twenty-Six in the browser: it declares no `footer`.
+            let csrf = token(&client).await;
+            let response = post(
+                &client,
+                "/mc-admin/themes/twentytwentysix/actions/activate",
+                &[("_token", &csrf), ("_back", "/mc-admin/themes")],
+            )
+            .await;
+            assert_eq!(response.status(), Status::SeeOther, "{admin_theme}");
+            drop(response);
+            assert!(footer(&db).await.is_empty());
+            assert!(widget_instance(&db, &id).await.unwrap().is_some());
+
+            let (status, html) = get(&client, "/mc-admin/widgets").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {html}");
+            assert!(plain(&html).contains("Inactive widgets"), "{admin_theme}");
+            assert!(!html.contains("/mc-admin/widgets/footer/edit"), "{html}");
+            let (status, form) = get(&client, "/mc-admin/widgets/wp_inactive_widgets/edit").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {form}");
+            assert!(form.contains("Moved along"), "{admin_theme}: {form}");
+            assert!(form.contains(&id), "{admin_theme}");
+            assert!(
+                plain(&form).contains("kept, and not shown on the site"),
+                "{admin_theme}"
+            );
+            assert!(!form.contains(">Save</button>"), "{admin_theme}");
+            // A save of the inactive area is refused.
+            let csrf = token(&client).await;
+            let response = post(
+                &client,
+                "/mc-admin/widgets/wp_inactive_widgets",
+                &[("_token", &csrf), ("widgets", "")],
+            )
+            .await;
+            assert_eq!(response.status(), Status::Forbidden, "{admin_theme}");
+            drop(response);
+            assert!(widget_instance(&db, &id).await.unwrap().is_some());
+
+            // Clean for the next pass.
+            set_option(&db, "sidebars_widgets", &json!({"array_version": 3}))
+                .await
+                .unwrap();
+        }
         choose_theme(&client, "").await;
     });
 }

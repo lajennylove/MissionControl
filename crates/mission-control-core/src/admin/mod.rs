@@ -21,8 +21,9 @@ pub mod settings;
 pub mod terms;
 
 pub use appearance::{
-    ActivateError, THEMES, ThemesData, WIDGETS, WidgetsData, activate_theme, active_theme_slug,
-    installed_themes, register_appearance_resources, themes_resource, widgets_resource,
+    ActivateError, THEMES, ThemesData, UPDATE_THEMES, WIDGETS, WidgetsData, activate_theme,
+    active_theme_slug, installed_themes, refresh_themes_label, register_appearance_resources,
+    themes_label, themes_resource, themes_with_updates, widgets_resource,
 };
 pub use media::{
     ATTACHMENT, AttachmentData, AttachmentPage, AttachmentPolicy, AttachmentQuery, Attachments,
