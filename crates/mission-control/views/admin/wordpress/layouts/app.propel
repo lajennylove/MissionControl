@@ -101,7 +101,7 @@ body.wp-admin .subsubsub a { background: none; border: 0; display: inline; line-
 body.wp-admin .subsubsub a.ig-tab-active { color: #000; font-weight: 600; }
 .subsubsub .count { color: #50575e; font-weight: 400; }
 body.wp-admin form label.flex.items-center.gap-2 { color: inherit; font-weight: 400; }
-body.wp-admin form > div:has(> label > input[type="checkbox"]) + div:has(> label > input[type="checkbox"]) { margin-bottom: 12px; margin-top: -12px; }
+body.wp-admin form > div:has(> label > input[type="checkbox"]) + div:has(> label > input[type="checkbox"]) { margin-bottom: 20px; margin-top: -12px; }
 .mc-wp-list { clear: both; }
 .mc-wp-list > .ig-card { background: none; border: 0; border-radius: 0; box-shadow: none; overflow: visible; }
 .mc-wp-list .search-form { display: flex; justify-content: flex-end; margin: 0 0 8px; }
