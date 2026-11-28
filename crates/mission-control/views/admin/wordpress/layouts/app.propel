@@ -116,6 +116,10 @@ body.wp-admin form > div:has(> label > input[type="checkbox"]) + div:has(> label
 .striped > tbody > :nth-child(odd) { background-color: #f6f7f7; }
 .wp-list-table td:first-child, .wp-list-table td.column-primary { color: #2c3338; font-size: 14px; font-weight: 600; }
 .wp-list-table .column-actions { width: 0; }
+.wp-list-table .check-column { padding: 8px 0 0 3px; vertical-align: top; width: 2.2em; }
+.wp-list-table .check-column input { margin: 0 0 0 8px; }
+.tablenav.top { margin: 0; padding: 6px 0; }
+.tablenav .bulkactions { display: block; padding: 0 8px 0 0; }
 .wp-list-table.mc-row-actions-moved .column-actions { display: none; }
 body.wp-admin .mc-wp-list .ig-badge { background: none; border: 0; color: #50575e; display: inline; font-size: inherit; font-weight: 600; margin: 0; padding: 0; }
 .mc-wp-list .ig-badge::before { content: "\2014\00a0"; }
@@ -166,6 +170,7 @@ body.wp-admin { display: flow-root; position: relative; }
   .form-table td .description { display: block; }
   .wp-list-table, .wp-list-table tbody, .wp-list-table tr, .wp-list-table td { box-sizing: border-box; display: block; width: 100%; }
   .wp-list-table thead { display: none; }
+  .wp-list-table th.check-column { display: block; padding: 8px 10px 0; width: 100%; }
   .wp-list-table td { padding: 3px 10px; }
   .wp-list-table td:first-child { padding-top: 10px; }
   .wp-list-table td:last-child { padding-bottom: 10px; }
@@ -201,12 +206,12 @@ body.wp-admin { display: flow-root; position: relative; }
 // the stacked rows on a phone. Without the script the actions stay in their own column.
 (function () {
   document.querySelectorAll('.mc-wp-list .wp-list-table').forEach(function (table) {
-    var names = Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) { return th.textContent.trim(); });
+    var names = Array.prototype.map.call(table.querySelectorAll('thead tr > *'), function (th) { return th.classList.contains('check-column') ? '' : th.textContent.trim(); });
     table.querySelectorAll('tbody > tr').forEach(function (row) {
       var cells = Array.prototype.slice.call(row.children);
       cells.forEach(function (cell, i) { if (names[i]) cell.setAttribute('data-colname', names[i]); });
       var actions = row.querySelector('.column-actions .row-actions');
-      var primary = cells.filter(function (cell) { return !cell.classList.contains('column-actions') && !cell.querySelector('img'); })[0];
+      var primary = cells.filter(function (cell) { return !cell.classList.contains('column-actions') && !cell.classList.contains('check-column') && !cell.querySelector('img'); })[0];
       if (!actions || !primary) return;
       primary.classList.add('column-primary');
       primary.appendChild(actions);
