@@ -1198,6 +1198,22 @@ pub(crate) fn with_images(html: &str, size: u32, class: &str) -> String {
         let cell_start = row + "<tr>".len();
         out.push_str(&rest[..cell_start]);
         rest = &rest[cell_start..];
+        // A list with bulk actions starts each row with its checkbox cell (Ignite's `<td>`, or
+        // WordPress's `<th class="check-column">`): it stays, and the picture is the next cell.
+        let after_blank = rest.trim_start();
+        for (start, close) in [
+            ("<td><input type=\"checkbox\"", "</td>"),
+            ("<th scope=\"row\" class=\"check-column\">", "</th>"),
+        ] {
+            if after_blank.starts_with(start)
+                && let Some(end) = after_blank.find(close)
+            {
+                let done = rest.len() - after_blank.len() + end + close.len();
+                out.push_str(&rest[..done]);
+                rest = &rest[done..];
+                break;
+            }
+        }
         let trimmed = rest.trim_start();
         let gap = rest.len() - trimmed.len();
         if !trimmed.starts_with("<td>") {
