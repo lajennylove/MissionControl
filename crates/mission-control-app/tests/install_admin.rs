@@ -94,8 +94,14 @@ async fn install(scratch: &ScratchDatabase, dir: &Path) -> Config {
     let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
     let (host, port) = address.rsplit_once(':').unwrap_or((address, ""));
     let decode = |s: &str| percent_decode_str(s).decode_utf8_lossy().into_owned();
+    let (name, query) = name.split_once('?').unwrap_or((name, ""));
     let (user, password, name) = (decode(user), decode(password), decode(name));
-    let name = name.split('?').next().unwrap_or_default();
+    // A socket URL (`...?socket=/path`) is installed through the form's socket field.
+    let socket = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("socket="))
+        .map(decode)
+        .unwrap_or_default();
 
     let handle = RestartHandle::new();
     let client = Client::tracked(setup_rocket_with_restart(dir, &handle))
@@ -108,11 +114,12 @@ async fn install(scratch: &ScratchDatabase, dir: &Path) -> Config {
         &[
             (TOKEN_FIELD, &token),
             ("driver", "mariadb"),
-            ("dbname", name),
+            ("dbname", &name),
             ("uname", &user),
             ("pwd", &password),
             ("dbhost", host),
             ("dbport", port),
+            ("unix_socket", &socket),
         ],
     )
     .await;
@@ -138,7 +145,11 @@ async fn install(scratch: &ScratchDatabase, dir: &Path) -> Config {
     assert_eq!(response.status(), Status::Ok);
     assert!(handle.requested());
     match Mode::from_lookup(Some(&dir.join(".env")), |_| None) {
-        Ok(Mode::Normal(config)) => config,
+        Ok(Mode::Normal(config)) => {
+            // The URL the wizard wrote is the one the test server was given, whatever its form.
+            assert_eq!(config.database_url, scratch.url());
+            config
+        }
         other => panic!("the new .env starts normal mode, got {other:?}"),
     }
 }
