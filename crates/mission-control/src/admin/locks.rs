@@ -54,17 +54,22 @@ pub(super) fn routes() -> Vec<Route> {
 }
 
 /// The post a lock request is for, when the signed-in user may edit it.
-struct Editable {
-    db: Arc<Database>,
-    def: PostTypeDef,
-    post_id: i64,
-    user_id: i64,
+pub(super) struct Editable {
+    pub(super) db: Arc<Database>,
+    pub(super) def: PostTypeDef,
+    pub(super) post_id: i64,
+    pub(super) user_id: i64,
 }
 
 /// [`Editable`] for post `id` of the post type `slug`, or `None` when it is not a post type's,
 /// the post is not of the type, nobody is signed in, or the user may not edit it (Ignite then
 /// answers as it does).
-async fn editable(app: &App, user: &AdminUser, slug: &str, id: &str) -> Option<Editable> {
+pub(super) async fn editable(
+    app: &App,
+    user: &AdminUser,
+    slug: &str,
+    id: &str,
+) -> Option<Editable> {
     let def = app.resources.post_type(slug)?;
     let post_id = id.parse::<i64>().ok().filter(|id| *id > 0)?;
     let db = Arc::clone(&app.db);
@@ -99,10 +104,10 @@ async fn editable(app: &App, user: &AdminUser, slug: &str, id: &str) -> Option<E
 }
 
 /// What the lock routes read from the app.
-struct App {
-    resources: Arc<PostTypeResources>,
-    db: Arc<Database>,
-    user_roles: Arc<dyn UserRoles>,
+pub(crate) struct App {
+    pub(super) resources: Arc<PostTypeResources>,
+    pub(super) db: Arc<Database>,
+    pub(super) user_roles: Arc<dyn UserRoles>,
 }
 
 #[rocket::async_trait]

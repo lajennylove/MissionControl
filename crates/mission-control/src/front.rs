@@ -3,13 +3,16 @@
 
 use std::sync::Arc;
 
-use mission_control_core::front::{Frontend, Response};
+use ignite_panel::AdminUser;
+use mission_control_core::front::{Frontend, Query, Response};
 use mission_control_core::rest::discovery;
 use orbit_orm::Database;
 
 use crate::ADMIN_PATH;
+use crate::admin::{App, may_preview};
 use rocket::http::uri::Origin;
 use rocket::http::{ContentType, Header, Status};
+use rocket::request::{FromRequest, Outcome};
 use rocket::response::content::RawHtml;
 use rocket::response::{self, Redirect, Responder};
 use rocket::{Request, Route, State};
@@ -42,6 +45,8 @@ fn robots_txt() -> (ContentType, String) {
 struct Page {
     response: Response,
     api: Option<String>,
+    /// A preview: only for the user who asked, so no cache keeps it (`nocache_headers`).
+    private: bool,
 }
 
 impl<'r> Responder<'r, 'static> for Page {
@@ -57,6 +62,12 @@ impl<'r> Responder<'r, 'static> for Page {
                     response.set_header(Header::new(
                         "Link",
                         format!("<{api}>; rel=\"https://api.w.org/\""),
+                    ));
+                }
+                if self.private {
+                    response.set_header(Header::new(
+                        "Cache-Control",
+                        "no-cache, must-revalidate, max-age=0, no-store, private",
                     ));
                 }
                 Ok(response)
@@ -77,10 +88,16 @@ async fn front(
     origin: &Origin<'_>,
     frontend: &State<Arc<Frontend>>,
     db: &State<Arc<Database>>,
+    preview: Preview,
 ) -> Result<Page, Status> {
     let path = origin.path().as_str();
     let query = origin.query().map_or("", |query| query.as_str());
-    match frontend.respond(path, query).await {
+    let preview = preview.0;
+    let answer = match preview {
+        Some(id) => frontend.respond_preview(path, query, id).await,
+        None => frontend.respond(path, query).await,
+    };
+    match answer {
         Ok(response) => {
             // Not worth failing a page for: without the home option the header is left out.
             let api = match &response {
@@ -93,11 +110,71 @@ async fn front(
                 },
                 Response::Redirect { .. } => None,
             };
-            Ok(Page { response, api })
+            Ok(Page {
+                response,
+                api,
+                private: preview.is_some(),
+            })
         }
         Err(e) => {
             log::error!("Could not render `{path}`: {e}");
             Err(Status::InternalServerError)
         }
+    }
+}
+
+/// The post a request previews, when the signed-in user may see its preview: `?p=ID&preview=true`
+/// (see [`preview_target`]) from a user who may edit the post. Anyone else gets what the URL
+/// would give without the preview, a 404 for an unpublished post. The session is looked up only
+/// for a request that asks for a preview, not on every page of the site.
+struct Preview(Option<i64>);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for Preview {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        let query = request.uri().query().map_or("", |query| query.as_str());
+        let Some(id) = preview_target(query) else {
+            return Outcome::Success(Self(None));
+        };
+        if let (Outcome::Success(user), Outcome::Success(app)) = (
+            request.guard::<AdminUser>().await,
+            request.guard::<App>().await,
+        ) && may_preview(&app, &user, id).await
+        {
+            return Outcome::Success(Self(Some(id)));
+        }
+        Outcome::Success(Self(None))
+    }
+}
+
+/// The post a preview request is for: `preview=true` with `p` or `page_id` (the links
+/// `get_preview_post_link` makes for a draft, a page and a custom type).
+fn preview_target(query: &str) -> Option<i64> {
+    let query = Query::parse(query);
+    if query.get("preview") != Some("true") {
+        return None;
+    }
+    query
+        .get("p")
+        .or_else(|| query.get("page_id"))
+        .and_then(|id| id.parse::<i64>().ok())
+        .filter(|id| *id > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_target;
+
+    #[test]
+    fn a_preview_names_its_post() {
+        assert_eq!(preview_target("p=5&preview=true"), Some(5));
+        assert_eq!(preview_target("page_id=12&preview=true"), Some(12));
+        assert_eq!(preview_target("post_type=book&p=7&preview=true"), Some(7));
+        assert_eq!(preview_target("p=5"), None);
+        assert_eq!(preview_target("p=5&preview=false"), None);
+        assert_eq!(preview_target("p=x&preview=true"), None);
+        assert_eq!(preview_target("preview=true"), None);
     }
 }

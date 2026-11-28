@@ -9,13 +9,17 @@ mod admin_support;
 
 use std::path::{Path, PathBuf};
 
-use admin_support::{get, location, post, run, sign_in, token, user};
+use admin_support::{get, location, new_post, post, run, sign_in, sign_out, token, user};
 use ignite_panel::ignite_core::{ListQuery, Row};
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::admin::managers::field_groups::PHASE_ONE_TYPES;
+use mission_control_core::admin::post_tools::{
+    SiteLinks, new_post_defaults, preview_link, revision_view, revisions, sample_permalink,
+    sample_permalink_html, view_link,
+};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
-use mission_control_core::content::set_option;
 use mission_control_core::content::{NewPost, Post, PostStatus};
+use mission_control_core::content::{save_revision, set_option};
 use mission_control_core::front::{Frontend, Response};
 use mission_control_core::hooks::Hooks;
 use mission_control_core::migrations::migrator;
@@ -24,7 +28,7 @@ use mission_control_core::types::Definition;
 use mission_control_core::types::code::PostType;
 use mission_control_testing::TestDatabase;
 use mission_control_testing::{create_users_table, database, unique_email};
-use orbit_orm::{Database, raw};
+use orbit_orm::{Database, Model, raw};
 use rocket::http::Status;
 use rocket::local::asynchronous::Client;
 use serde_json::Value;
@@ -519,4 +523,378 @@ fn the_post_type_form_has_a_has_archive_box_after_public() {
         .find("            PUBLIC,\n            HAS_ARCHIVE,")
         .is_some();
     assert!(public, "Has Archive is in the basic card, after Public");
+}
+
+// Items 1, 2, 4 and 10: what the editor's script reads from the server.
+
+#[rocket::async_test]
+async fn a_drafts_permalink_line_links_to_its_preview_and_has_a_slug_to_edit() {
+    let (test, author) = themed_site().await;
+    let db = test.db();
+    let draft = make(
+        db,
+        author,
+        "post",
+        PostStatus::Draft,
+        "My Draft Post",
+        "my-draft-post",
+    )
+    .await;
+    let site = SiteLinks::load(db).await.unwrap();
+
+    let sample = sample_permalink(db, &site, &draft, false, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sample.link, "/%postname%/",
+        "no home option: links from the root"
+    );
+    assert_eq!(sample.slug, "my-draft-post");
+    let link = view_link(db, &site, &draft, &sample).await.unwrap();
+    assert!(link.preview);
+    assert_eq!(link.url, format!("/?p={}&preview=true", draft.id));
+    assert_eq!(preview_link(db, &site, &draft).await.unwrap(), link.url);
+    let html = sample_permalink_html(&sample, Some(&link), draft.id, None);
+    assert!(
+        html.contains(&format!("target=\"wp-preview-{}\"", draft.id)),
+        "{html}"
+    );
+    assert!(
+        html.contains("<span id=\"editable-post-name\">my-draft-post</span>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("class=\"edit-slug button button-small hide-if-no-js\""),
+        "{html}"
+    );
+
+    // A new slug is sanitised and made unique, as the save will: nothing is saved here.
+    make(db, author, "post", PostStatus::Publish, "Taken", "taken").await;
+    let sample = sample_permalink(db, &site, &draft, false, Some("My title"), Some("Taken"))
+        .await
+        .unwrap();
+    assert_eq!(sample.slug, "taken-2");
+    let sample = sample_permalink(db, &site, &draft, false, Some("From The Title"), Some(""))
+        .await
+        .unwrap();
+    assert_eq!(
+        sample.slug, "from-the-title",
+        "an empty slug is made from the title"
+    );
+    let stored = Post::query().find(db, draft.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.slug, "my-draft-post",
+        "the slug endpoint does not save the post"
+    );
+}
+
+#[rocket::async_test]
+async fn a_published_posts_line_links_to_its_permalink_and_a_pages_keeps_its_path() {
+    let (test, author) = themed_site().await;
+    let db = test.db();
+    set_option(db, "home", &json!("https://example.test"))
+        .await
+        .unwrap();
+    let post = make(db, author, "post", PostStatus::Publish, "Hello", "hello").await;
+    let parent = make(db, author, "page", PostStatus::Publish, "Parent", "parent").await;
+    let child = Post::create(
+        db,
+        NewPost {
+            status: PostStatus::Publish,
+            title: "Kid".to_owned(),
+            slug: "kid".to_owned(),
+            parent_id: Some(parent.id),
+            ..NewPost::new(author, "page")
+        },
+    )
+    .await
+    .unwrap();
+    let site = SiteLinks::load(db).await.unwrap();
+
+    let sample = sample_permalink(db, &site, &post, false, None, None)
+        .await
+        .unwrap();
+    assert_eq!(sample.link, "https://example.test/%postname%/");
+    let link = view_link(db, &site, &post, &sample).await.unwrap();
+    assert!(!link.preview);
+    assert_eq!(link.url, "https://example.test/hello/");
+
+    let sample = sample_permalink(db, &site, &child, true, None, None)
+        .await
+        .unwrap();
+    assert_eq!(sample.link, "https://example.test/parent/%postname%/");
+    assert_eq!(sample.slug, "kid");
+}
+
+#[rocket::async_test]
+async fn plain_permalinks_have_a_link_and_no_slug_to_edit() {
+    let (test, author) = themed_site().await;
+    let db = test.db();
+    set_option(db, "permalink_structure", &json!(""))
+        .await
+        .unwrap();
+    let post = make(db, author, "post", PostStatus::Publish, "Hello", "hello").await;
+    let site = SiteLinks::load(db).await.unwrap();
+    let sample = sample_permalink(db, &site, &post, false, None, None)
+        .await
+        .unwrap();
+    let link = view_link(db, &site, &post, &sample).await.unwrap();
+    let html = sample_permalink_html(
+        &sample,
+        Some(&link),
+        post.id,
+        Some("/mc-admin/options-permalink"),
+    );
+    assert!(!html.contains("edit-slug"), "{html}");
+    assert!(html.contains("Change Permalink Structure"), "{html}");
+}
+
+#[rocket::async_test]
+async fn the_revisions_list_has_each_saved_revision_with_its_author_and_a_read_only_view() {
+    let (test, author) = themed_site().await;
+    let db = test.db();
+    let post = make(
+        db,
+        author,
+        "post",
+        PostStatus::Publish,
+        "First title",
+        "first",
+    )
+    .await;
+    assert!(revisions(db, post.id).await.unwrap().is_empty());
+
+    let mut edited = post.clone();
+    edited.title = "Second title".to_owned();
+    edited.content = "<p>Second body</p>".to_owned();
+    let revision = save_revision(db, &edited, post.modified_at).await.unwrap();
+
+    let list = revisions(db, post.id).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, revision.id);
+    assert_eq!(list[0].author, "ann");
+    assert!(list[0].ago.ends_with("min"), "{}", list[0].ago);
+    assert!(list[0].date.contains(" at "), "{}", list[0].date);
+
+    let view = revision_view(db, post.id, revision.id)
+        .await
+        .unwrap()
+        .expect("a revision");
+    assert_eq!(view["title"], "Second title");
+    assert_eq!(view["content"], "<p>Second body</p>");
+    assert_eq!(view["author"], "ann");
+    // Another post's id, or the post itself, is not one of its revisions.
+    assert!(
+        revision_view(db, post.id + 1, revision.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(revision_view(db, post.id, post.id).await.unwrap().is_none());
+}
+
+#[test]
+fn a_field_groups_default_value_is_offered_for_a_new_record_only() {
+    use ignite_panel::ignite_core::FieldKindDef;
+    use mission_control_core::types::{
+        FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule,
+    };
+
+    let def = PostTypeDef {
+        public: true,
+        supports: vec![Support::Title],
+        origin: Origin::Code,
+        ..PostTypeDef::new("book", "Books", "Book")
+    };
+    let mut title = FieldDef::new(
+        "field_ecfd8d4df1a35",
+        "book_title",
+        "Book title",
+        FieldKindDef::Text,
+    );
+    title.default_value = json!("Untitled Book");
+    let mut pages = FieldDef::new("field_pages", "pages", "Pages", FieldKindDef::Number);
+    pages.default_value = json!(100);
+    let mut featured = FieldDef::new(
+        "field_featured",
+        "featured",
+        "Featured",
+        FieldKindDef::Checkbox,
+    );
+    featured.default_value = json!(true);
+    let none = FieldDef::new("field_none", "none", "None", FieldKindDef::Text);
+    let registry = Registry::default();
+    registry
+        .register(FieldGroupDef {
+            origin: Origin::Code,
+            fields: vec![title, pages, featured, none],
+            location: vec![vec![LocationRule {
+                param: LocationParam::PostType,
+                operator: LocationOperator::Is,
+                value: "book".into(),
+            }]],
+            ..FieldGroupDef::new("group_book", "Book details")
+        })
+        .unwrap();
+
+    let defaults = new_post_defaults(&registry, &def);
+    assert_eq!(
+        defaults.get("field_ecfd8d4df1a35").map(String::as_str),
+        Some("Untitled Book")
+    );
+    assert_eq!(defaults.get("field_pages").map(String::as_str), Some("100"));
+    assert_eq!(
+        defaults.get("field_featured").map(String::as_str),
+        Some("1")
+    );
+    assert!(!defaults.contains_key("field_none"), "{defaults:?}");
+    // A post type the group is not shown on has none.
+    let other = PostTypeDef::new("film", "Films", "Film");
+    assert!(new_post_defaults(&registry, &other).is_empty());
+
+    // The script fills a field on the New screen only, and only while it is empty.
+    let script = repository_file("assets/editor/post-tools.js");
+    assert!(script.contains("if (where.isNew) {"), "{script}");
+    assert!(
+        script.contains("if (control.value !== '') {\n      return false;"),
+        "{script}"
+    );
+}
+
+#[test]
+fn the_editor_script_does_what_wordpress_s_post_js_does() {
+    let script = repository_file("assets/editor/post-tools.js");
+    for expected in [
+        // The Author select starts on the current user.
+        "context.user.id",
+        // Preview: a window of its own.
+        "target: 'wp-preview-' + post.id",
+        // The Permalink line: Edit, OK, Cancel, Enter, Escape, the slug endpoint.
+        "action=sample-permalink",
+        "'OK'",
+        "'Cancel'",
+        "event.key === 'Enter'",
+        "event.key === 'Escape'",
+        "if (wanted === full) {",
+        "view.hidden = true",
+        "realSlug.value = input.value",
+        "new-post-slug",
+        // Revisions.
+        "action=get-revision",
+        "sandbox: ''",
+    ] {
+        assert!(script.contains(expected), "{expected}");
+    }
+    // The bundle serves it, and the editor loads it on a post type's form.
+    let editor = repository_file("assets/editor/editor.js");
+    assert!(editor.contains("post-tools.js"), "{editor}");
+    let bundle = repository_file("crates/mission-control/src/editor.rs");
+    assert!(
+        bundle.contains("\"js/post-tools.js\" => \"post-tools.js\""),
+        "{bundle}"
+    );
+}
+
+#[test]
+fn an_image_field_gets_the_media_picker_with_a_preview() {
+    let script = repository_file("assets/editor/featured.js");
+    assert!(
+        script.contains("input[data-ignite-media=\"image\"]"),
+        "{script}"
+    );
+    assert!(script.contains("set: 'Add Image'"), "{script}");
+    assert!(script.contains("title: 'Select Image'"), "{script}");
+    // `editor.js` loads the picker when the form has an image field.
+    let editor = repository_file("assets/editor/editor.js");
+    assert!(
+        editor.contains("input[data-ignite-media=\"image\"]"),
+        "{editor}"
+    );
+    // Ignite's `Image` kind is the field the manager's "image" type makes.
+    let manager = repository_file("crates/mission-control-core/src/admin/managers/field_groups.rs");
+    assert!(
+        manager.contains("\"image\" => FieldKindDef::Image"),
+        "{manager}"
+    );
+}
+
+/// MySQL and MariaDB only: the routes the editor's script calls, as a signed-in administrator
+/// and as a visitor, and the preview of a draft on the public site.
+#[test]
+fn the_editor_routes_answer_the_user_who_may_edit_the_post() {
+    run("editor_fixes_routes", |client, db| async move {
+        let (admin_id, admin) = user(&db, "ada", "administrator").await;
+        set_option(&db, "permalink_structure", &json!("/%postname%/"))
+            .await
+            .unwrap();
+        sign_in(&client, &admin).await;
+        let id = new_post(
+            &client,
+            "post",
+            &[("title", "Route Draft"), ("status", "draft")],
+        )
+        .await;
+
+        // The context of a new post: the user, and (here) no defaults.
+        let (status, body) = get(
+            &client,
+            "/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post",
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let context: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(context["user"]["id"], admin_id);
+        assert!(context.get("post").is_none(), "{body}");
+
+        // The context of the draft: its preview, the Permalink line, and its revisions.
+        let (status, body) = get(
+            &client,
+            &format!("/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post&post={id}"),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let context: Value = serde_json::from_str(&body).unwrap();
+        let details = &context["post"];
+        assert_eq!(details["status"], "draft");
+        assert_eq!(details["preview_url"], format!("/?p={id}&preview=true"));
+        let html = details["permalink_html"].as_str().unwrap();
+        assert!(html.contains("edit-slug"), "{html}");
+        assert!(details["revisions"].is_array(), "{body}");
+
+        // The slug endpoint answers the line for the new slug, and saves nothing.
+        let csrf = token(&client).await;
+        let response = post(
+            &client,
+            "/mc-admin/admin-ajax.php?action=sample-permalink",
+            &[
+                ("_token", &csrf),
+                ("post_id", &id.to_string()),
+                ("new_slug", "A New Slug"),
+                ("new_title", "Route Draft"),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), Status::Ok);
+        let line = response.into_string().await.unwrap_or_default();
+        assert!(
+            line.contains("<span id=\"editable-post-name-full\">a-new-slug</span>"),
+            "{line}"
+        );
+        let stored = Post::query().find(&*db, id).await.unwrap().unwrap();
+        assert_ne!(stored.slug, "a-new-slug");
+
+        // The preview: the draft for the user who may edit it, a 404 for a visitor.
+        let (status, html) = get(&client, &format!("/?p={id}&preview=true")).await;
+        assert_eq!(status, Status::Ok, "{html}");
+        assert!(html.contains("Route Draft"), "{html}");
+        sign_out(&client).await;
+        let (status, html) = get(&client, &format!("/?p={id}&preview=true")).await;
+        assert_eq!(status, Status::NotFound, "{html}");
+        let (status, _) = get(
+            &client,
+            &format!("/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post&post={id}"),
+        )
+        .await;
+        assert_ne!(status, Status::Ok);
+    });
 }
