@@ -10,8 +10,12 @@ mod admin_support;
 use std::path::{Path, PathBuf};
 
 use admin_support::{get, location, post, run, sign_in, token, user};
+use ignite_panel::ignite_core::{ListQuery, Row};
 use mission_control_core::admin::managers::field_groups::PHASE_ONE_TYPES;
-use orbit_orm::raw;
+use mission_control_core::content::{NewPost, Post, PostStatus};
+use mission_control_core::migrations::migrator;
+use mission_control_testing::{create_users_table, database, unique_email};
+use orbit_orm::{Database, raw};
 use rocket::http::Status;
 use serde_json::Value;
 
@@ -153,4 +157,91 @@ fn a_repeater_with_two_sub_fields_is_saved_and_shown_again() {
         assert_eq!(status, Status::Ok);
         assert!(html.contains("fields[0][sub_fields][1][name]"), "{html}");
     });
+}
+
+// Item 3: a hierarchical type's list shows each child under its parent behind a dash.
+
+/// The installer's migrations on `db`, and a user: its id.
+async fn site(db: &Database) -> i64 {
+    create_users_table(db).await;
+    migrator()
+        .unwrap()
+        .run(db)
+        .await
+        .expect("runs the migrations");
+    raw::execute(
+        db,
+        "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
+        &["ann".into(), unique_email("ann").into(), "hash".into()],
+    )
+    .await
+    .expect("inserts the user");
+    raw::fetch_scalar(db, "SELECT MAX(id) FROM users", &[])
+        .await
+        .expect("reads the user id")
+}
+
+fn first_page(search: Option<&str>) -> ListQuery {
+    ListQuery {
+        page: 1,
+        per_page: 20,
+        search: search.map(str::to_owned),
+        sort: None,
+        filter: Default::default(),
+    }
+}
+
+fn titles(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .map(|r| r["col_title"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[rocket::async_test]
+async fn the_page_list_indents_child_pages_with_a_dash_per_level() {
+    let test = database().await;
+    let db = test.db();
+    let author = site(db).await;
+    let [_, page] = mission_control_core::types::builtin_post_types();
+    let resource = post_type_resource(&page, &Registry::default());
+    let make = async |title: &str, parent: Option<i64>| -> i64 {
+        Post::create(
+            db,
+            NewPost {
+                status: PostStatus::Publish,
+                title: title.to_owned(),
+                slug: title.to_lowercase().replace(' ', "-"),
+                parent_id: parent,
+                ..NewPost::new(author, "page")
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    };
+    let parent = make("Parent Page", None).await;
+    let child = make("Child Page", Some(parent)).await;
+    make("Grandchild", Some(child)).await;
+    make("Other", None).await;
+
+    let list = resource.data.list(db, &first_page(None)).await.unwrap();
+    let shown = titles(&list.rows);
+    let at = |name: &str| shown.iter().position(|t| t.ends_with(name)).unwrap();
+    assert_eq!(shown[at("Parent Page")], "Parent Page");
+    assert_eq!(shown[at("Child Page")], "\u{2014} Child Page");
+    assert_eq!(shown[at("Grandchild")], "\u{2014} \u{2014} Grandchild");
+    assert_eq!(at("Child Page"), at("Parent Page") + 1);
+    assert_eq!(at("Grandchild"), at("Child Page") + 1);
+
+    // Searching lists the matches flat.
+    let found = resource
+        .data
+        .list(db, &first_page(Some("child")))
+        .await
+        .unwrap();
+    let found = titles(&found.rows);
+    assert!(
+        found.iter().all(|t| !t.starts_with('\u{2014}')),
+        "{found:?}"
+    );
 }

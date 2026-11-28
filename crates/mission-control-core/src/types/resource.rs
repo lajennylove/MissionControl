@@ -1440,6 +1440,48 @@ fn status_label(status: PostStatus) -> &'static str {
 }
 
 /// Question marks for `n` binds.
+/// The most posts of a hierarchical type the list orders as a tree at once.
+const MAX_HIERARCHY_ROWS: i64 = 5000;
+
+/// What the list puts before the title of a child, once per level (`&#8212; `).
+const LEVEL_DASH: &str = "\u{2014} ";
+
+/// `posts` (`id`, parent), already in the list's order, as a tree: each post after its parent,
+/// siblings in the given order, with its level (0 for a top-level post). A post whose parent is
+/// not among `posts` (not in the tab, or no longer there) is at the top, as the list does for an
+/// orphan; a loop of parents is cut where it closes, so every post is listed once.
+pub(crate) fn hierarchy_order(posts: &[(i64, Option<i64>)]) -> Vec<(i64, usize)> {
+    let known: std::collections::HashSet<i64> = posts.iter().map(|(id, _)| *id).collect();
+    let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut roots = Vec::new();
+    for (id, parent) in posts {
+        match parent.filter(|p| *p > 0 && *p != *id && known.contains(p)) {
+            Some(parent) => children.entry(parent).or_default().push(*id),
+            None => roots.push(*id),
+        }
+    }
+    let mut out = Vec::with_capacity(posts.len());
+    let mut seen = std::collections::HashSet::new();
+    // Depth first, each root's children in order; a stack of (id, level), pushed in reverse.
+    let mut stack: Vec<(i64, usize)> = roots.into_iter().rev().map(|id| (id, 0)).collect();
+    while let Some((id, level)) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        out.push((id, level));
+        if let Some(kids) = children.get(&id) {
+            stack.extend(kids.iter().rev().map(|kid| (*kid, level + 1)));
+        }
+    }
+    // Posts in a loop of parents have no root: listed at the top, after the rest.
+    for (id, _) in posts {
+        if seen.insert(*id) {
+            out.push((*id, 0));
+        }
+    }
+    out
+}
+
 fn marks(n: usize) -> String {
     vec!["?"; n].join(", ")
 }
@@ -1746,16 +1788,40 @@ impl PostTypeData {
             None if self.hierarchical => "p.menu_order ASC, p.title ASC, p.id ASC".to_owned(),
             None => format!("{date} DESC, p.id DESC"),
         };
-        let mut page_binds = binds;
-        page_binds.push(per_page.into());
-        page_binds.push(offset_rows.into());
-        let ids: Vec<(i64,)> = raw::fetch_all(
-            db,
-            &format!("SELECT p.id {filter} ORDER BY {order} LIMIT ? OFFSET ?"),
-            &page_binds,
-        )
-        .await?;
-        let ids: Vec<i64> = ids.into_iter().map(|(id,)| id).collect();
+        // `wp_edit_posts_query`: a hierarchical type in its default order, with no search,
+        // lists each child under its parent (`WP_Posts_List_Table::_display_rows_hierarchical`),
+        // the title of a child behind a dash for each level.
+        let hierarchy = self.hierarchical && query.sort.is_none() && query.search.is_none();
+        let (ids, levels): (Vec<i64>, HashMap<i64, usize>) = if hierarchy {
+            let all: Vec<(i64, Option<i64>)> = raw::fetch_all(
+                db,
+                &format!(
+                    "SELECT p.id, p.parent_id {filter} ORDER BY {order} LIMIT {MAX_HIERARCHY_ROWS}"
+                ),
+                &binds,
+            )
+            .await?;
+            let ordered = hierarchy_order(&all);
+            let levels = ordered.iter().copied().collect();
+            let page = ordered
+                .into_iter()
+                .skip(usize::try_from(offset_rows).unwrap_or(usize::MAX))
+                .take(usize::try_from(per_page).unwrap_or(usize::MAX))
+                .map(|(id, _)| id)
+                .collect();
+            (page, levels)
+        } else {
+            let mut page_binds = binds;
+            page_binds.push(per_page.into());
+            page_binds.push(offset_rows.into());
+            let ids: Vec<(i64,)> = raw::fetch_all(
+                db,
+                &format!("SELECT p.id {filter} ORDER BY {order} LIMIT ? OFFSET ?"),
+                &page_binds,
+            )
+            .await?;
+            (ids.into_iter().map(|(id,)| id).collect(), HashMap::new())
+        };
         if ids.is_empty() {
             return Ok(Page {
                 rows: Vec::new(),
@@ -1781,6 +1847,11 @@ impl PostTypeData {
                 let mut row = Row::new();
                 row.insert("id".into(), Value::from(post.id));
                 self.columns(&mut row, post, &authors, &terms, offset);
+                if let Some(level) = levels.get(&post.id).filter(|level| **level > 0)
+                    && let Some(Value::String(title)) = row.get_mut(COL_TITLE)
+                {
+                    *title = format!("{}{title}", LEVEL_DASH.repeat(*level));
+                }
                 row
             })
             .collect();
@@ -3212,6 +3283,33 @@ fn kses_error(error: &crate::rest::RestError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_is_listed_after_its_parent_one_level_down() {
+        // In the list's order (menu order, then title): Zeta, Alpha, Beta (a child of Zeta),
+        // Gamma (a child of Beta), Delta (a child of Alpha).
+        let posts = [
+            (1, None),
+            (2, None),
+            (3, Some(1)),
+            (4, Some(3)),
+            (5, Some(2)),
+        ];
+        assert_eq!(
+            hierarchy_order(&posts),
+            [(1, 0), (3, 1), (4, 2), (2, 0), (5, 1)]
+        );
+    }
+
+    #[test]
+    fn an_orphan_and_a_loop_of_parents_are_still_listed_once() {
+        // 7's parent is not in the list; 8 and 9 are each other's parent; 10 is its own.
+        let posts = [(7, Some(99)), (8, Some(9)), (9, Some(8)), (10, Some(10))];
+        let ordered = hierarchy_order(&posts);
+        assert_eq!(ordered.len(), 4);
+        assert_eq!(ordered[0], (7, 0));
+        assert!(ordered.iter().all(|(_, level)| *level == 0), "{ordered:?}");
+    }
 
     #[test]
     fn kses_reaches_rich_text_in_nested_fields() {
