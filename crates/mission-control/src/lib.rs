@@ -442,7 +442,8 @@ async fn ignite(
         log::error!("The daily deletion of old auto-drafts was not scheduled: {e}");
     }
 
-    let frontend = Frontend::new(Arc::clone(&db), hooks, theme);
+    let frontend =
+        Frontend::new(Arc::clone(&db), hooks, theme).with_registry(Arc::clone(&types.registry));
     let mut rocket = rocket.mount("/", front::routes(FRONT_RANK));
     for (prefix, dir) in frontend.asset_dirs() {
         // `Missing`: a theme that has not been built has no folder yet. Dot files and index

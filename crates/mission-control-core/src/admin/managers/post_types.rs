@@ -5,7 +5,7 @@
 //!   origin, as ACF's columns. WordPress's `post` and `page` and the types defined in code or by
 //!   a plugin are listed, locked. The search matches the label and the key.
 //! - **The editor**: the basic card (plural and singular labels, the key, the taxonomies,
-//!   Public, Hierarchical), then ACF's advanced tabs: General (supports, description),
+//!   Public, Has Archive, Hierarchical), then ACF's advanced tabs: General (supports, description),
 //!   Visibility (show in the admin menu, menu position, menu icon), Permissions (capability
 //!   type) and REST API (show in the REST API). The labels WordPress derives from the two names
 //!   (`get_post_type_labels`) are left unset, so WordPress's defaults apply, as ACF's
@@ -38,8 +38,8 @@ use super::{
 };
 use crate::admin::navigation;
 use crate::types::{
-    CapabilityType, DefinitionError, DefinitionKind, Origin, PostTypeDef, RegistryError,
-    ShowInMenu, Support, builtin_post_types,
+    CapabilityType, DefinitionError, DefinitionKind, HasArchive, Origin, PostTypeDef,
+    RegistryError, ShowInMenu, Support, builtin_post_types,
 };
 
 /// The manager's slug.
@@ -50,6 +50,7 @@ const SINGULAR: &str = "singular_label";
 const TAXONOMIES: &str = "taxonomies";
 const PUBLIC: &str = "public";
 const HIERARCHICAL: &str = "hierarchical";
+const HAS_ARCHIVE: &str = "has_archive";
 const SUPPORTS: &str = "supports";
 const DESCRIPTION: &str = "description";
 const SHOW_IN_MENU: &str = "show_in_menu";
@@ -173,6 +174,8 @@ pub fn post_types_resource(managers: Managers) -> RuntimeResource {
             false,
         ),
         field(PUBLIC, "Public", FieldKindDef::Checkbox, false),
+        // `register_post_type`'s `has_archive`: the type's posts are listed on an archive page.
+        field(HAS_ARCHIVE, "Has Archive", FieldKindDef::Checkbox, false),
         field(HIERARCHICAL, "Hierarchical", FieldKindDef::Checkbox, false),
         field(
             SUPPORTS,
@@ -216,6 +219,7 @@ pub fn post_types_resource(managers: Managers) -> RuntimeResource {
             KEY,
             TAXONOMIES,
             PUBLIC,
+            HAS_ARCHIVE,
             HIERARCHICAL,
         ])),
         Tabs::make("Advanced Configuration")
@@ -339,6 +343,10 @@ impl PostTypesData {
         row.insert(SINGULAR.into(), json!(def.labels.singular_name));
         row.insert(TAXONOMIES.into(), json!(def.taxonomies));
         row.insert(PUBLIC.into(), json!(def.public));
+        row.insert(
+            HAS_ARCHIVE.into(),
+            json!(!matches!(def.has_archive, HasArchive::Enabled(false))),
+        );
         row.insert(HIERARCHICAL.into(), json!(def.hierarchical));
         row.insert(SUPPORTS.into(), json!(supports));
         row.insert(DESCRIPTION.into(), json!(def.description));
@@ -403,6 +411,13 @@ impl PostTypesData {
         }
         if let Some(public) = flag(input, PUBLIC) {
             def.public = public;
+        }
+        if let Some(archive) = flag(input, HAS_ARCHIVE) {
+            // An archive at a slug of its own (set by code or an import) stays while it is on.
+            def.has_archive = match (archive, std::mem::take(&mut def.has_archive)) {
+                (true, HasArchive::Slug(slug)) => HasArchive::Slug(slug),
+                (archive, _) => HasArchive::Enabled(archive),
+            };
         }
         if let Some(hierarchical) = flag(input, HIERARCHICAL) {
             def.hierarchical = hierarchical;

@@ -187,6 +187,59 @@ pub enum Resolved {
     NotFound,
 }
 
+/// Which post types have an archive page (`has_archive`), as the post type registry says.
+///
+/// A type the registry knows with `has_archive` off has no archive: `?post_type=book` is a 404
+/// and no path lists its posts. A type with `has_archive` on lists its posts at
+/// `?post_type=book` and, under a pretty permalink structure, at its archive path
+/// (`/book/`, or the slug `has_archive` names). A type the registry does not know keeps the
+/// answer it had before the registry: it lists its posts at `?post_type=`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArchiveRules {
+    /// The types with an archive: the type's name and the archive's path (no slashes at the
+    /// ends, after the structure's front).
+    pub with_archive: Vec<(String, String)>,
+    /// The types the registry knows that have none.
+    pub without_archive: Vec<String>,
+}
+
+impl ArchiveRules {
+    /// The rules of the post types `defs`: a type with `has_archive` is archived at its
+    /// rewrite slug (or its own name when it has none), or at the slug `has_archive` names.
+    pub fn of(defs: &[crate::types::PostTypeDef]) -> Self {
+        use crate::types::HasArchive;
+        let mut rules = Self::default();
+        for def in defs {
+            let path = match &def.has_archive {
+                HasArchive::Enabled(false) => {
+                    rules.without_archive.push(def.slug.clone());
+                    continue;
+                }
+                HasArchive::Enabled(true) => def.effective_rewrite_slug().unwrap_or(&def.slug),
+                HasArchive::Slug(slug) => slug,
+            };
+            let path = path.trim_matches('/');
+            if !path.is_empty() {
+                rules.with_archive.push((def.slug.clone(), path.to_owned()));
+            }
+        }
+        rules
+    }
+
+    /// Whether the archive of `post_type` may be shown.
+    fn allows(&self, post_type: &str) -> bool {
+        !self.without_archive.iter().any(|t| t == post_type)
+    }
+
+    /// The type whose archive path is `path`.
+    fn type_at(&self, path: &str) -> Option<&str> {
+        self.with_archive
+            .iter()
+            .find(|(_, archive)| archive == path)
+            .map(|(post_type, _)| post_type.as_str())
+    }
+}
+
 /// Resolves the request for `path` (the URL path from the site's root, still percent-encoded)
 /// and `query` under the permalink `structure`, as WordPress's `WP::main` does before it loads a
 /// template. Reads the posts, terms, old slugs, users and the options it needs:
@@ -206,11 +259,27 @@ pub async fn resolve(
     query: &Query,
     structure: &PermalinkStructure,
 ) -> Result<Resolved, Error> {
+    resolve_with_archives(db, path, query, structure, &ArchiveRules::default()).await
+}
+
+/// [`resolve`], with the post types' archives decided by `archives` (see [`ArchiveRules`]).
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn resolve_with_archives(
+    db: &Database,
+    path: &str,
+    query: &Query,
+    structure: &PermalinkStructure,
+    archives: &ArchiveRules,
+) -> Result<Resolved, Error> {
     let site = Site::load(db).await?;
     let router = Router {
         db,
         structure,
         site: &site,
+        archives,
     };
     let Some(mut vars) = router.match_path(path).await? else {
         return Ok(Resolved::NotFound);
@@ -342,6 +411,7 @@ pub async fn post_links(
         db,
         structure,
         site: &site,
+        archives: &ArchiveRules::default(),
     };
     router.links(posts).await
 }
@@ -388,6 +458,7 @@ pub async fn term_links(
         db,
         structure,
         site: &site,
+        archives: &ArchiveRules::default(),
     };
     let categories = if terms.iter().any(|t| t.taxonomy == Taxonomy::CATEGORY.name) {
         Some(Categories::load(db).await?)
@@ -757,6 +828,7 @@ struct Router<'a> {
     db: &'a Database,
     structure: &'a PermalinkStructure,
     site: &'a Site,
+    archives: &'a ArchiveRules,
 }
 
 impl Router<'_> {
@@ -790,6 +862,17 @@ impl Router<'_> {
         }
         if let Some(rest) = strip_dir(base, &self.tag_prefix()) {
             vars.tag = Some(decode(rest, false));
+            return Ok(Some(vars));
+        }
+        // A post type's archive path (`has_archive`), `{front}{type}`.
+        let front = self.with_front("");
+        let archive_path = if front.is_empty() {
+            Some(base)
+        } else {
+            strip_dir(base, front.trim_end_matches('/'))
+        };
+        if let Some(post_type) = archive_path.and_then(|path| self.archives.type_at(path)) {
+            vars.post_type = Some(post_type.to_owned());
             return Ok(Some(vars));
         }
         if paged.is_none()
@@ -958,7 +1041,10 @@ impl Router<'_> {
             });
         }
         if let Some(post_type) = vars.post_type.as_deref().filter(|t| *t != "post") {
-            if !is_custom_type(post_type) || !Post::of_type(post_type).exists(self.db).await? {
+            if !is_custom_type(post_type)
+                || !self.archives.allows(post_type)
+                || !Post::of_type(post_type).exists(self.db).await?
+            {
                 return Ok(Resolved::NotFound);
             }
             let listing = Listing {

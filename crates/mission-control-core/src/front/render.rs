@@ -61,7 +61,10 @@ use propel_runtime::{AssetSource, Assets, RenderError, render_with_assets};
 use serde::Serialize;
 
 use super::route::{option, text};
-use super::{Archive, MainQuery, Query, Resolved, post_links, query_posts, resolve};
+use super::{
+    Archive, ArchiveRules, MainQuery, Query, Resolved, post_links, query_posts,
+    resolve_with_archives,
+};
 use crate::content::{MetaError, PermalinkStructure, Post, get_post_meta};
 use crate::hooks::{Hooks, THE_CONTENT};
 use crate::text::{escape_html, html_class, strip_all_tags};
@@ -251,6 +254,9 @@ fn is_theme_slug(text: &str) -> bool {
 /// ```
 pub struct Frontend {
     db: Arc<Database>,
+    /// The post types, which decide whether a type has an archive page (`has_archive`); `None`
+    /// lets every type with posts list them at `?post_type=`.
+    registry: Option<Arc<crate::types::Registry>>,
     hooks: Arc<Hooks>,
     theme: Theme,
     loader: ThemeLoader,
@@ -298,12 +304,23 @@ impl Frontend {
         Self {
             loader: theme.loader(),
             db,
+            registry: None,
             hooks,
             theme,
             assets,
             global_styles,
             theme_json: json,
         }
+    }
+
+    /// This front end with the post types of `registry` deciding the archives: a type with
+    /// `has_archive` off has no archive page (`?post_type=book` is a 404), and one with it on
+    /// is listed at its archive path too. The registry is read on each request, so a type
+    /// saved in the admin takes effect at once.
+    #[must_use]
+    pub fn with_registry(mut self, registry: Arc<crate::types::Registry>) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     /// The active theme.
@@ -332,9 +349,46 @@ impl Frontend {
     ///
     /// Fails with the database's error, or the theme's render error.
     pub async fn respond(&self, path: &str, query: &str) -> Result<Response, FrontError> {
+        self.respond_as(path, query, None).await
+    }
+
+    /// Answers a preview (`?p=ID&preview=true`): the post `post_id` in its theme template
+    /// whatever its status, as WordPress shows a draft or pending post to a user who may edit
+    /// it. The caller checks that the user may; nothing here does. A post that does not exist,
+    /// or is in the trash, a revision or a menu item, is a 404.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the database's error, or the theme's render error.
+    pub async fn respond_preview(
+        &self,
+        path: &str,
+        query: &str,
+        post_id: i64,
+    ) -> Result<Response, FrontError> {
+        self.respond_as(path, query, Some(post_id)).await
+    }
+
+    async fn respond_as(
+        &self,
+        path: &str,
+        query: &str,
+        preview: Option<i64>,
+    ) -> Result<Response, FrontError> {
         let db = &*self.db;
         let options = Options::load(db).await?;
-        let resolved = resolve(db, path, &Query::parse(query), &options.structure).await?;
+        let resolved = match preview {
+            Some(id) => preview_resolved(db, id).await?,
+            None => {
+                let rules = self
+                    .registry
+                    .as_ref()
+                    .map(|registry| ArchiveRules::of(&registry.all_post_types()))
+                    .unwrap_or_default();
+                resolve_with_archives(db, path, &Query::parse(query), &options.structure, &rules)
+                    .await?
+            }
+        };
         if let Resolved::Redirect { location, status } = resolved {
             return Ok(Response::Redirect {
                 location: format!("{}{location}", options.home),
@@ -907,6 +961,30 @@ pub fn site_address(home: &str) -> String {
         log::warn!("The home option is not an http or https address; links start from the root.");
         String::new()
     }
+}
+
+/// What a preview of post `id` shows: the post as a single, or a page, whatever its status; a
+/// 404 for a post that is not there, is trashed, or is not content (a revision, an attachment, a
+/// menu item).
+async fn preview_resolved(db: &Database, id: i64) -> Result<Resolved, FrontError> {
+    let post = <Post as orbit_orm::Model>::query().find(db, id).await?;
+    Ok(match post {
+        Some(post)
+            if post.status != crate::content::PostStatus::Trash
+                && !matches!(
+                    post.post_type.as_str(),
+                    "revision" | "attachment" | "nav_menu_item"
+                )
+                && !super::NON_PUBLIC_TYPES.contains(&post.post_type.as_str()) =>
+        {
+            if post.post_type == "page" {
+                Resolved::Page(post)
+            } else {
+                Resolved::Single(post)
+            }
+        }
+        _ => Resolved::NotFound,
+    })
 }
 
 /// The options a page reads, once per request.
