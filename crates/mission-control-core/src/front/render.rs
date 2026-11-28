@@ -48,7 +48,8 @@
 //! `separator`, true when another term follows), `taxonomies` (one entry per other public taxonomy of
 //! the post's type that has terms, by name: `name`, the singular `label` and `terms`), and, for a single post, `previous` (older) and
 //! `next` (newer) posts of its type, each with `title` and `url`, or `null`. `author` is the
-//! user's display name (`display_name`, the username when unset). In a list these fields are
+//! user's display name (`display_name`, the username when unset); `author_url` is the address of
+//! their archive, empty when the user has no nicename. In a list these fields are
 //! empty. A manual excerpt stays escaped although kses filters
 //! excerpts on save ([`kses_post_fields`](crate::content::kses_post_fields)), because rows can
 //! be written without kses, by an import or before it existed (Ruling R34).
@@ -70,10 +71,12 @@ use serde::Serialize;
 
 use super::route::{option, text};
 use super::{
-    Archive, ArchiveRules, MainQuery, Query, Resolved, post_links, query_posts,
+    Archive, ArchiveRules, MainQuery, Query, Resolved, author_link, post_links, query_posts,
     resolve_with_archives, term_links_with,
 };
-use crate::content::{MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta};
+use crate::content::{
+    MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta, make_slug,
+};
 use crate::hooks::{Hooks, THE_CONTENT};
 use crate::media::get_attachment;
 use crate::rest::media::UPLOADS_PATH;
@@ -577,6 +580,7 @@ impl Frontend {
         let db = &*self.db;
         let links = post_links(db, &options.structure, posts).await?;
         let authors = author_names(db, posts).await?;
+        let author_urls = author_urls(db, options, posts).await?;
         Ok(posts
             .iter()
             .zip(links)
@@ -618,6 +622,10 @@ impl Frontend {
                     date: date.format("%B %-d, %Y").to_string(),
                     datetime: date.to_rfc3339(),
                     author: authors.get(&post.author_id).cloned().unwrap_or_default(),
+                    author_url: author_urls
+                        .get(&post.author_id)
+                        .cloned()
+                        .unwrap_or_default(),
                     classes: post_class(post),
                     password_required,
                     featured_image: None,
@@ -954,6 +962,36 @@ async fn author_names(db: &Database, posts: &[Post]) -> Result<HashMap<i64, Stri
     ids.sort_unstable();
     ids.dedup();
     author_names_by_id(db, &ids).await
+}
+
+/// The author archive address of each post's author, by user id (`get_author_posts_url`); a user
+/// with no nicename (the name through `make_slug`, Ruling R59, until the profile layer stores
+/// one) has none.
+async fn author_urls(
+    db: &Database,
+    options: &Options,
+    posts: &[Post],
+) -> Result<HashMap<i64, String>, FrontError> {
+    let mut ids: Vec<i64> = posts.iter().map(|post| post.author_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut urls = HashMap::new();
+    for chunk in ids.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let binds: Vec<orbit_orm::Value> = chunk.iter().map(|id| (*id).into()).collect();
+        let users: Vec<(i64, String)> = raw::fetch_all(
+            db,
+            &format!("SELECT id, name FROM users WHERE id IN ({marks})"),
+            &binds,
+        )
+        .await?;
+        for (id, name) in users {
+            if let Some(path) = author_link(&options.structure, id, &make_slug(&name)) {
+                urls.insert(id, format!("{}{path}", options.home));
+            }
+        }
+    }
+    Ok(urls)
 }
 
 /// The names of users `ids` as WordPress shows them publicly: each user's `display_name` ("Display
@@ -1398,6 +1436,8 @@ struct PostView {
     date: String,
     datetime: String,
     author: String,
+    /// The author archive's address, or empty when the user has no nicename.
+    author_url: String,
     classes: String,
     password_required: bool,
     /// The featured image (`_thumbnail_id`) of a singular request, or `null`.

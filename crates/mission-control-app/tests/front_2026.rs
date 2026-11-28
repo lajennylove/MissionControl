@@ -456,7 +456,10 @@ async fn the_author_shows_the_display_name_not_the_username() {
     // No display name set: the username, as WordPress sets a new user's display name.
     let (_, body) = get(&client, "/hello/").await;
     assert!(
-        main_of(&body).contains("<div class=\"wp-block-post-author-name\">e2eadmin</div>"),
+        main_of(&body).contains(
+            "<div class=\"wp-block-post-author-name\"><a href=\"/author/e2eadmin/\" \
+             target=\"_self\" class=\"wp-block-post-author-name__link\">e2eadmin</a></div>"
+        ),
         "{body}"
     );
 
@@ -472,10 +475,10 @@ async fn the_author_shows_the_display_name_not_the_username() {
     let (_, body) = get(&client, "/hello/").await;
     let page = main_of(&body);
     assert!(
-        page.contains("<div class=\"wp-block-post-author-name\">Ada &lt;Admin&gt;</div>"),
+        page.contains("class=\"wp-block-post-author-name__link\">Ada &lt;Admin&gt;</a></div>"),
         "{page}"
     );
-    assert!(!page.contains("e2eadmin"), "{page}");
+    assert!(!page.contains(">e2eadmin<"), "{page}");
 }
 
 // L10: term archives.
@@ -838,4 +841,71 @@ async fn a_single_shows_its_terms_in_a_custom_taxonomy() {
     assert!(!main_of(&body).contains("wp-block-post-terms"), "{body}");
     let (_, body) = get(&client, "/a-post/").await;
     assert!(!main_of(&body).contains("taxonomy-genre"), "{body}");
+}
+
+// Gaps after the first fixes: the author name links to the author archive.
+
+#[rocket::async_test]
+async fn the_author_name_links_to_the_author_archive() {
+    let site = Site::new().await;
+    site.post("post", "Hello", "hello", 1).await;
+    let client = site.client(Vec::new()).await;
+
+    let (_, body) = get(&client, "/hello/").await;
+    assert!(
+        main_of(&body).contains("<a href=\"/author/e2eadmin/\" target=\"_self\""),
+        "{body}"
+    );
+    // The link goes to an archive that lists the author's posts.
+    let (status, body) = get(&client, "/author/e2eadmin/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(main_of(&body).contains("Hello"), "{body}");
+    let (status, _) = get(&client, "/author/nobody/").await;
+    assert_eq!(status, Status::NotFound);
+
+    // Plain permalinks link the author by id, as `get_author_posts_url` does.
+    site.option("permalink_structure", json!("")).await;
+    let (_, body) = get(&client, "/?name=hello").await;
+    assert!(
+        main_of(&body).contains(&format!("<a href=\"/?author={}\"", site.author)),
+        "{body}"
+    );
+}
+
+#[rocket::async_test]
+async fn an_author_without_a_nicename_gets_no_link() {
+    let site = Site::new().await;
+    // A name that makes an empty slug has no nicename.
+    raw::execute(
+        site.db(),
+        "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
+        &["!!!".into(), unique_email("nonick").into(), "hash".into()],
+    )
+    .await
+    .unwrap();
+    let nameless: i64 = raw::fetch_scalar(site.db(), "SELECT MAX(id) FROM users", &[])
+        .await
+        .unwrap();
+    Post::create(
+        site.db(),
+        NewPost {
+            status: PostStatus::Publish,
+            title: "Anonymous".to_owned(),
+            slug: "anonymous".to_owned(),
+            published_at: Some(at(2)),
+            ..NewPost::new(nameless, "post")
+        },
+    )
+    .await
+    .unwrap();
+    let client = site.client(Vec::new()).await;
+
+    let (status, body) = get(&client, "/anonymous/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let page = main_of(&body);
+    assert!(
+        page.contains("<div class=\"wp-block-post-author-name\">!!!</div>"),
+        "{page}"
+    );
+    assert!(!page.contains("/author/"), "{page}");
 }

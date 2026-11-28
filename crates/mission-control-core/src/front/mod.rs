@@ -20,7 +20,8 @@ pub use render::{
 };
 pub use route::{
     Archive, ArchiveRules, MAX_POSTS_PER_PAGE, MainQuery, Query, Resolved, TaxonomyRule,
-    post_links, query_posts, resolve, resolve_with_archives, term_links, term_links_with,
+    author_link, post_links, query_posts, resolve, resolve_with_archives, term_links,
+    term_links_with,
 };
 pub(crate) use route::{
     NON_PUBLIC_TYPES, SearchTerm, decode, escape_like, search_terms, visitor_readable,

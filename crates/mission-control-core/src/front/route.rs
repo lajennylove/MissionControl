@@ -25,7 +25,9 @@
 //! Left for later, as they need layers that do not exist yet:
 //! - Readers who may see private posts (`read_private_posts`): `visitor_can_read` is the one
 //!   place to widen once a request carries its user.
-//! - `%author%` and `/author/{nicename}/`: users have no nicename until the profile layer.
+//! - `%author%` and `/author/{nicename}/`: users have no nicename until the profile layer, so the
+//!   nicename is the user's name through `make_slug` (as the REST API's `slug`, Ruling R59): the
+//!   author archive resolves it ([`author_link`] builds the link); `%author%` is not checked.
 //!   A `%author%` segment in a post's link is matched but not checked (ruling R29), and no
 //!   redirect is made to a post link that needs it (it cannot be rendered yet). The author base
 //!   does not resolve; author archives resolve by id, `?author=2`.
@@ -49,7 +51,7 @@ use serde_json::Value;
 
 use crate::content::{
     MetaError, PermalinkContext, PermalinkStructure, Post, PostStatus, Segment, Tag, Taxonomy,
-    Term, get_option, get_post_meta_values, permalink,
+    Term, get_option, get_post_meta_values, make_slug, permalink,
 };
 
 /// The most posts a list page shows, whatever `posts_per_page` says (Ruling R136); the
@@ -318,6 +320,42 @@ impl ArchiveRules {
             .find(|(_, archive)| archive == path)
             .map(|(post_type, _)| post_type.as_str())
     }
+}
+
+/// The path of the author archive of user `id` whose nicename is `nicename`
+/// (`get_author_posts_url`): `/?author={id}` with plain permalinks, otherwise
+/// `/author/{nicename}/` under the structure's front, or `None` when the user has no nicename
+/// (a name that gives an empty slug).
+pub fn author_link(structure: &PermalinkStructure, id: i64, nicename: &str) -> Option<String> {
+    if structure.is_plain() {
+        return Some(format!("/?author={id}"));
+    }
+    if nicename.is_empty() {
+        return None;
+    }
+    let front = structure.front().trim_matches('/');
+    let mut link = if front.is_empty() {
+        format!("/author/{nicename}")
+    } else {
+        format!("/{front}/author/{nicename}")
+    };
+    if structure.uses_trailing_slash() {
+        link.push('/');
+    }
+    Some(link)
+}
+
+/// The user whose nicename is `nicename` (the name through `make_slug`, Ruling R59).
+async fn author_by_nicename(db: &Database, nicename: &str) -> Result<Option<i64>, Error> {
+    if nicename.is_empty() {
+        return Ok(None);
+    }
+    let users: Vec<(i64, String)> =
+        raw::fetch_all(db, "SELECT id, name FROM users ORDER BY id", &[]).await?;
+    Ok(users
+        .into_iter()
+        .find(|(_, name)| make_slug(name) == nicename)
+        .map(|(id, _)| id))
 }
 
 /// Resolves the request for `path` (the URL path from the site's root, still percent-encoded)
@@ -1238,11 +1276,16 @@ impl Router<'_> {
             let count = listing.count(self.db).await?;
             return Ok(self.list(Archive::Tag(tag), count, paged, true));
         }
-        if vars.author_name.is_some() {
-            // TODO(profiles, Task 8.1): resolve the nicename to a user.
-            return Ok(Resolved::NotFound);
-        }
-        if let Some(author) = vars.author {
+        let author = match &vars.author_name {
+            // The nicename is the user's name through `make_slug` (Ruling R59), until the
+            // profile layer (Task 8.1) stores one. The lowest id wins when two names collide.
+            Some(nicename) => match author_by_nicename(self.db, nicename).await? {
+                Some(id) => Some(id),
+                None => return Ok(Resolved::NotFound),
+            },
+            None => vars.author,
+        };
+        if let Some(author) = author {
             let exists: i64 = raw::fetch_scalar(
                 self.db,
                 "SELECT COUNT(*) FROM users WHERE id = ?",

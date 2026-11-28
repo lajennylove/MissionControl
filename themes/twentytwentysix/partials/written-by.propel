@@ -1,9 +1,9 @@
 {{-- Twenty Twenty-Five's pattern `hidden-written-by`, for `post`: "Written by" the author's
-     display name, "in" the categories, then the date (as the `post-date` block). A post with no
+     display name (linked to the author archive when the user has a nicename), "in" the categories, then the date (as the `post-date` block). A post with no
      category has no "in". --}}
 <div class="wp-block-group has-accent-4-color has-text-color has-link-color has-small-font-size is-layout-flex wp-block-group-is-layout-flex" style="margin-bottom:var(--wp--preset--spacing--60);gap:0.2em">
   <p>Written by </p>
-  <div class="wp-block-post-author-name">{{ $post.author }}</div>
+  <div class="wp-block-post-author-name">@if ($post.author_url)<a href="{{ $post.author_url }}" target="_self" class="wp-block-post-author-name__link">{{ $post.author }}</a>@else{{ $post.author }}@endif</div>
   @if ($post.categories)
   <p>in</p>
   <div class="taxonomy-category wp-block-post-terms" style="font-weight:300">@foreach (category in post.categories)@if ($category.url)<a href="{{ $category.url }}" rel="tag">{{ $category.name }}</a>@else<span>{{ $category.name }}</span>@endif@if ($category.separator)<span class="wp-block-post-terms__separator">, </span>@endif@endforeach</div>
