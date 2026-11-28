@@ -445,7 +445,12 @@ mod tests {
             "<span class=\"tablenav-pages\">",
             // The markup the Media screen's list reads (`admin::media`).
             "<section class=\"ig-card p-0\">",
-            "<tbody>\n@forelse (row in rows)<tr>@foreach (cell in row.cells)<td>",
+            "<tbody>\n@forelse (row in rows)<tr>@if (has_bulk)",
+            "@endif@foreach (cell in row.cells)<td>",
+            // The bulk select and the checkbox column, as Ignite's list view has them.
+            "<form id=\"ig-bulk-form\"",
+            "<td id=\"cb\" class=\"manage-column column-cb check-column\">",
+            "form=\"ig-bulk-form\" data-ig-select-row",
             "<div class=\"mt-5 ",
         ] {
             assert!(index.contains(expected), "{expected}");

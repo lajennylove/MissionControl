@@ -1,7 +1,7 @@
 //! WordPress's users, roles and capabilities in the admin: the five default roles with their
 //! capabilities (`populate_roles`), stored as Ignite roles and abilities; the Users screens
 //! (`users`, `user-new`, `user-edit`): the list with its columns, search and role
-//! views with their counts, "Change role to", Add New User and Edit User; and the Roles screen,
+//! views with their counts, Add New User and Edit User; and the Roles screen,
 //! where an administrator changes a role's capabilities.
 //!
 //! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
@@ -10,7 +10,7 @@ mod admin_support;
 
 use std::collections::BTreeSet;
 
-use admin_support::{get, location, post, run, sign_in, sign_out, token, try_sign_in, user};
+use admin_support::{get, post, run, sign_in, sign_out, token, try_sign_in, user};
 use ignite_panel::authz;
 use mission_control_core::content::get_user_meta;
 use mission_control_core::users::{default_roles, is_capability_name};
@@ -120,7 +120,8 @@ fn the_roles_and_the_users_screens() {
             assert!(list.contains(&expected), "`{expected}` in {list}");
         }
         assert!(!list.contains(&tab("Editor", 0)), "{list}");
-        assert!(list.contains(">Change role to Editor<"), "{list}");
+        // "Change role to" is a bulk action (tests/users_bulk.rs), not a row link.
+        assert!(!list.contains(">Change role to Editor<"), "{list}");
         // A search and a role view.
         let (_, found) = get(&client, "/mc-admin/users?q=aubrey").await;
         assert!(found.contains("aubrey@example.test"), "{found}");
@@ -224,27 +225,6 @@ fn the_roles_and_the_users_screens() {
             Some(json!("Edward"))
         );
 
-        // "Change role to": the row action of the list.
-        let response = post(
-            &client,
-            &format!("/mc-admin/users/{eddie}/actions/role-contributor"),
-            &[("_token", &csrf)],
-        )
-        .await;
-        assert_eq!(response.status(), Status::SeeOther);
-        assert!(location(&response).starts_with("/mc-admin/users"));
-        drop(response);
-        assert_eq!(authz::roles_of(&db, eddie).await.unwrap(), ["contributor"]);
-        // The administrator cannot give themselves a role without user editing.
-        let ada = user_id(&db, "ada").await;
-        let response = post(
-            &client,
-            &format!("/mc-admin/users/{ada}/actions/role-editor"),
-            &[("_token", &csrf)],
-        )
-        .await;
-        drop(response);
-        assert_eq!(authz::roles_of(&db, ada).await.unwrap(), ["administrator"]);
         sign_out(&client).await;
 
         // The new user signs in with the password given, with their role's capabilities.

@@ -9,8 +9,9 @@
 //!   columns Username, Name (the first and last name), Email,
 //!   Role and Posts (the published posts, `count_many_users_posts`); a search on the username
 //!   and the email; one view per role with its count, after All ("Administrator (1)"), as
-//!   `WP_Users_List_Table::get_views`; and the row actions "Change role to ..." (WordPress's
-//!   bulk `promote` action, one per role) and Delete.
+//!   `WP_Users_List_Table::get_views`; the row action Delete; and the bulk actions "Change role
+//!   to ..." (WordPress's bulk `promote` action, one per role) in the select above the table,
+//!   applied to the ticked rows.
 //! - **Add New User** (`user-new`): Username, Email, First Name, Last Name, Website,
 //!   Password (with WordPress's "Generate password" button) and Role, the new user's role
 //!   chosen in a select (`wp_dropdown_roles`) that starts at the site's New User Default Role
@@ -41,9 +42,9 @@ use std::sync::Arc;
 
 use ignite_panel::authz;
 use ignite_panel::ignite_core::{
-    ActingUser, BadgeColor, ColumnDef, FieldDef, FieldErrors, FieldKindDef, FormInput, ListQuery,
-    Operation, Page, Row, RowAction, RuntimeData, RuntimeFuture, RuntimeResource, Tab,
-    ValidationError,
+    ActingUser, ActionAbility, BulkAction, ColumnDef, FieldDef, FieldErrors, FieldKindDef,
+    FormInput, ListQuery, Operation, Page, Row, RowAction, RuntimeData, RuntimeFuture,
+    RuntimeResource, Tab, ValidationError,
 };
 use ignite_panel::role_label;
 use ignite_panel::screens::{USERS_SLUG, UsersData, roles_resource, users_resource};
@@ -168,11 +169,12 @@ pub(crate) fn users_screen() -> RuntimeResource {
         .filter(|action| action.name() == "delete")
         .map(|action| action.hidden(|row| row.get(CURRENT_USER) == Some(&json!(true))))
         .collect();
-    resource.row_actions = WORDPRESS_ROLES
-        .into_iter()
-        .map(change_role_action)
-        .collect();
-    resource.row_actions.extend(delete);
+    resource.row_actions = delete;
+    // WordPress's bulk `promote` action: one "Change role to ..." per role, in the select above
+    // the table, run on each ticked user with `change_role`'s rules.
+    for role in WORDPRESS_ROLES {
+        resource = resource.bulk_action(change_role_bulk_action(role));
+    }
     let mut resource = resource
         .navigation_group(navigation::SITE)
         .navigation_sort(navigation::USERS)
@@ -191,17 +193,16 @@ pub(crate) fn users_screen() -> RuntimeResource {
     resource
 }
 
-/// "Change role to <Role>", WordPress's `promote` action of the Users list for one row.
-fn change_role_action(role: &'static str) -> RowAction {
+/// "Change role to <Role>", WordPress's bulk `promote` action of the Users list for one role,
+/// run on each ticked user: `change_role` refuses a user per its rules, and the others change.
+fn change_role_bulk_action(role: &'static str) -> BulkAction {
     // The role's WordPress name: Ignite's labels are installed when the panel is built.
     let label = default_role(role).map_or_else(|| role.to_owned(), |r| r.display_name);
-    let shown = label.clone();
-    RowAction::make(format!("role-{role}"))
+    BulkAction::make(format!("role-{role}"))
         .label(format!("Change role to {label}"))
-        .color(BadgeColor::Gray)
-        .hidden(move |row| text_of(row, "roles") == shown)
+        .authorize(ActionAbility::Update)
         .action(move |db, user, id, _| Box::pin(change_role(db, user, id, role)))
-        .success_notification_title("Changed roles.")
+        .success_notification_title("Changed roles for :count users.")
 }
 
 /// Gives user `id` the role `role` in place of their WordPress role, as `users`'s `promote`
