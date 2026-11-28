@@ -718,3 +718,60 @@ async fn term_links_use_plain_permalinks_too() {
         "{body}"
     );
 }
+
+// L14: the menu toggle.
+
+#[rocket::async_test]
+async fn the_primary_menu_has_a_toggle_button_with_aria_expanded() {
+    use mission_control_core::theme::{
+        NewMenuItem, add_menu_item, create_nav_menu, set_menu_location,
+    };
+    let site = Site::new().await;
+    let menu = create_nav_menu(site.db(), "Main")
+        .await
+        .expect("creates the menu");
+    add_menu_item(
+        site.db(),
+        &menu,
+        site.author,
+        NewMenuItem::custom("Home", "/home/"),
+    )
+    .await
+    .expect("adds an item");
+    set_menu_location(
+        site.db(),
+        &load_theme(&shipped_themes().join(SLUG)).unwrap(),
+        "primary",
+        Some(&menu),
+    )
+    .await
+    .expect("assigns the menu");
+    site.post("post", "Hello", "hello", 1).await;
+    let client = site.client(Vec::new()).await;
+
+    for uri in ["/", "/hello/"] {
+        let (status, body) = get(&client, uri).await;
+        assert_eq!(status, Status::Ok, "{uri}: {body}");
+        let nav = &body[body.find("<nav class=\"has-medium-font-size").expect(&body)..];
+        let nav = &nav[..nav.find("</nav>").unwrap()];
+        // The open button: collapsed, controlling the menu, with a label.
+        assert!(
+            nav.contains("aria-expanded=\"false\"")
+                && nav.contains("aria-controls=\"mc-primary-menu\"")
+                && nav.contains("aria-label=\"Open menu\"")
+                && nav.contains("wp-block-navigation__responsive-container-open"),
+            "{uri}: {nav}"
+        );
+        // The menu it controls, with a close button; the menu's links are still in the HTML.
+        assert!(nav.contains("id=\"mc-primary-menu\""), "{uri}: {nav}");
+        assert!(nav.contains("aria-label=\"Close menu\""), "{uri}: {nav}");
+        assert!(nav.contains(">Home</span>"), "{uri}: {nav}");
+        // A few lines of script with no framework, and the CSS that needs it.
+        assert!(nav.contains("setAttribute('aria-expanded'"), "{uri}: {nav}");
+        assert!(nav.contains("data-mc-menu"), "{uri}: {nav}");
+        assert!(
+            body.contains("@media (max-width:599px)") && body.contains("[data-mc-menu=ready]"),
+            "{uri}: the responsive CSS"
+        );
+    }
+}
