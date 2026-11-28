@@ -18,7 +18,7 @@
 //! - L. Settings > Reading shows no homepage while "Your latest posts" is chosen.
 //! - M. A category counts its published posts only.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 
@@ -161,9 +161,15 @@ fn select<'h>(html: &'h str, name: &str) -> &'h str {
 }
 
 async fn published_at(db: &Database, id: i64) -> String {
+    // The column's date and time as text, in each database's own function.
+    let format = match db.driver() {
+        orbit_orm::Driver::MySql => "DATE_FORMAT(published_at, '%Y-%m-%d %H:%i:%s')",
+        orbit_orm::Driver::Postgres => "to_char(published_at, 'YYYY-MM-DD HH24:MI:SS')",
+        _ => "strftime('%Y-%m-%d %H:%M:%S', published_at)",
+    };
     raw::fetch_scalar(
         db,
-        "SELECT DATE_FORMAT(published_at, '%Y-%m-%d %H:%i:%s') FROM posts WHERE id = ?",
+        &format!("SELECT {format} FROM posts WHERE id = ?"),
         &[id.into()],
     )
     .await

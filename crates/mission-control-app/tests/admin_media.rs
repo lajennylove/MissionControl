@@ -2,10 +2,9 @@
 //! with the admin session and Ignite's CSRF token (`/mc-admin/async-upload` and the upload
 //! page), the picker's query (`/mc-admin/admin-ajax`), and Ignite's media fields.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
-//! ([`scratch_database`]) with the installer's migrations, dropped at the end; otherwise it says
-//! why it is skipped and passes. Ignite reads its database from `DATABASE_URL`, so the flow sets
+//! The admin runs on every database, so the flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of its own
+//! ([`scratch_database`]) with the installer's migrations, dropped at the end. Ignite reads its database from `DATABASE_URL`, so the flow sets
 //! it for the process; every test here holds [`LOCK`] so none runs while it changes.
 
 use std::path::{Path, PathBuf};
@@ -36,12 +35,6 @@ const UPLOAD_MAX: u64 = 512 * 1024;
 
 /// The multipart boundary the tests send.
 const BOUNDARY: &str = "mc-test-boundary-7d1f";
-
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 fn shipped_themes() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes")
@@ -246,13 +239,6 @@ async fn attachments(db: &Database) -> i64 {
 #[test]
 fn the_media_library_uploads_lists_edits_and_deletes() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1049,7 +1035,7 @@ async fn flow(scratch: &ScratchDatabase) {
 }
 
 #[test]
-fn the_endpoints_are_not_mounted_without_the_panel() {
+fn without_the_ignite_database_url_the_media_endpoints_answer_the_503_page() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     rocket::async_test(on_sqlite());
 }
@@ -1076,6 +1062,9 @@ async fn on_sqlite() {
     ))
     .await
     .expect("the app ignites");
+    // Ignite's panel is built once per process (it keeps the resource slugs it takes, and the
+    // flow of this file holds them), so this test leaves `DATABASE_URL` unset and checks the one
+    // refusal that remains: an admin whose `DATABASE_URL` is not the site's database.
     // The admin's 503 page answers every media path.
     for uri in [
         "/mc-admin/attachment",
@@ -1084,7 +1073,7 @@ async fn on_sqlite() {
     ] {
         let (status, body) = get(&client, uri).await;
         assert_eq!(status, Status::ServiceUnavailable, "{uri}");
-        assert!(body.contains("MySQL or MariaDB"), "{uri}: {body}");
+        assert!(body.contains("DATABASE_URL"), "{uri}: {body}");
     }
     let response = client
         .post("/mc-admin/async-upload")

@@ -4,7 +4,7 @@
 //! the managers list them locked, "Defined in code": their forms are read-only and say why, and
 //! their save and Delete are refused. A manager cannot take their keys.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

@@ -193,7 +193,7 @@ async fn steps_render_in_order() {
     assert_eq!(response.headers().get_one("Location"), Some(INSTALL_PATH));
 
     // Step 2: site title, the administrator, then search engine visibility, as WordPress's
-    // install.php orders them. On SQLite the account is not created, and the form says so.
+    // install.php orders them.
     choose_sqlite(&client, &token).await;
     let response = client
         .get(format!("{INSTALL_PATH}?step=2"))
@@ -211,7 +211,6 @@ async fn steps_render_in_order() {
         ">Your Email</label>",
         "Search engine visibility",
         "Discourage search engines from indexing this site",
-        "The administrator account is not created on this database.",
         "Install Mission Control",
     ];
     for pair in order.windows(2) {
@@ -243,11 +242,13 @@ async fn full_run_on_sqlite_installs_and_restarts() {
     assert!(page.contains("Success!"), "{page}");
     assert!(page.contains("Database: SQLite"), "{page}");
     assert!(page.contains("href=\"http://example.test:8080\""), "{page}");
-    assert!(page.contains("The administrator account is not created on this database."));
     assert!(
-        !page.contains("Log In"),
-        "no account to sign in with: {page}"
+        !page.contains("The administrator account is not created on this database."),
+        "{page}"
     );
+    // WordPress's success page: the username, and the sign-in link.
+    assert!(page.contains("<td>admin</td>"), "{page}");
+    assert!(page.contains("href=\"/mc-admin/login\""), "{page}");
     assert!(!page.contains(ADMIN_PASSWORD));
     assert!(handle.requested(), "the finish asks for the restart");
 
@@ -279,6 +280,7 @@ async fn full_run_on_sqlite_installs_and_restarts() {
         .expect("opens the installed database");
     check_tables(&db).await;
     check_options(&db, "http://example.test:8080").await;
+    check_administrator(&db).await;
     db.close().await;
 
     // The wizard is done: a visit shows the finished page, and the forms are refused.
@@ -712,10 +714,8 @@ async fn full_run_on_the_test_server() {
             .await,
     )
     .await;
-    let creates_account = server.driver == "mysql";
-    assert_eq!(
+    assert!(
         !page.contains("The administrator account is not created on this database."),
-        creates_account,
         "{page}"
     );
     let response = finish(&client, &token, &choice, "site.example").await;
@@ -727,12 +727,10 @@ async fn full_run_on_the_test_server() {
     );
     assert!(server.password.is_empty() || !page.contains(&server.password));
     assert!(!page.contains(ADMIN_PASSWORD));
-    if creates_account {
-        // WordPress's success page: the username, and the sign-in link.
-        assert!(page.contains("<td>admin</td>"), "{page}");
-        assert!(page.contains("<em>Your chosen password.</em>"), "{page}");
-        assert!(page.contains("href=\"/mc-admin/login\""), "{page}");
-    }
+    // WordPress's success page: the username, and the sign-in link.
+    assert!(page.contains("<td>admin</td>"), "{page}");
+    assert!(page.contains("<em>Your chosen password.</em>"), "{page}");
+    assert!(page.contains("href=\"/mc-admin/login\""), "{page}");
     assert!(handle.requested());
     let env_path = dir.path().join(".env");
     let config = match Mode::from_lookup(Some(&env_path), |_| None) {
@@ -749,15 +747,7 @@ async fn full_run_on_the_test_server() {
     let db = Database::connect(scratch.url()).await.expect("connects");
     check_tables(&db).await;
     check_options(&db, "http://site.example").await;
-    if creates_account {
-        check_administrator(&db).await;
-    } else {
-        assert_eq!(
-            user_count(&db).await,
-            0,
-            "PostgreSQL: the account is not created"
-        );
-    }
+    check_administrator(&db).await;
 
     // A second install on the same database is refused, and makes no second user.
     let (other_dir, other_handle, other) = wizard().await;
@@ -783,11 +773,7 @@ async fn full_run_on_the_test_server() {
     // The first wizard refuses its own form again too.
     let response = finish(&client, &token, &choice, "site.example").await;
     assert_eq!(response.status(), Status::Conflict);
-    assert_eq!(
-        user_count(&db).await,
-        u64::from(creates_account),
-        "no second user"
-    );
+    assert_eq!(user_count(&db).await, 1, "no second user");
     db.close().await;
 }
 

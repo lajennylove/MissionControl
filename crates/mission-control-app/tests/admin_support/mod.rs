@@ -1,9 +1,8 @@
-//! What the admin's role, user and dashboard tests share: the app on a scratch MySQL or MariaDB
+//! What the admin's role, user and dashboard tests share: the app on a scratch
 //! database with the installer's migrations, and a browser's requests to it.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so a flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL; otherwise [`run`] says why it is
-//! skipped and passes. Ignite reads its database from `DATABASE_URL`, so [`run`] sets it for the
+//! The admin runs on every database, so a flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset). Ignite reads its database from `DATABASE_URL`, so [`run`] sets it for the
 //! process while it holds [`LOCK`].
 
 #![allow(dead_code)]
@@ -27,12 +26,6 @@ pub static LOCK: Mutex<()> = Mutex::new(());
 
 /// The password of every test user.
 pub const PASSWORD: &str = "correct horse battery staple";
-
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 fn config(database_url: &str) -> Config {
     Config {
@@ -64,13 +57,6 @@ where
     Fut: Future<Output = ()>,
 {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

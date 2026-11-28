@@ -3,10 +3,9 @@
 //! required, the slug unique within the taxonomy, the default category kept, and a deleted tag
 //! leaving its posts.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
-//! ([`scratch_database`]) with the installer's migrations, dropped at the end; otherwise it says
-//! why it is skipped and passes. Ignite reads its database from `DATABASE_URL`, so the flow sets
+//! The admin runs on every database, so the flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of its own
+//! ([`scratch_database`]) with the installer's migrations, dropped at the end. Ignite reads its database from `DATABASE_URL`, so the flow sets
 //! it for the process; every test here holds [`LOCK`] so none runs while it changes.
 
 use std::path::{Path, PathBuf};
@@ -34,13 +33,6 @@ const PASSWORD: &str = "correct horse battery staple";
 
 /// The site's address in the tests.
 const HOME: &str = "http://localhost";
-
-/// `MC_TEST_DATABASE_URL` when it names MySQL or MariaDB.
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 /// The themes shipped with Mission Control.
 fn shipped_themes() -> PathBuf {
@@ -166,13 +158,6 @@ async fn tag_by_slug(db: &Database, slug: &str) -> Option<Term> {
 #[test]
 fn categories_and_tags_screens() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

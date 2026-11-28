@@ -2,8 +2,8 @@
 //!
 //! # When it is mounted
 //!
-//! Ignite 0.6.1 runs its sign-in, session and user queries on MySQL and MariaDB only, so the
-//! panel is mounted only when the site's database is MySQL or MariaDB (Ruling R119). Ignite reads
+//! Ignite 0.7 runs its sign-in, session and user queries on MySQL, MariaDB, PostgreSQL and
+//! SQLite, so the panel is mounted on whichever of them the site uses. Ignite reads
 //! its database from `DATABASE_URL` in the environment (after loading `.env`), not from the
 //! app's configuration, so the panel is mounted only when that is the configuration's database
 //! too; a site's own binary that builds its [`Config`] in code must set `DATABASE_URL` to the
@@ -143,7 +143,7 @@ use mission_control_core::rest::KsesLimiter;
 use mission_control_core::theme::Theme;
 use mission_control_core::types::{Access, PostTypeResources, Registry};
 use mission_control_core::users::{all_capabilities, default_roles, is_capability_name};
-use orbit_orm::{Database, Driver};
+use orbit_orm::Database;
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::uri::Origin;
 use rocket::http::{Method, Status};
@@ -236,8 +236,6 @@ pub(crate) enum AdminMode {
 /// Why the admin is not mounted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unavailable {
-    /// The database is SQLite or PostgreSQL (Ruling R119).
-    NotMySql,
     /// `DATABASE_URL` in the environment, which Ignite reads, is not the configuration's
     /// database (or is not set).
     OtherDatabase,
@@ -247,11 +245,6 @@ impl Unavailable {
     /// What the 503 page says.
     fn message(self) -> &'static str {
         match self {
-            Self::NotMySql => {
-                "The admin needs a MySQL or MariaDB database for now. This site runs on another \
-                 database, so the admin is not available; the site and its REST API work as \
-                 usual."
-            }
             Self::OtherDatabase => {
                 "The admin could not start: its database setting (DATABASE_URL) is not the \
                  site's database. The site's owner can find the details in the server log."
@@ -260,13 +253,10 @@ impl Unavailable {
     }
 }
 
-/// Decides whether the admin is mounted on `db`, the site's database. On MySQL and MariaDB it
+/// Decides whether the admin is mounted on `db`, the site's database. On every driver it
 /// loads `.env` into the environment as Ignite does (variables already set win), and compares
 /// `DATABASE_URL` with the configuration's.
-pub(crate) fn admin_mode(config: &Config, db: &Database) -> AdminMode {
-    if db.driver() != Driver::MySql {
-        return AdminMode::Unavailable(Unavailable::NotMySql);
-    }
+pub(crate) fn admin_mode(config: &Config, _db: &Database) -> AdminMode {
     ignite_panel::load_env();
     match std::env::var("DATABASE_URL") {
         Ok(url) if url == config.database_url => AdminMode::Panel,

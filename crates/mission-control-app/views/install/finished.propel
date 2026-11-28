@@ -18,10 +18,5 @@
 </tr>
 </table>
 <p>Mission Control is restarting with its new configuration. In a few seconds, visit <a href="{{ $home }}">{{ $home }}</a>, or <a href="{{ $login }}" class="button">Log In</a> with your email address and password.</p>
-@else
-<div class="notice notice-warning" id="admin-pending">
-<p><strong>The administrator account is not created on this database.</strong> The admin needs a MySQL or MariaDB database for now, so Mission Control did not save a username or password.</p>
-</div>
-<p>Mission Control is restarting with its new configuration. In a few seconds, visit <a href="{{ $home }}">{{ $home }}</a>.</p>
 @endif
 @endsection

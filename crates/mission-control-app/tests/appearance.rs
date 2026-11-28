@@ -8,9 +8,8 @@
 //!   sidebar order run on the database in `MC_TEST_DATABASE_URL`, or on a fresh SQLite file when
 //!   it is unset, as `default_theme.rs` does.
 //! - The screens in the browser's eyes (the sidebar, the lists, the forms, in both admin themes)
-//!   need the panel, which runs on MySQL and MariaDB only (Ruling R119): they run when
-//!   `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of their own;
-//!   otherwise they say why they are skipped and pass.
+//!   need the panel: they run on a database of their own, on the one `MC_TEST_DATABASE_URL`
+//!   names (a fresh SQLite file when it is unset).
 
 mod admin_support;
 

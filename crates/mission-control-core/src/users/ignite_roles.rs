@@ -79,8 +79,7 @@ pub fn ignite_roles_with_cap(cap: &str) -> Vec<&'static str> {
 ///
 /// Fails with the database's error.
 pub async fn role_choices(db: &Database) -> Result<Vec<(String, String)>, Error> {
-    // A site whose database has no Ignite tables (the admin runs on MySQL and MariaDB only,
-    // Ruling R119) offers WordPress's five roles.
+    // A site whose database has no Ignite tables yet offers WordPress's five roles.
     let stored: Vec<String> =
         match raw::fetch_all::<(String,)>(db, "SELECT name FROM roles ORDER BY name", &[]).await {
             Ok(rows) => rows.into_iter().map(|(name,)| name).collect(),

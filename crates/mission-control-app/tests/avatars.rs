@@ -4,7 +4,7 @@
 //! image the user may read in the library is accepted; and a picture Ignite stored before
 //! becomes an attachment the first time it is shown.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

@@ -31,9 +31,9 @@
 //! wizard's state, stored in an option, logged or echoed back; the email is also stored as the
 //! `admin_email` option, as WordPress stores it.
 //!
-//! Ignite's role grants run on MySQL and MariaDB only, and the admin is not mounted on SQLite or
-//! PostgreSQL (Rulings R71 and R119). On those databases the account is not created: the form
-//! and the finished page say so, and the rest of the install does not wait for it.
+//! The account is created on every supported database (MySQL, MariaDB, PostgreSQL and SQLite):
+//! Ignite 0.7 runs its role grants and sign-in on all of them, and the admin is mounted on all of
+//! them.
 //!
 //! `.env` is written last, after the migrations and options. A failure before it (a migration
 //! that fails, a database that goes away) leaves no `.env`, so the binary stays in setup mode and
@@ -66,7 +66,7 @@ use mission_control_core::install::env_file::{
 };
 use mission_control_core::rest::settings::Settings;
 use mission_control_core::users::{ADMINISTRATOR, WORDPRESS_ROLES};
-use orbit_orm::{Database, Driver};
+use orbit_orm::Database;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use propel_runtime::Loader;
 use rocket::form::{Form, FromForm};
@@ -1132,15 +1132,8 @@ fn site_page(
             "errors": errors,
             "fields": values,
             "discourage": values.discourage,
-            "admin_pending": !creates_accounts(chosen.kind),
         }),
     )
-}
-
-/// Whether the finish creates the administrator on a database of `kind`: on MySQL and MariaDB,
-/// where Ignite's role grants run and the admin is mounted (Rulings R71 and R119).
-fn creates_accounts(kind: DatabaseKind) -> bool {
-    matches!(kind, DatabaseKind::MySql | DatabaseKind::MariaDb)
 }
 
 /// The value WordPress's `sanitize_option` gives option `name` (the registered setting's
@@ -1442,16 +1435,9 @@ async fn default_category(db: &Database) -> Result<i64, Refusal> {
 
 /// Creates the five WordPress roles (an existing one is kept, as the admin's start does), then
 /// `admin` with Ignite's user creation, and gives it `administrator`. When the grant fails, the
-/// new user is deleted again, so the form can be submitted again. On a database other than
-/// MySQL or MariaDB nothing is created (see the [module](self)) and the answer is false.
+/// new user is deleted again, so the form can be submitted again. The answer is true: the
+/// account is created on every supported database (see the [module](self)).
 async fn create_administrator(db: &Database, admin: &Administrator) -> Result<bool, Refusal> {
-    if db.driver() != Driver::MySql {
-        log::warn!(
-            "The installer did not create the administrator account: the admin needs a MySQL \
-             or MariaDB database."
-        );
-        return Ok(false);
-    }
     let failed = || {
         Refusal::failed(
             "Mission Control created its tables but could not create the administrator \

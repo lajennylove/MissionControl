@@ -4,10 +4,9 @@
 //! alert on each of them, the slug that follows the title (but not once the post is published),
 //! and the category checklist's and the tags box's new terms, created by the save.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
-//! ([`scratch_database`]) with the installer's migrations, dropped at the end; otherwise it says
-//! why it is skipped and passes. Ignite reads its database from `DATABASE_URL`, so the flow sets
+//! The admin runs on every database, so the flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of its own
+//! ([`scratch_database`]) with the installer's migrations, dropped at the end. Ignite reads its database from `DATABASE_URL`, so the flow sets
 //! it for the process; every test here holds [`LOCK`] so none runs while it changes.
 
 use std::path::Path;
@@ -41,12 +40,6 @@ const GRID_2: &str = "lg:grid-cols-2";
 
 /// The attribute that turns on Ignite's unsaved changes alert on a form.
 const ALERT: &str = "data-ignite-unsaved-changes-alert";
-
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 fn config(database_url: &str) -> Config {
     Config {
@@ -150,13 +143,6 @@ fn has_form_script(html: &str) -> bool {
 #[test]
 fn the_editor_settings_and_menus_are_laid_out_in_columns() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

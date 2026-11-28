@@ -4,7 +4,7 @@
 //! views with their counts, "Change role to", Add New User and Edit User; and the Roles screen,
 //! where an administrator changes a role's capabilities.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

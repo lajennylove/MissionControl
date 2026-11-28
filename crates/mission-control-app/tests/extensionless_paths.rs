@@ -5,7 +5,7 @@
 //! a signed-out visitor too, in setup mode, on an installed site and in both admin themes.
 //!
 //! The setup-mode and SQLite tests always run. The panel flows (the themes, the profile page, the
-//! sign-in redirect) run on MySQL or MariaDB only (see `admin_support`).
+//! sign-in redirect) run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

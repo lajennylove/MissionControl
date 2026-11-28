@@ -1,13 +1,11 @@
 //! The admin's post and page screens (Tasks 6.1 and 6.2): Ignite's panel at `/mc-admin`, with
 //! the post type resources and Mission Control's authorization (Rulings R114 to R123).
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flows run when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of their own
-//! ([`scratch_database`]) with the installer's migrations, dropped at the end; otherwise they say
-//! why they are skipped and pass. Ignite reads its database from `DATABASE_URL`, so the flow test
-//! sets it for the process; every test here holds [`LOCK`] so none runs while it changes.
-//!
-//! On SQLite, `/mc-admin` answers the admin's 503 page.
+//! The admin runs on every database, so the flows run on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of their own
+//! ([`scratch_database`]) with the installer's migrations, dropped at the end. Ignite reads its
+//! database from `DATABASE_URL`, so the flow test sets it for the process; every test here holds
+//! [`LOCK`] so none runs while it changes.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,13 +30,6 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 /// The password of every test user.
 const PASSWORD: &str = "correct horse battery staple";
-
-/// `MC_TEST_DATABASE_URL` when it names MySQL or MariaDB.
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 /// The themes shipped with Mission Control.
 fn shipped_themes() -> PathBuf {
@@ -269,13 +260,6 @@ fn assert_refused(status: Status, body: &str, message: &str) {
 #[test]
 fn an_editor_manages_posts_and_pages_in_the_admin() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -793,7 +777,7 @@ async fn sidebar_children(client: &Client) {
                 "</i>Media</a>",
                 "</i>Pages</a>",
                 "data-ig-nav-toggle>Site<",
-                "</i>Menus</a>",
+                "</i>Appearance</a>",
                 "</i>Settings</a>",
             ],
         );
@@ -826,7 +810,7 @@ async fn sidebar_children(client: &Client) {
         let nav = sidebar(client, uri).await;
         let mut order = vec![
             "data-ig-nav-toggle>Site<".to_owned(),
-            "</i>Menus</a>".to_owned(),
+            "</i>Appearance</a>".to_owned(),
             "href=\"/mc-admin/options-general\"".to_owned(),
             "</i>Settings</a>".to_owned(),
         ];
@@ -934,7 +918,7 @@ async fn brand_and_sidebar(client: &Client, db: &Database) {
         "<i class=\"ti ti-photo text-lg\"></i>Media",
         "<i class=\"ti ti-file-text text-lg\"></i>Pages",
         "data-ig-nav-toggle>Site<",
-        "<i class=\"ti ti-brush text-lg\"></i>Menus",
+        "<i class=\"ti ti-brush text-lg\"></i>Appearance</a>",
         "<i class=\"ti ti-settings text-lg\"></i>Settings</a>",
     ];
     // Nothing between the dashboard and the Content group: every screen is in a group.
@@ -1005,8 +989,9 @@ async fn brand_and_sidebar(client: &Client, db: &Database) {
         "<span class=\"dashicons dashicons-admin-post\"></span></div><div class=\"wp-menu-name\">Posts</div>",
         "<li class=\"wp-has-submenu wp-not-current-submenu menu-top\"><a class=\"wp-has-submenu wp-not-current-submenu menu-top\" href=\"/mc-admin/post\" aria-haspopup=\"true\">",
         "<li class=\"wp-first-item\"><a href=\"/mc-admin/post\" class=\"wp-first-item\">All Posts</a></li><li><a href=\"/mc-admin/post/new\">Add new</a></li><li><a href=\"/mc-admin/category\">Categories</a></li><li><a href=\"/mc-admin/post_tag\">Tags</a></li></ul>",
-        // Menus is in WordPress's Appearance menu: Appearance's brush, not Posts' pin.
-        "<span class=\"dashicons dashicons-admin-appearance\"></span></div><div class=\"wp-menu-name\">Menus</div>",
+        // Menus is in WordPress's Appearance menu, with Themes and Widgets: Appearance's brush,
+        // not Posts' pin.
+        "<span class=\"dashicons dashicons-admin-appearance\"></span></div><div class=\"wp-menu-name\">Appearance</div>",
         "<div class=\"wp-menu-name\">Settings</div></a>\n<ul class=\"wp-submenu wp-submenu-wrap\"><li class=\"wp-submenu-head\" aria-hidden=\"true\">Settings</li><li><a href=\"/mc-admin/options-general\">General</a></li><li><a href=\"/mc-admin/options-writing\">Writing</a></li>",
         "<li><a href=\"/mc-admin/options-permalink\">Permalinks</a></li><li><a href=\"/mc-admin/options-privacy\">Privacy</a></li></ul>",
         "<li class=\"wp-menu-separator\" aria-hidden=\"true\"></li>",
@@ -1710,7 +1695,7 @@ async fn others_are_refused(
 }
 
 #[test]
-fn on_sqlite_the_admin_answers_that_it_needs_mysql_or_mariadb() {
+fn without_the_ignite_database_url_the_admin_answers_the_503_page() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     rocket::async_test(on_sqlite());
 }
@@ -1734,6 +1719,9 @@ async fn on_sqlite() {
     .await
     .expect("the app ignites");
 
+    // Ignite's panel is built once per process (it keeps the resource slugs it takes, and the
+    // flow of this file holds them), so this test leaves `DATABASE_URL` unset and checks the one
+    // refusal that remains: an admin whose `DATABASE_URL` is not the site's database.
     for uri in [
         "/mc-admin",
         "/mc-admin/",
@@ -1742,7 +1730,7 @@ async fn on_sqlite() {
     ] {
         let (status, body) = get(&client, uri).await;
         assert_eq!(status, Status::ServiceUnavailable, "{uri}");
-        assert!(body.contains("MySQL or MariaDB"), "{uri}: {body}");
+        assert!(body.contains("DATABASE_URL"), "{uri}: {body}");
     }
     let response = post(&client, "/mc-admin/login", &[("email", "a@b.c")]).await;
     assert_eq!(response.status(), Status::ServiceUnavailable);

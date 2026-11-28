@@ -6,7 +6,7 @@
 //! and form widgets. The WordPress admin theme shows the same widgets in WordPress's dashboard
 //! boxes, without the stat cards.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

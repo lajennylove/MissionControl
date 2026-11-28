@@ -7,9 +7,8 @@
 //! `menu_icon` falls back to the theme's resource icon, and that a hostile `menu_icon` never
 //! reaches the sidebar's markup.
 //!
-//! The rendered-sidebar part needs MySQL or MariaDB (Ruling R119): it runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, otherwise it says so and the rest
-//! of the test still runs.
+//! The rendered-sidebar part runs on the database `MC_TEST_DATABASE_URL` names (a fresh SQLite
+//! file when it is unset).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,12 +37,6 @@ const PASSWORD: &str = "correct horse battery staple";
 
 /// A `menu_icon` that would break out of an HTML attribute if a theme printed it.
 const HOSTILE_ICON: &str = "dashicons-x\" onmouseover=\"alert(1)\"><script>alert(2)</script>";
-
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 fn shipped_themes() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes")
@@ -156,14 +149,7 @@ fn the_default_theme_shows_mission_controls_icon_names_as_tabler_icons() {
     assert_eq!(IGNITE_RESOURCE_ICON, "ti ti-table");
     assert_eq!(icon_classes(&IgniteTheme, None), "ti ti-table");
 
-    // The rendered sidebar (needs MySQL or MariaDB).
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped the rendered sidebar: the admin runs on MySQL or MariaDB only (Ruling \
-             R119); set MC_TEST_DATABASE_URL to a mysql:// URL to run it"
-        );
-        return;
-    };
+    // The rendered sidebar.
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

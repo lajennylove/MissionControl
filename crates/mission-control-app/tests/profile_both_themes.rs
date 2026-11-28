@@ -4,7 +4,7 @@
 //! them as the WordPress theme's form does (the same user meta and the same checks), and the
 //! WordPress theme shows what the Ignite theme saved.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

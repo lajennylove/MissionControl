@@ -4,7 +4,7 @@
 //! load, as ACF Pro places its taxonomies, without a restart, a term can be added there, and the post type's form assigns it. WordPress's own
 //! categories and tags are listed locked.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

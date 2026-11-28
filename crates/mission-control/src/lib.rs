@@ -53,8 +53,7 @@
 //! Ignite's roles ([`IgniteUserRoles`], Ruling R121).
 //!
 //! The admin is Ignite's panel at [`ADMIN_PATH`] (`/mc-admin`), with the screens of every post
-//! type the admin shows; on a MySQL or MariaDB database only, for now: elsewhere `/mc-admin`
-//! answers a 503 page (Ruling R119). Ignite reads `DATABASE_URL` and `IGNITE_SECRET_KEY` from the
+//! type the admin shows, on MySQL, MariaDB, PostgreSQL and SQLite. Ignite reads `DATABASE_URL` and `IGNITE_SECRET_KEY` from the
 //! environment (and `.env`), so they must be the configuration's. The media library is the
 //! `attachment` screen at `/mc-admin/attachment`, with an upload page, and the editor's Add Media
 //! picker uploads and lists through `/mc-admin/async-upload` and `/mc-admin/admin-ajax`

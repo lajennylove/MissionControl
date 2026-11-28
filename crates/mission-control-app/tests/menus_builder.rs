@@ -7,9 +7,8 @@
 //! The builder's script runs in the browser; these tests post the rows it writes, read them back
 //! from the edit form (what the builder shows), and check what is stored and rendered.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own; otherwise
-//! it says why it is skipped and passes.
+//! The admin runs on every database, so the flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of its own.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,12 +35,6 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 const PASSWORD: &str = "correct horse battery staple";
 const HOME: &str = "http://localhost";
-
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 fn shipped_themes() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes")
@@ -190,13 +183,6 @@ fn titles(found: &Value) -> Vec<String> {
 #[test]
 fn the_menu_builder_creates_nests_moves_and_assigns_menus() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

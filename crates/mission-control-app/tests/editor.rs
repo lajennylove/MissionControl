@@ -3,10 +3,8 @@
 //! sent.
 //!
 //! The files are served on every database; the test of them runs on SQLite. The form flow needs
-//! the panel, which runs on MySQL and MariaDB only (Ruling R119): it runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
-//! ([`scratch_database`]), dropped at the end; otherwise it says why it is skipped and passes.
-//! Ignite reads its database from `DATABASE_URL`, so the flow sets it for the process; every
+//! the panel: it runs on a database of its own, on the one `MC_TEST_DATABASE_URL` names (a fresh
+//! SQLite file when it is unset) ([`scratch_database`]), dropped at the end. Ignite reads its database from `DATABASE_URL`, so the flow sets it for the process; every
 //! test here holds [`LOCK`] so none runs while it changes.
 
 use std::path::{Path, PathBuf};
@@ -38,13 +36,6 @@ fn assets() -> PathBuf {
 /// The themes shipped with Mission Control.
 fn shipped_themes() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes")
-}
-
-/// `MC_TEST_DATABASE_URL` when it names MySQL or MariaDB.
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
 }
 
 fn config(database_url: &str) -> Config {
@@ -284,13 +275,6 @@ async fn post<'c>(client: &'c Client, uri: &str, fields: &[(&str, &str)]) -> Loc
 #[test]
 fn the_post_form_loads_the_editor_and_stores_its_html_as_sent() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

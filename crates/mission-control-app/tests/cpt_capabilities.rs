@@ -6,7 +6,7 @@
 //! type with the default capability type (`post`) is an editor's, as WordPress maps it to
 //! `edit_posts`.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

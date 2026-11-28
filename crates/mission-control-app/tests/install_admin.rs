@@ -2,9 +2,8 @@
 //! new database of the test server, then the installed app, with the email and the password typed
 //! in the site step.
 //!
-//! The admin runs on MySQL and MariaDB only (Ruling R119), so the test runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL; otherwise it says why it is skipped
-//! and passes. Ignite reads its database from `DATABASE_URL`, so the test sets it for the process.
+//! The admin runs on every database, so the test runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset). Ignite reads its database from `DATABASE_URL`, so the test sets it for the process.
 //! It is the only test of this file, so nothing else reads the environment meanwhile. The
 //! install also creates the default category, "Uncategorized", as `wp_install_defaults` does.
 
@@ -28,13 +27,6 @@ const ADMIN_PASSWORD: &str = "admin-pw-Sign-In-4402";
 
 /// The administrator's email, which signs in.
 const ADMIN_EMAIL: &str = "owner@example.com";
-
-/// `MC_TEST_DATABASE_URL` when it names MySQL or MariaDB.
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 /// A form body, URL-encoded.
 fn form(fields: &[(&str, &str)]) -> String {
@@ -88,8 +80,20 @@ fn location(response: &LocalResponse<'_>) -> String {
 /// Runs the wizard on the scratch database and returns the configuration of the `.env` it
 /// wrote.
 async fn install(scratch: &ScratchDatabase, dir: &Path) -> Config {
-    let (_, rest) = scratch.url().split_once("://").expect("a server URL");
-    let (authority, name) = rest.split_once('/').expect("a database name");
+    let (scheme, rest) = scratch.url().split_once("://").expect("a URL");
+    // A SQLite scratch database is a file: the installer makes its own, so the form needs no
+    // server fields.
+    let sqlite = !matches!(scheme, "mysql" | "mariadb" | "postgres" | "postgresql");
+    let driver = match scheme {
+        "postgres" | "postgresql" => "postgres",
+        "mysql" => "mysql",
+        _ => "mariadb",
+    };
+    let (authority, name) = if sqlite {
+        ("", "")
+    } else {
+        rest.split_once('/').expect("a database name")
+    };
     let (credentials, address) = authority.rsplit_once('@').unwrap_or(("", authority));
     let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
     let (host, port) = address.rsplit_once(':').unwrap_or((address, ""));
@@ -108,19 +112,25 @@ async fn install(scratch: &ScratchDatabase, dir: &Path) -> Config {
         .await
         .expect("setup mode ignites");
     let token = hidden(&get(&client, INSTALL_PATH).await.1, TOKEN_FIELD);
+    let server_fields = [
+        (TOKEN_FIELD, token.as_str()),
+        ("driver", driver),
+        ("dbname", name.as_str()),
+        ("uname", user.as_str()),
+        ("pwd", password.as_str()),
+        ("dbhost", host),
+        ("dbport", port),
+        ("unix_socket", socket.as_str()),
+    ];
+    let sqlite_fields = [(TOKEN_FIELD, token.as_str()), ("driver", "sqlite")];
     let response = post(
         &client,
         &format!("{INSTALL_PATH}?step=1"),
-        &[
-            (TOKEN_FIELD, &token),
-            ("driver", "mariadb"),
-            ("dbname", &name),
-            ("uname", &user),
-            ("pwd", &password),
-            ("dbhost", host),
-            ("dbport", port),
-            ("unix_socket", &socket),
-        ],
+        if sqlite {
+            &sqlite_fields[..]
+        } else {
+            &server_fields[..]
+        },
     )
     .await;
     assert_eq!(response.status(), Status::SeeOther);
@@ -146,8 +156,11 @@ async fn install(scratch: &ScratchDatabase, dir: &Path) -> Config {
     assert!(handle.requested());
     match Mode::from_lookup(Some(&dir.join(".env")), |_| None) {
         Ok(Mode::Normal(config)) => {
-            // The URL the wizard wrote is the one the test server was given, whatever its form.
-            assert_eq!(config.database_url, scratch.url());
+            // The URL the wizard wrote is the one the test server was given, whatever its form;
+            // on SQLite it is the file the installer made.
+            if !sqlite {
+                assert_eq!(config.database_url, scratch.url());
+            }
             config
         }
         other => panic!("the new .env starts normal mode, got {other:?}"),
@@ -171,13 +184,6 @@ async fn sign_in(client: &Client, email: &str, password: &str) -> (Status, Strin
 
 #[test]
 fn the_installed_administrator_signs_in() {
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let runtime = || {
         rocket::tokio::runtime::Builder::new_current_thread()
             .enable_all()

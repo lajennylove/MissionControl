@@ -4,7 +4,7 @@
 //! with WordPress's message on the field; the password, sessions and application passwords work;
 //! and the Ignite theme keeps Ignite's profile page.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

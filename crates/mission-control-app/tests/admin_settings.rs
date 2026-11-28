@@ -2,10 +2,9 @@
 //! saves to `options`, the Permalinks screen changes the links the site answers on, editors are
 //! refused, and a menu assigned to a theme location shows in the default theme's header.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
-//! ([`scratch_database`]) with the installer's migrations, dropped at the end; otherwise it says
-//! why it is skipped and passes. Ignite reads its database from `DATABASE_URL`, so the flow sets
+//! The admin runs on every database, so the flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of its own
+//! ([`scratch_database`]) with the installer's migrations, dropped at the end. Ignite reads its database from `DATABASE_URL`, so the flow sets
 //! it for the process; every test here holds [`LOCK`] so none runs while it changes.
 //!
 //! On SQLite, the settings and menus paths answer the admin's 503 page.
@@ -38,13 +37,6 @@ const PASSWORD: &str = "correct horse battery staple";
 
 /// The site's address in the tests.
 const HOME: &str = "http://localhost";
-
-/// `MC_TEST_DATABASE_URL` when it names MySQL or MariaDB.
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 /// The themes shipped with Mission Control.
 fn shipped_themes() -> PathBuf {
@@ -193,13 +185,6 @@ fn assert_refused(status: Status, body: &str, message: &str) {
 #[test]
 fn administrators_manage_settings_and_menus() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -255,7 +240,7 @@ async fn flows(scratch: &ScratchDatabase) {
     // settings screen.
     for entry in [
         "href=\"/mc-admin/options-general\"><i class=\"ti ti-settings text-lg\"></i>Settings</a>",
-        "</i>Menus</a>",
+        "</i>Appearance</a>",
     ] {
         assert!(dashboard.contains(entry), "{entry}: {dashboard}");
     }
@@ -335,6 +320,9 @@ async fn flows(scratch: &ScratchDatabase) {
     // The Settings entry has no screen the editor may see, so it is not listed at all.
     assert!(!dashboard.contains("</i>Settings</a>"), "{dashboard}");
     assert!(!dashboard.contains("/mc-admin/nav-menus"), "{dashboard}");
+    // Ignite's panel is built once per process (it keeps the resource slugs it takes, and the
+    // flow of this file holds them), so this test leaves `DATABASE_URL` unset and checks the one
+    // refusal that remains: an admin whose `DATABASE_URL` is not the site's database.
     for uri in [
         "/mc-admin/options-general",
         "/mc-admin/options-general/1/edit",
@@ -1033,7 +1021,7 @@ async fn wordpress_menu_items(client: &Client, db: &Database, author: i64, csrf:
 }
 
 #[test]
-fn on_sqlite_the_settings_and_menus_answer_that_the_admin_needs_mysql() {
+fn without_the_ignite_database_url_the_settings_and_menus_answer_the_503_page() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     rocket::async_test(on_sqlite());
 }
@@ -1070,7 +1058,7 @@ async fn on_sqlite() {
     ] {
         let (status, body) = get(&client, uri).await;
         assert_eq!(status, Status::ServiceUnavailable, "{uri}");
-        assert!(body.contains("MySQL or MariaDB"), "{uri}: {body}");
+        assert!(body.contains("DATABASE_URL"), "{uri}: {body}");
     }
     let sizes = client
         .rocket()

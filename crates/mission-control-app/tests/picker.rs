@@ -5,10 +5,9 @@
 //! (`wp_ajax_get_attachment`), and the pick is stored in the editor's `featured_media` field,
 //! which the server still checks.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
-//! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
-//! ([`scratch_database`]) with the installer's migrations, dropped at the end; otherwise it says
-//! why it is skipped and passes. Ignite reads its database from `DATABASE_URL`, so the flow sets
+//! The admin runs on every database, so the flow runs on the one
+//! `MC_TEST_DATABASE_URL` names (a fresh SQLite file when it is unset), on a database of its own
+//! ([`scratch_database`]) with the installer's migrations, dropped at the end. Ignite reads its database from `DATABASE_URL`, so the flow sets
 //! it for the process; every test here holds [`LOCK`] so none runs while it changes.
 
 use std::path::{Path, PathBuf};
@@ -36,12 +35,6 @@ const PASSWORD: &str = "correct horse battery staple";
 
 /// The multipart boundary the tests send.
 const BOUNDARY: &str = "mc-picker-boundary-41a9";
-
-fn mysql_test_url() -> Option<String> {
-    std::env::var(mission_control_testing::DATABASE_URL_VAR)
-        .ok()
-        .filter(|url| url.starts_with("mysql://") || url.starts_with("mariadb://"))
-}
 
 fn config(database_url: &str, uploads_dir: PathBuf) -> Config {
     Config {
@@ -228,13 +221,6 @@ async fn new_post(client: &Client, csrf: &str, post_type: &str, title: &str) -> 
 #[test]
 fn the_featured_image_is_picked_from_the_media_library() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(_) = mysql_test_url() else {
-        eprintln!(
-            "skipped: the admin runs on MySQL or MariaDB only (Ruling R119); set \
-             MC_TEST_DATABASE_URL to a mysql:// URL to run this test"
-        );
-        return;
-    };
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

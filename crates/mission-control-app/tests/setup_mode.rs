@@ -310,9 +310,9 @@ async fn normal_mode_does_not_mount_the_installer() {
     let client = Client::tracked(rocket_with_database(config, test.shared()))
         .await
         .expect("the app ignites");
-    // The installer is not mounted. The path is under the admin's, which this database (not
-    // MySQL or MariaDB, or not Ignite's `DATABASE_URL`) cannot serve: the admin's 503 page
-    // answers it (Ruling R119), not the wizard.
+    // The installer is not mounted. The path is under the admin's, which cannot start here
+    // (the process's `DATABASE_URL`, which Ignite reads, is not this database): the admin's 503
+    // page answers it, not the wizard.
     let response = client.get(INSTALL_PATH).dispatch().await;
     assert_eq!(response.status(), Status::ServiceUnavailable);
     let body = response.into_string().await.unwrap_or_default();

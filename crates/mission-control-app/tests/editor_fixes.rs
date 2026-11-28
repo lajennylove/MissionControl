@@ -1,7 +1,7 @@
 //! The fixes after the browser E2E pass on the post and page editors, one section per item of
 //! `docs/editor-fixes-report.md`.
 //!
-//! The panel runs on MySQL and MariaDB only (Ruling R119), so what the panel serves is checked
+//! What the panel serves is checked
 //! here through the files and functions it is made of, which run on SQLite: the editor's
 //! scripts, the installer's views, and the core functions the routes call.
 

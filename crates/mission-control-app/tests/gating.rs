@@ -6,7 +6,7 @@
 //! sidebar entry for the screen and is refused it (403). The capabilities are the roles' stored
 //! ones: a change on the Roles screen applies from the next request.
 //!
-//! The flows run on MySQL or MariaDB only (see `admin_support`).
+//! The flows run on the database `MC_TEST_DATABASE_URL` names (see `admin_support`).
 
 mod admin_support;
 

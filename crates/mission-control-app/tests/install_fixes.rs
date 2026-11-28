@@ -10,8 +10,9 @@
 //!   the Mission Control favicon.
 //!
 //! Each test runs the wizard on SQLite in its own folder, then starts the installed app from the
-//! `.env` it wrote. On SQLite the admin is not mounted (Ruling R119), so the Already Installed
-//! page has no Log In link; `install_admin.rs` checks the link on MySQL and MariaDB.
+//! `.env` it wrote. The test process's `DATABASE_URL`, which Ignite reads, is not
+//! the installed database, so the admin is not mounted: the Already Installed page has no Log In
+//! link (`install_admin.rs` checks the link with the admin mounted, on every database).
 
 use std::path::Path;
 
@@ -165,7 +166,7 @@ async fn a_repeated_install_answers_already_installed() {
         assert!(page.contains(ALREADY_INSTALLED), "{page}");
         assert!(page.contains("href=\"http://example.test\""), "{page}");
         assert!(!page.contains("The admin is not available"), "{page}");
-        // The admin is not mounted on SQLite: no login to link to.
+        // The admin is not mounted (`DATABASE_URL` is not this database): no login to link to.
         assert!(!page.contains("Log In"), "{page}");
         assert!(!page.contains("<form"), "{page}");
     }
