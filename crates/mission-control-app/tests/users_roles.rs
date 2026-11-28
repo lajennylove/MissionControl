@@ -120,8 +120,9 @@ fn the_roles_and_the_users_screens() {
             assert!(list.contains(&expected), "`{expected}` in {list}");
         }
         assert!(!list.contains(&tab("Editor", 0)), "{list}");
-        // "Change role to" is a bulk action (tests/users_bulk.rs), not a row link.
-        assert!(!list.contains(">Change role to Editor<"), "{list}");
+        // "Change role to" is a bulk action (tests/bulk_actions.rs), not a row link.
+        assert!(!list.contains("/actions/role-"), "{list}");
+        assert!(list.contains("<option value=\"role-editor\">Change role to Editor</option>"));
         // A search and a role view.
         let (_, found) = get(&client, "/mc-admin/users?q=aubrey").await;
         assert!(found.contains("aubrey@example.test"), "{found}");
