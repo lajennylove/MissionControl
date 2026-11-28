@@ -296,7 +296,10 @@ async fn front_single_has_the_title_the_author_and_the_content() {
         "{body}"
     );
     assert!(
-        body.contains("<div class=\"wp-block-post-author-name\">Ann &lt;b&gt;</div>"),
+        body.contains(
+            "<div class=\"wp-block-post-author-name\"><a href=\"/author/ann/\" \
+             target=\"_self\" class=\"wp-block-post-author-name__link\">Ann &lt;b&gt;</a></div>"
+        ),
         "{body}"
     );
     // The post content is the one raw output.
