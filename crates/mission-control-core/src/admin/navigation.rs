@@ -28,7 +28,7 @@ use crate::types::{PostTypeDef, ShowInMenu};
 /// The group of the content screens: Posts, Media, Pages, Comments and the custom post types.
 pub const CONTENT: &str = "Content";
 
-/// The group of the site screens: Appearance (Menus), Plugins, Users, Tools and Settings.
+/// The group of the site screens: Appearance (Themes, Widgets, Menus), Plugins, Users, Tools and Settings.
 pub const SITE: &str = "Site";
 
 /// The groups in WordPress's order, for Ignite's `navigation_groups`.
@@ -45,8 +45,19 @@ pub const MEDIA: i32 = 10;
 pub const PAGES: i32 = 20;
 /// Comments' position, after which the custom post types go by default.
 pub const COMMENTS: i32 = 25;
-/// Appearance's position; the Menus screen is in Appearance.
+/// Appearance's position; the Themes, Widgets and Menus screens are in Appearance.
 pub const APPEARANCE: i32 = 60;
+/// The Appearance entry, by its label: a parent that is only a label (as [`SETTINGS_PARENT`]), in
+/// [`SITE`] at [`APPEARANCE`], which opens its first child by sort, Themes, as WordPress's
+/// Appearance menu opens `themes.php`. Themes, Widgets and Menus are listed under it, in
+/// WordPress's submenu order (`wp-admin/menu.php`: Themes 5, Widgets 7, Menus 10).
+pub const APPEARANCE_PARENT: &str = "Appearance";
+/// The Themes screen's sort among the Appearance entries.
+pub const THEMES_POSITION: i32 = APPEARANCE;
+/// The Widgets screen's sort among the Appearance entries.
+pub const WIDGETS_POSITION: i32 = APPEARANCE + 1;
+/// The Menus screen's sort among the Appearance entries.
+pub const MENUS_POSITION: i32 = APPEARANCE + 2;
 /// Plugins' position.
 pub const PLUGINS: i32 = 65;
 /// Users' position.

@@ -42,6 +42,7 @@ pub use menus::{
 };
 pub use request::PageRequest;
 pub use widgets::{
-    RESERVED_AREAS, SIDEBARS_WIDGETS, SidebarView, WIDGET_TYPES, WidgetError, WidgetView,
-    save_widget, set_sidebar_widgets, sidebars_widgets, theme_sidebars,
+    MAX_RECENT_POSTS, RESERVED_AREAS, SIDEBARS_WIDGETS, SidebarView, WIDGET_TYPES, WidgetError,
+    WidgetView, delete_widget, save_widget, set_sidebar_widgets, sidebars_widgets, split_widget_id,
+    theme_sidebars, widget_instance,
 };

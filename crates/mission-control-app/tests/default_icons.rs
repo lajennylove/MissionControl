@@ -250,7 +250,8 @@ async fn sidebar(scratch: &ScratchDatabase) {
         "<i class=\"ti ti-pin text-lg\"></i>Posts",
         "<i class=\"ti ti-photo text-lg\"></i>Media",
         "<i class=\"ti ti-file-text text-lg\"></i>Pages",
-        "<i class=\"ti ti-brush text-lg\"></i>Menus",
+        // Menus is listed under Appearance, whose icon is the brush.
+        "<i class=\"ti ti-brush text-lg\"></i>Appearance</a>",
         "<i class=\"ti ti-settings text-lg\"></i>Settings</a>",
     ] {
         assert!(nav.contains(entry), "`{entry}` in {nav}");

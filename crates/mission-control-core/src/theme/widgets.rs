@@ -232,6 +232,59 @@ pub async fn sidebars_widgets(db: &Database) -> Result<BTreeMap<String, Vec<Stri
         .collect())
 }
 
+/// The stored instance of the widget `widget_id` (`text-2`) and its `id_base`, as
+/// `WP_Widget::get_settings` reads it for the widget's form; `None` when the id is not a widget
+/// id or the instance is gone.
+///
+/// # Errors
+///
+/// Fails with the database's error. A stored option that is not valid JSON counts as unset.
+pub async fn widget_instance(
+    db: &Database,
+    widget_id: &str,
+) -> Result<Option<(String, Map<String, Value>)>, Error> {
+    let Some((id_base, number)) = parse_widget_id(widget_id) else {
+        return Ok(None);
+    };
+    let Some(Value::Object(mut instances)) =
+        readable_option(db, &format!("widget_{id_base}")).await?
+    else {
+        return Ok(None);
+    };
+    Ok(match instances.remove(&number.to_string()) {
+        Some(Value::Object(instance)) => Some((id_base.to_owned(), instance)),
+        _ => None,
+    })
+}
+
+/// Deletes the instance of the widget `widget_id` from its type's option, as the Delete link of
+/// a widget's form does (`WP_Widget::update_callback` with the widget removed). The widget's
+/// place in an area is not touched: [`set_sidebar_widgets`] without it does that. True when the
+/// instance was there.
+///
+/// # Errors
+///
+/// Fails with [`WidgetError::InvalidWidgetId`] when `widget_id` is not `{id_base}-{number}`, or
+/// with the database's error.
+pub async fn delete_widget(db: &Database, widget_id: &str) -> Result<bool, WidgetError> {
+    let (id_base, number) = parse_widget_id(widget_id).ok_or(WidgetError::InvalidWidgetId)?;
+    let name = format!("widget_{id_base}");
+    let Some(Value::Object(mut instances)) = readable_option(db, &name).await? else {
+        return Ok(false);
+    };
+    if instances.remove(&number.to_string()).is_none() {
+        return Ok(false);
+    }
+    set_option(db, &name, &Value::Object(instances)).await?;
+    Ok(true)
+}
+
+/// The widget type and number of a widget id: `text-2` is `("text", 2)`. `None` when it is not
+/// `{id_base}-{number}`.
+pub fn split_widget_id(widget_id: &str) -> Option<(&str, u64)> {
+    parse_widget_id(widget_id)
+}
+
 /// A widget area as templates see it: `sidebars.{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SidebarView {
