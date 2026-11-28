@@ -1,8 +1,16 @@
 {{--
   The primary menu (block `navigation`), three levels deep. Propel partials cannot include
   themselves, so each level is its own loop, and each binds `item` again.
+
+  Under 600px a button shows or hides the menu (WordPress's `overlayMenu: mobile`). It is plain
+  HTML and a few lines of JavaScript, with no framework: the button keeps `aria-expanded` and the
+  menu gets `is-menu-open`; Escape closes it. The script sets `data-mc-menu="ready"`, which the
+  CSS needs before it hides the menu, so a browser without JavaScript keeps the menu inline.
 --}}
 <nav class="has-medium-font-size is-responsive items-justified-right wp-block-navigation is-content-justification-right is-layout-flex wp-block-navigation-is-layout-flex" aria-label="{{ $menus.primary.name }}">
+  <button type="button" aria-haspopup="true" aria-expanded="false" aria-controls="mc-primary-menu" aria-label="Open menu" class="wp-block-navigation__responsive-container-open"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><rect x="4" y="7.5" width="16" height="1.5"></rect><rect x="4" y="15" width="16" height="1.5"></rect></svg></button>
+  <div class="wp-block-navigation__responsive-container" id="mc-primary-menu">
+  <button type="button" aria-label="Close menu" class="wp-block-navigation__responsive-container-close"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="m13.06 12 6.47-6.47-1.06-1.06L12 10.94 5.53 4.47 4.47 5.53 10.94 12l-6.47 6.47 1.06 1.06L12 13.06l6.47 6.47 1.06-1.06L13.06 12Z"></path></svg></button>
   <ul class="wp-block-navigation__container is-responsive items-justified-right wp-block-navigation">
     @foreach (item in menus.primary.items)
     @include('partials.navigation-item')
@@ -25,4 +33,24 @@
     </li>
     @endforeach
   </ul>
+  </div>
+  <script>
+  (function () {
+    var nav = document.currentScript.parentNode;
+    var open = nav.querySelector('.wp-block-navigation__responsive-container-open');
+    var close = nav.querySelector('.wp-block-navigation__responsive-container-close');
+    var menu = nav.querySelector('.wp-block-navigation__responsive-container');
+    if (!open || !close || !menu) { return; }
+    function set(expanded) {
+      open.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      menu.classList.toggle('is-menu-open', expanded);
+    }
+    open.addEventListener('click', function () { set(true); close.focus(); });
+    close.addEventListener('click', function () { set(false); open.focus(); });
+    nav.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && open.getAttribute('aria-expanded') === 'true') { set(false); open.focus(); }
+    });
+    nav.setAttribute('data-mc-menu', 'ready');
+  })();
+  </script>
 </nav>

@@ -296,7 +296,10 @@ async fn front_single_has_the_title_the_author_and_the_content() {
         "{body}"
     );
     assert!(
-        body.contains("<div class=\"wp-block-post-author-name\">Ann &lt;b&gt;</div>"),
+        body.contains(
+            "<div class=\"wp-block-post-author-name\"><a href=\"/author/ann/\" \
+             target=\"_self\" class=\"wp-block-post-author-name__link\">Ann &lt;b&gt;</a></div>"
+        ),
         "{body}"
     );
     // The post content is the one raw output.
@@ -305,6 +308,19 @@ async fn front_single_has_the_title_the_author_and_the_content() {
         "{body}"
     );
     assert!(body.contains("wp-block-post-content"), "{body}");
+    // The date (the loop shows it too), and none of what the post does not have.
+    assert!(
+        body.contains("<time datetime=\"2026-03-07T08:05:09+00:00\">March 7, 2026</time>"),
+        "{body}"
+    );
+    for absent in [
+        "wp-block-post-featured-image",
+        "wp-block-post-terms",
+        "wp-block-post-navigation-link",
+    ] {
+        let main = &body[body.find("<main").unwrap()..];
+        assert!(!main.contains(absent), "{absent}: {main}");
+    }
 }
 
 #[rocket::async_test]
@@ -576,6 +592,22 @@ fn front_template_hierarchy_table() {
                 "category-news",
                 "category-3",
                 "category",
+                "archive",
+                "index",
+            ],
+            "archive",
+        ),
+        (
+            "a custom taxonomy's term",
+            archive(Archive::Taxonomy {
+                term: term(5, "genre", "science-fiction"),
+                post_types: vec!["book".to_owned()],
+            }),
+            None,
+            &[
+                "taxonomy-genre-science-fiction",
+                "taxonomy-genre",
+                "taxonomy",
                 "archive",
                 "index",
             ],

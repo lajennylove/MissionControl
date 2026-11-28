@@ -1401,7 +1401,7 @@ fn queried(resolved: &Resolved) -> Queried<'_> {
         }
         | Resolved::Home { page, .. } => Queried::Post(page.id),
         Resolved::Archive {
-            archive: Archive::Category(term) | Archive::Tag(term),
+            archive: Archive::Category(term) | Archive::Tag(term) | Archive::Taxonomy { term, .. },
             ..
         } => Queried::Term(term),
         _ => Queried::Nothing,

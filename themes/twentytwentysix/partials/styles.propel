@@ -46,6 +46,16 @@ img{max-width:100%;height:auto;}
 .wp-block-post-title{box-sizing:border-box;word-break:break-word;}
 .wp-block-post-title a{display:inline-block;color:inherit;}
 .wp-block-post-date{box-sizing:border-box;}
+.wp-block-post-featured-image{margin-left:0;margin-right:0;}
+.wp-block-post-featured-image img{box-sizing:border-box;height:auto;max-width:100%;vertical-align:bottom;width:100%;}
+.wp-block-post-terms{box-sizing:border-box;}
+.wp-block-post-terms .wp-block-post-terms__separator{white-space:pre-wrap;}
+.wp-block-post-terms.is-style-post-terms-1 a{border:.8px solid var(--wp--preset--color--accent-6);border-radius:20px;font-weight:400;line-height:2.8;padding:5px 10px;text-decoration:none;}
+.wp-block-post-terms.is-style-post-terms-1 a:hover{text-decoration:underline;}
+.wp-block-post-navigation-link{box-sizing:border-box;}
+.wp-block-post-navigation-link a{white-space:nowrap;}
+.wp-block-post-navigation-link__arrow-previous{display:inline-block;margin-right:1ch;}
+.wp-block-post-navigation-link__arrow-next{display:inline-block;margin-left:1ch;}
 .wp-block-post-content::after{content:"";display:table;clear:both;}
 .wp-block-query-pagination{box-sizing:border-box;display:flex;flex-wrap:wrap;}
 .wp-block-query-pagination > *{margin-bottom:.5em;}
@@ -55,6 +65,20 @@ img{max-width:100%;height:auto;}
 .wp-block-search__inside-wrapper{display:flex;flex:auto;flex-wrap:nowrap;max-width:100%;}
 .wp-block-search__input{appearance:none;border:1px solid #949494;flex-grow:1;margin-left:0;margin-right:0;min-width:3rem;padding:8px;text-decoration:unset !important;font:inherit;}
 .wp-element-button,.wp-block-button__link{cursor:pointer;border-width:0;font-family:inherit;line-height:inherit;}
+/* The responsive menu (block `navigation`, `overlayMenu: mobile`, under 600px): a button shows
+   or hides the menu. The script in partials/navigation.propel marks the menu
+   `data-mc-menu="ready"`, so without JavaScript the menu stays inline. */
+.wp-block-navigation__responsive-container-open,.wp-block-navigation__responsive-container-close{display:none;background:transparent;border:0;color:inherit;cursor:pointer;font:inherit;padding:0;}
+.wp-block-navigation__responsive-container-open svg,.wp-block-navigation__responsive-container-close svg{display:block;fill:currentColor;height:24px;width:24px;}
+@media (max-width:599px){
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container-open{display:flex;}
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container:not(.is-menu-open){display:none;}
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container.is-menu-open{background-color:var(--wp--preset--color--base);bottom:0;color:var(--wp--preset--color--contrast);display:flex;flex-direction:column;left:0;overflow:auto;padding:var(--wp--preset--spacing--50);position:fixed;right:0;top:0;z-index:100000;}
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container-close{align-self:flex-end;display:flex;margin-bottom:var(--wp--preset--spacing--40);}
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container-content .wp-block-navigation__container{align-items:flex-start;flex-direction:column;}
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container-content .wp-block-navigation-item{align-items:flex-start;flex-direction:column;}
+.wp-block-navigation[data-mc-menu=ready] .wp-block-navigation__responsive-container-content .wp-block-navigation__submenu-container{border:0;height:auto;opacity:1;overflow:visible;padding-left:var(--wp--preset--spacing--30);position:static;visibility:visible;width:auto;}
+}
 /* Twenty Twenty-Five's style.css */
 a{text-decoration-thickness:1px !important;text-underline-offset:.1em;}
 :where(.wp-site-blocks *:focus){outline-width:2px;outline-style:solid;}
