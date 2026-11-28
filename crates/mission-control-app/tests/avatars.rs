@@ -48,7 +48,7 @@ async fn upload(client: &Client, csrf: &str, name: &str, bytes: &[u8]) -> Value 
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
     let response = client
-        .post("/mc-admin/async-upload.php")
+        .post("/mc-admin/async-upload")
         .header(ContentType::new("multipart", "form-data").with_params(("boundary", BOUNDARY)))
         .header(Header::new("X-CSRF-TOKEN", csrf.to_owned()))
         .header(Header::new("Accept", "application/json"))
@@ -142,7 +142,7 @@ fn the_picture_is_an_attachment_of_the_media_library() {
 
         // The media library lists it with the other files, labelled "Avatar".
         let response = client
-            .get("/mc-admin/admin-ajax.php?action=query-attachments")
+            .get("/mc-admin/admin-ajax?action=query-attachments")
             .header(Header::new("Accept", "application/json"))
             .dispatch()
             .await;

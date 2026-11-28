@@ -9,7 +9,7 @@
 //! - Take over (`POST /mc-admin/<post type>/<id>/lock`, with the session's CSRF token) locks the
 //!   post for the user and opens the form, as `post.php?get-post-lock=1` does.
 //! - The editor script renews the lock while the form is open and releases it when the form is
-//!   left: `POST /mc-admin/admin-ajax.php?action=heartbeat` (the action also in the body, as
+//!   left: `POST /mc-admin/admin-ajax?action=heartbeat` (the action also in the body, as
 //!   WordPress sends it; other actions forward) answers
 //!   `{"wp-refresh-post-lock": {"new_lock": ...}}`, or `{"lock_error": {"name", "text"}}` when
 //!   someone took over; `action=wp-remove-post-lock` releases the user's lock.
@@ -303,7 +303,7 @@ struct AjaxForm {
     token: Option<String>,
 }
 
-/// `POST /mc-admin/admin-ajax.php`: `action=heartbeat` renews the user's lock on `post_id`
+/// `POST /mc-admin/admin-ajax`: `action=heartbeat` renews the user's lock on `post_id`
 /// (`wp_refresh_post_lock`), and `action=wp-remove-post-lock` releases it; see the
 /// [module](self). Any other action forwards ([`LockAction`]).
 /// The lock actions of `admin-ajax.php`, named in the query (`?action=heartbeat`): any other
@@ -322,7 +322,7 @@ impl<'r> FromRequest<'r> for LockAction {
     }
 }
 
-#[rocket::post("/admin-ajax.php", data = "<form>")]
+#[rocket::post("/admin-ajax", data = "<form>")]
 async fn admin_ajax_post(
     _action: LockAction,
     form: Form<AjaxForm>,

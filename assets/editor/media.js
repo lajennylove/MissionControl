@@ -4,10 +4,10 @@
  * `editor.js` loads this script beside the editor. It fills `window.mcEditor.media.open`, which
  * the Add Media button calls with the editor's id, with WordPress's media modal in small:
  *
- * - Upload Files: one file, sent to `/mc-admin/async-upload.php` with the form's CSRF token
+ * - Upload Files: one file, sent to `/mc-admin/async-upload` with the form's CSRF token
  *   (the `X-CSRF-TOKEN` header) and attached to the post being edited; the new item is then
  *   selected in the library.
- * - Media Library: the site's attachments from `/mc-admin/admin-ajax.php?action=
+ * - Media Library: the site's attachments from `/mc-admin/admin-ajax?action=
  *   query-attachments`, newest first, searchable, 40 at a time.
  * - Attachment details: for an image, its alternative text, caption, size and alignment.
  * - Insert into post: WordPress's markup, through `window.mcEditor.insert`: an image as
@@ -318,7 +318,7 @@
     }
     var ticket = ++this.loading;
     this.say('Loading…');
-    window.fetch(ADMIN + '/admin-ajax.php?' + query, {
+    window.fetch(ADMIN + '/admin-ajax?' + query, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
     }).then(readJson).then(function (answer) {
@@ -487,7 +487,7 @@
       body.append('post_id', post);
     }
     this.say('Uploading ' + file.name + '…');
-    window.fetch(ADMIN + '/async-upload.php', {
+    window.fetch(ADMIN + '/async-upload', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'X-CSRF-TOKEN': csrfToken(), Accept: 'application/json' },

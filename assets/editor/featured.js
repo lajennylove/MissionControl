@@ -19,7 +19,7 @@
  * The same box and frame are the profile's picture (the `mc_avatar` field, an image of the
  * media library, see `mission_control_core::users::avatar`): "Choose a profile picture", and a
  * frame "Profile Picture" with the tabs "Upload Files" (one file, sent to the media library's
- * uploader, `/mc-admin/async-upload.php`, with the page's CSRF token; the uploaded image is then
+ * uploader, `/mc-admin/async-upload`, with the page's CSRF token; the uploaded image is then
  * chosen) and "Media Library" (every image, with a search, 40 at a time with "Load more"), which
  * opens first. "Remove profile picture" empties the field.
  *
@@ -263,7 +263,7 @@
     var ticket = ++this.ticket;
     this.status.textContent = 'Loading…';
     this.more.hidden = true;
-    window.fetch(ADMIN + '/admin-ajax.php?' + query, {
+    window.fetch(ADMIN + '/admin-ajax?' + query, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
     }).then(readJson).then(function (answer) {
@@ -363,7 +363,7 @@
     var body = new FormData();
     body.append('async-upload', file, file.name);
     this.status.textContent = 'Uploading…';
-    window.fetch(ADMIN + '/async-upload.php', {
+    window.fetch(ADMIN + '/async-upload', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'X-CSRF-TOKEN': csrfToken(), Accept: 'application/json' },
@@ -592,7 +592,7 @@
     if (id) {
       // The stored id until the item is read.
       this.current = { id: id, alt: '', title: '' };
-      window.fetch(ADMIN + '/admin-ajax.php?action=get-attachment&id=' + id, {
+      window.fetch(ADMIN + '/admin-ajax?action=get-attachment&id=' + id, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' }
       }).then(readJson).then(function (answer) {

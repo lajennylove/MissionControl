@@ -621,7 +621,7 @@ async fn post_locks(client: &Client, db: &Database) {
         async move {
             let response = post(
                 client,
-                "/mc-admin/admin-ajax.php?action=heartbeat",
+                "/mc-admin/admin-ajax?action=heartbeat",
                 &[
                     ("action", "heartbeat"),
                     ("post_type", "post"),
@@ -656,7 +656,7 @@ async fn post_locks(client: &Client, db: &Database) {
     let csrf = token(client).await;
     let response = post(
         client,
-        "/mc-admin/admin-ajax.php?action=wp-remove-post-lock",
+        "/mc-admin/admin-ajax?action=wp-remove-post-lock",
         &[
             ("action", "wp-remove-post-lock"),
             ("post_type", "post"),
@@ -682,7 +682,7 @@ async fn post_locks(client: &Client, db: &Database) {
     // A heartbeat with a wrong token is refused.
     let response = post(
         client,
-        "/mc-admin/admin-ajax.php?action=heartbeat",
+        "/mc-admin/admin-ajax?action=heartbeat",
         &[
             ("action", "heartbeat"),
             ("post_type", "post"),
@@ -704,7 +704,7 @@ async fn post_locks(client: &Client, db: &Database) {
     // Signed out, the heartbeat says so.
     let response = post(
         client,
-        "/mc-admin/admin-ajax.php?action=heartbeat",
+        "/mc-admin/admin-ajax?action=heartbeat",
         &[
             ("action", "heartbeat"),
             ("post_type", "post"),

@@ -168,7 +168,7 @@ async fn upload(
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
     let response = client
-        .post("/mc-admin/async-upload.php")
+        .post("/mc-admin/async-upload")
         .header(ContentType::new("multipart", "form-data").with_params(("boundary", BOUNDARY)))
         .header(Header::new("X-CSRF-TOKEN", csrf.to_owned()))
         .body(body)
@@ -193,7 +193,7 @@ async fn json_of(response: LocalResponse<'_>) -> (Status, Value, String) {
 async fn query(client: &Client, params: &str) -> (Vec<i64>, String) {
     let response = client
         .get(format!(
-            "/mc-admin/admin-ajax.php?action=query-attachments{params}"
+            "/mc-admin/admin-ajax?action=query-attachments{params}"
         ))
         .dispatch()
         .await;
@@ -269,7 +269,7 @@ async fn flow(scratch: &ScratchDatabase) {
 
     // A visitor gets no attachment.
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=get-attachment&id=1")
+        .get("/mc-admin/admin-ajax?action=get-attachment&id=1")
         .dispatch()
         .await;
     assert_eq!(json_of(response).await.0, Status::Unauthorized);
@@ -319,7 +319,7 @@ async fn flow(scratch: &ScratchDatabase) {
     // `get-attachment`: one item, as the box shows it; 404 for anything that is not one.
     let response = client
         .get(format!(
-            "/mc-admin/admin-ajax.php?action=get-attachment&id={first}"
+            "/mc-admin/admin-ajax?action=get-attachment&id={first}"
         ))
         .dispatch()
         .await;
@@ -347,7 +347,7 @@ async fn flow(scratch: &ScratchDatabase) {
     ] {
         let response = client
             .get(format!(
-                "/mc-admin/admin-ajax.php?action=get-attachment&id={id}"
+                "/mc-admin/admin-ajax?action=get-attachment&id={id}"
             ))
             .dispatch()
             .await;
@@ -474,7 +474,7 @@ async fn flow(scratch: &ScratchDatabase) {
     sign_in(&client, &subscriber).await;
     let response = client
         .get(format!(
-            "/mc-admin/admin-ajax.php?action=get-attachment&id={first}"
+            "/mc-admin/admin-ajax?action=get-attachment&id={first}"
         ))
         .dispatch()
         .await;
