@@ -6,7 +6,7 @@
  * "Load more" button WordPress shows since 5.8 (its infinite scrolling is off by default,
  * `media_library_infinite_scrolling`), and the attachment details panel of the selected item,
  * with its edit link and Delete permanently. The page (`/mc-admin/attachment`) is Mission Control's; the
- * items come from `admin-ajax.php?action=query-attachments`, as the Add Media picker reads
+ * items come from `admin-ajax?action=query-attachments`, as the Add Media picker reads
  * them. Every value is written as text, never as HTML.
  */
 (function () {

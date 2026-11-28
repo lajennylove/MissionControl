@@ -2,14 +2,14 @@
 //! defaults of a new post. Ignite's form is generic, so `assets/editor/post-tools.js` makes the
 //! boxes from what these routes answer (the rules are in `mission_control_core::admin::post_tools`).
 //!
-//! - `GET /mc-admin/admin-ajax.php?action=mc-editor-context&post_type=<type>[&post=<id>]`:
+//! - `GET /mc-admin/admin-ajax?action=mc-editor-context&post_type=<type>[&post=<id>]`:
 //!   JSON for the signed-in user who may open the screen: `user` (id and display name),
 //!   `defaults` (a new post: the field groups' default values), and for a post `post`: its
 //!   `status`, `preview_url` (a draft or pending post of a viewable type), `permalink_html`
 //!   (`get_sample_permalink_html`, a viewable type) and `revisions` (a type with `revisions`).
-//! - `GET /mc-admin/admin-ajax.php?action=get-revision&post=<id>&revision=<id>`: one revision's
+//! - `GET /mc-admin/admin-ajax?action=get-revision&post=<id>&revision=<id>`: one revision's
 //!   title, content and excerpt, for the read-only view.
-//! - `POST /mc-admin/admin-ajax.php?action=sample-permalink` (`post_id`, `new_slug`,
+//! - `POST /mc-admin/admin-ajax?action=sample-permalink` (`post_id`, `new_slug`,
 //!   `new_title`, and the session's CSRF token): WordPress's `wp_ajax_sample-permalink`: the
 //!   Permalink line as it reads with the new slug. Nothing is saved; the slug field of the
 //!   form carries the slug to the next save, as `post.js` does.
@@ -43,7 +43,7 @@ use super::locks::{App, editable};
 use super::media::token_matches;
 
 /// The rank of these routes: before the lock routes (-22) and the media library's
-/// `admin-ajax.php` (-21), which answer other actions.
+/// `admin-ajax` (-21), which answer other actions.
 const RANK: isize = -23;
 
 /// The routes, at [`RANK`].
@@ -79,7 +79,7 @@ fn viewable(def: &PostTypeDef) -> bool {
     matches!(def.slug.as_str(), "post" | "page") || def.effective_publicly_queryable()
 }
 
-/// The actions answered by the read route (`GET admin-ajax.php?action=...`): any other action
+/// The actions answered by the read route (`GET admin-ajax?action=...`): any other action
 /// forwards.
 struct ReadAction(&'static str);
 
@@ -119,8 +119,8 @@ fn failed() -> (Status, RawJson<String>) {
     answer(Status::InternalServerError, json!({"error": "failed"}))
 }
 
-/// `GET admin-ajax.php`: `action=mc-editor-context` and `action=get-revision`.
-#[rocket::get("/admin-ajax.php?<post_type>&<post>&<revision>")]
+/// `GET admin-ajax`: `action=mc-editor-context` and `action=get-revision`.
+#[rocket::get("/admin-ajax?<post_type>&<post>&<revision>")]
 async fn read_action(
     action: ReadAction,
     post_type: Option<&str>,
@@ -250,7 +250,7 @@ async fn read_action(
     Ok(RawJson(context.to_string()))
 }
 
-/// The slug action of `admin-ajax.php`; any other action forwards.
+/// The slug action of `admin-ajax`; any other action forwards.
 struct SlugAction;
 
 #[rocket::async_trait]
@@ -275,9 +275,9 @@ struct SlugForm {
     token: Option<String>,
 }
 
-/// `POST admin-ajax.php?action=sample-permalink`: the Permalink line for the new slug. WordPress
+/// `POST admin-ajax?action=sample-permalink`: the Permalink line for the new slug. WordPress
 /// answers an unspecified post with an empty body, and a post the user may not edit with `-1`.
-#[rocket::post("/admin-ajax.php", data = "<form>")]
+#[rocket::post("/admin-ajax", data = "<form>")]
 async fn sample_permalink_action(
     _action: SlugAction,
     form: Form<SlugForm>,

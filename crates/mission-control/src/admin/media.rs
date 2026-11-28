@@ -19,7 +19,7 @@
 //!   `page`, `per_page` (at most 100, 40 by default) and `type` (`image`, ...): `{"success":
 //!   true, "data": [...]}`, with the totals in `X-MC-Total` and `X-MC-TotalPages` (WordPress's
 //!   `X-WP-*` headers, in Mission Control's names). Another `action` answers 400 with `0`, as
-//!   `admin-ajax.php` does.
+//!   `admin-ajax` does.
 //! - [`Attachments`] registered as Ignite's media library, so the Image, File and Gallery fields
 //!   show the stored attachment and refuse an id that is not one, and link to the screen.
 //!

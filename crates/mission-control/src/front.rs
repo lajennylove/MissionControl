@@ -28,7 +28,7 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
 }
 
 /// `/robots.txt`, as WordPress's `do_robots` writes it: every user agent kept out of the admin
-/// but its `admin-ajax.php`. WordPress sends the same file whatever `blog_public` says (since
+/// but its `admin-ajax`. WordPress sends the same file whatever `blog_public` says (since
 /// 5.3 a site that discourages search engines says so with its pages' robots meta tag, not
 /// with `Disallow: /`), and so does Mission Control.
 #[rocket::get("/robots.txt")]

@@ -154,7 +154,7 @@
     return icon;
   }
 
-  /** Reads an `admin-ajax.php` answer: `{ data, total }`, or an error with its message. */
+  /** Reads an `admin-ajax` answer: `{ data, total }`, or an error with its message. */
   function readJson(response) {
     var type = response.headers.get('Content-Type') || '';
     if (type.indexOf('application/json') === -1) {

@@ -29,7 +29,7 @@ fn the_editor_routes_answer_the_user_who_may_edit_the_post() {
         // The context of a new post: the user, and (here) no defaults.
         let (status, body) = get(
             &client,
-            "/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post",
+            "/mc-admin/admin-ajax?action=mc-editor-context&post_type=post",
         )
         .await;
         assert_eq!(status, Status::Ok, "{body}");
@@ -40,7 +40,7 @@ fn the_editor_routes_answer_the_user_who_may_edit_the_post() {
         // The context of the draft: its preview, the Permalink line, and its revisions.
         let (status, body) = get(
             &client,
-            &format!("/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post&post={id}"),
+            &format!("/mc-admin/admin-ajax?action=mc-editor-context&post_type=post&post={id}"),
         )
         .await;
         assert_eq!(status, Status::Ok, "{body}");
@@ -52,11 +52,21 @@ fn the_editor_routes_answer_the_user_who_may_edit_the_post() {
         assert!(html.contains("edit-slug"), "{html}");
         assert!(details["revisions"].is_array(), "{body}");
 
+        // The revision action answers on the same address: the editor's own JSON answer for a
+        // revision that is not there, never a redirect or the media route's 400.
+        let (status, body) = get(
+            &client,
+            &format!("/mc-admin/admin-ajax?action=get-revision&post={id}&revision=999999"),
+        )
+        .await;
+        assert_eq!(status, Status::NotFound, "{body}");
+        assert!(serde_json::from_str::<Value>(&body).is_ok(), "{body}");
+
         // The slug endpoint answers the line for the new slug, and saves nothing.
         let csrf = token(&client).await;
         let response = post(
             &client,
-            "/mc-admin/admin-ajax.php?action=sample-permalink",
+            "/mc-admin/admin-ajax?action=sample-permalink",
             &[
                 ("_token", &csrf),
                 ("post_id", &id.to_string()),
@@ -83,7 +93,7 @@ fn the_editor_routes_answer_the_user_who_may_edit_the_post() {
         assert_eq!(status, Status::NotFound, "{html}");
         let (status, _) = get(
             &client,
-            &format!("/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post&post={id}"),
+            &format!("/mc-admin/admin-ajax?action=mc-editor-context&post_type=post&post={id}"),
         )
         .await;
         assert_ne!(status, Status::Ok);

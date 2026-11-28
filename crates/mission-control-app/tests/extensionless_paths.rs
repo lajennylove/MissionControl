@@ -174,6 +174,7 @@ fn the_editor_scripts_call_no_php_address() {
         include_str!("../../../assets/editor/featured.js"),
         include_str!("../../../assets/editor/upload.js"),
         include_str!("../../../assets/editor/grid.js"),
+        include_str!("../../../assets/editor/post-tools.js"),
     ];
     for script in scripts {
         for old in ["admin-ajax.php", "async-upload.php"] {

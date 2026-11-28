@@ -41,7 +41,7 @@ use super::{ADMIN_PATH, error_page};
 use crate::rest::auth::AuthSettings;
 
 /// The rank of the lock routes: before Ignite's edit form and its `/<slug>` routes (ranks -12
-/// to -1), and before the media library's `admin-ajax.php` (-21).
+/// to -1), and before the media library's `admin-ajax` (-21).
 const LOCK_RANK: isize = -22;
 
 /// The lock routes, at [`LOCK_RANK`].
@@ -311,7 +311,7 @@ struct AjaxForm {
 /// `POST /mc-admin/admin-ajax`: `action=heartbeat` renews the user's lock on `post_id`
 /// (`wp_refresh_post_lock`), and `action=wp-remove-post-lock` releases it; see the
 /// [module](self). Any other action forwards ([`LockAction`]).
-/// The lock actions of `admin-ajax.php`, named in the query (`?action=heartbeat`): any other
+/// The lock actions of `admin-ajax`, named in the query (`?action=heartbeat`): any other
 /// action forwards, so another module can answer it.
 struct LockAction;
 

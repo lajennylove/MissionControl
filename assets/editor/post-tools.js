@@ -2,7 +2,7 @@
  * Mission Control's post editor extras. GPL-2.0-or-later.
  *
  * Ignite's form is generic, so the parts of WordPress's `post.php` that it has no field for are
- * made here, from what `GET /mc-admin/admin-ajax.php?action=mc-editor-context` answers (see
+ * made here, from what `GET /mc-admin/admin-ajax?action=mc-editor-context` answers (see
  * `mission_control::admin::post_tools`). `editor.js` loads this script on a post type's form
  * (one with the `slug` and `status` fields). Nothing changes until the user does, so the
  * panel's unsaved changes alert stays quiet on an unchanged form; without this script the form
@@ -216,7 +216,7 @@
     });
     document.body.appendChild(dialog);
     dialog.showModal();
-    window.fetch(ADMIN + '/admin-ajax.php?action=get-revision&post=' + encodeURIComponent(post.id) +
+    window.fetch(ADMIN + '/admin-ajax?action=get-revision&post=' + encodeURIComponent(post.id) +
       '&revision=' + encodeURIComponent(item.id), {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
@@ -406,7 +406,7 @@
       body.set('new_title', title ? title.value : '');
       body.set('_token', csrfToken());
       save.disabled = true;
-      window.fetch(ADMIN + '/admin-ajax.php?action=sample-permalink', {
+      window.fetch(ADMIN + '/admin-ajax?action=sample-permalink', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'X-CSRF-TOKEN': csrfToken(), Accept: 'text/html' },
@@ -472,7 +472,7 @@
     if (!where || !fieldOf('status') || !fieldOf('slug')) {
       return;
     }
-    var url = ADMIN + '/admin-ajax.php?action=mc-editor-context&post_type=' +
+    var url = ADMIN + '/admin-ajax?action=mc-editor-context&post_type=' +
       encodeURIComponent(where.type) + (where.id ? '&post=' + encodeURIComponent(where.id) : '');
     window.fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then(readJson).then(function (context) {
