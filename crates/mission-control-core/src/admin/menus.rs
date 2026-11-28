@@ -240,12 +240,8 @@ pub fn nav_menus_resource(theme: &Theme, types: Vec<(MenuObjectType, String)>) -
         column(COL_LOCATIONS, "Theme Locations", false, false),
         column(COL_ITEMS, "Items", false, false),
     ];
-    // WordPress's Menus screen is in Appearance (60).
-    super::navigation::place(
-        &mut resource,
-        super::navigation::APPEARANCE,
-        super::navigation::APPEARANCE_ICON,
-    );
+    // WordPress's Menus screen is in Appearance, after Themes and Widgets.
+    super::appearance::place_under_appearance(&mut resource, super::navigation::MENUS_POSITION);
     // `nav-menus.php` needs `edit_theme_options` for everything.
     super::ScreenCaps::all("edit_theme_options").apply(resource)
 }

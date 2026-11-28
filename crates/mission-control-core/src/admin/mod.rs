@@ -1,7 +1,7 @@
 //! The admin's rules that need neither Rocket nor Ignite's routes: who may use the screens of a
 //! post type ([`posts`], Task A1), the media library's screen, picker and uploads
 //! ([`media`], Rulings R127 to R129), the settings screens ([`settings`], Ruling R132) and the
-//! menus screen ([`menus`], Ruling R133), the Categories and Tags screens ([`terms`]), the
+//! menus screen ([`menus`], Ruling R133), the Themes and Widgets screens ([`appearance`]), the Categories and Tags screens ([`terms`]), the
 //! sidebar's WordPress order ([`navigation`]), the dashboard's widgets ([`dashboard`]), and the
 //! WordPress capability each screen's Ignite abilities are ([`ScreenCaps`]). The
 //! `mission-control` crate mounts Ignite's panel at `/mc-admin` and applies them before Ignite's
@@ -9,6 +9,7 @@
 
 use ignite_core::{RedirectAfter, ResourceAction, RuntimeResource};
 
+pub mod appearance;
 pub mod dashboard;
 pub mod locks;
 pub mod managers;
@@ -19,6 +20,11 @@ pub mod posts;
 pub mod settings;
 pub mod terms;
 
+pub use appearance::{
+    ActivateError, THEMES, ThemesData, UPDATE_THEMES, WIDGETS, WidgetsData, activate_theme,
+    active_theme_slug, installed_themes, refresh_themes_label, register_appearance_resources,
+    themes_label, themes_resource, themes_with_updates, widgets_resource,
+};
 pub use media::{
     ATTACHMENT, AttachmentData, AttachmentPage, AttachmentPolicy, AttachmentQuery, Attachments,
     UploadRefusal, attachment_for_js, attachment_post_type, attachment_resource, may_upload,

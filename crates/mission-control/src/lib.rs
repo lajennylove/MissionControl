@@ -428,6 +428,7 @@ async fn ignite(
                 &db,
                 Arc::clone(&types.registry),
                 &theme,
+                &config.themes_dir,
                 image_sizes,
             )
             .await

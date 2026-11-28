@@ -133,7 +133,8 @@ use mission_control_core::admin::{
     NAV_MENUS, PostScreen, Refusal, SETTINGS_RECORD, SettingsScreen, SettingsServices,
     TERM_SCREENS, TaxonomyScreens, attachment_post_type, authorize_menus_screen,
     authorize_post_screen, authorize_settings_screen, authorize_term_screen, may_upload,
-    register_nav_menus_resource, register_settings_resources, register_term_resources,
+    register_appearance_resources, register_nav_menus_resource, register_settings_resources,
+    register_term_resources,
 };
 use mission_control_core::admin::{dashboard, navigation};
 use mission_control_core::config::Config;
@@ -294,6 +295,7 @@ pub(crate) async fn mount_panel(
     db: &Database,
     registry: Arc<Registry>,
     theme: &Theme,
+    themes_dir: &std::path::Path,
     image_sizes: Option<Arc<ImageSizes>>,
 ) -> Rocket<Build> {
     // The WordPress theme is registered before the panel is built, so a user can choose it.
@@ -335,10 +337,18 @@ pub(crate) async fn mount_panel(
         .navigation_groups(navigation::GROUPS)
         // WordPress's Settings menu: a label-only entry in Site, after Menus, that opens its
         // first screen (General) and lists the seven settings screens under it.
-        .navigation_items([NavigationItem::make(navigation::SETTINGS_PARENT)
-            .group(navigation::SITE)
-            .sort(navigation::SETTINGS)
-            .icon(navigation::SETTINGS_ICON)])
+        .navigation_items([
+            // WordPress's Appearance menu: a label-only entry in Site that opens its first
+            // screen (Themes) and lists Themes, Widgets and Menus under it, in that order.
+            NavigationItem::make(navigation::APPEARANCE_PARENT)
+                .group(navigation::SITE)
+                .sort(navigation::APPEARANCE)
+                .icon(navigation::APPEARANCE_ICON),
+            NavigationItem::make(navigation::SETTINGS_PARENT)
+                .group(navigation::SITE)
+                .sort(navigation::SETTINGS)
+                .icon(navigation::SETTINGS_ICON),
+        ])
         // WordPress's dashboard: the At a Glance cards, then its At a Glance, Activity and
         // Quick Draft boxes.
         .widget(dashboard::AtAGlance)
@@ -418,6 +428,17 @@ pub(crate) async fn mount_panel(
             false
         }
     };
+    // The Themes and Widgets screens (Appearance), beside Menus.
+    let updates = mission_control_core::admin::themes_with_updates(db, themes_dir)
+        .await
+        .unwrap_or_else(|e| {
+            log::error!("The themes' updates could not be counted: {e}");
+            0
+        });
+    let (appearance, refused_appearance) = register_appearance_resources(themes_dir, updates);
+    for e in refused_appearance {
+        log::error!("An Appearance screen is not served by this app: {e}");
+    }
     let refused = resources.sync();
     for refused in &refused {
         log::warn!("{refused}");
@@ -454,6 +475,7 @@ pub(crate) async fn mount_panel(
     slugs.extend(terms.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(settings.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(manager_screens.iter().map(|slug| (*slug).to_owned()));
+    slugs.extend(appearance.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(term_screens.registered());
     if menus {
         slugs.push(NAV_MENUS.to_owned());
@@ -463,6 +485,9 @@ pub(crate) async fn mount_panel(
         .attach(panel.fairing())
         .attach(AdminAuthFairing)
         .attach(quick_draft::QuickDraft)
+        .attach(ThemesLabel {
+            themes_dir: themes_dir.to_path_buf(),
+        })
         .manage(quick_draft::QuickDraftNotices::default())
         .attach(menus::MenuBuilderViews)
         .attach(forms::FormViews)
@@ -490,6 +515,38 @@ pub(crate) async fn mount_panel(
             menus,
             terms,
         })
+}
+
+/// Keeps the Themes entry's label current (the number of themes with an update, WordPress's
+/// `Themes %s`): before each request under the admin it counts them again and, when the number
+/// changed, registers the Themes screen with the new label. Ignite's navigation label is text
+/// fixed at registration, so this is how the sidebar is live.
+struct ThemesLabel {
+    themes_dir: std::path::PathBuf,
+}
+
+#[rocket::async_trait]
+impl Fairing for ThemesLabel {
+    fn info(&self) -> Info {
+        Info {
+            name: "Mission Control Themes label",
+            kind: Kind::Request,
+        }
+    }
+
+    async fn on_request(&self, request: &mut Request<'_>, _: &mut Data<'_>) {
+        if request.uri().path().segments().next() != Some(ADMIN_SEGMENT) {
+            return;
+        }
+        let Some(db) = request.rocket().state::<Arc<Database>>() else {
+            return;
+        };
+        if let Err(e) =
+            mission_control_core::admin::refresh_themes_label(db, &self.themes_dir).await
+        {
+            log::error!("The Themes label could not be refreshed: {e}");
+        }
+    }
 }
 
 /// Grants a post type's capabilities to a role with Ignite's permissions (Task 5.7): each is
