@@ -871,7 +871,10 @@
    * featured image's field (`featured_media`).
    */
   function loadFeaturedImage() {
-    if (api.featuredImage || !document.querySelector('[data-ignite-field="featured_media"]')) {
+    // The featured image box, and the picker of every Image field of a field group.
+    if (api.featuredImage || !document.querySelector(
+      '[data-ignite-field="featured_media"], input[data-ignite-media="image"]'
+    )) {
       return;
     }
     addStylesheet();

@@ -23,6 +23,11 @@
  * chosen) and "Media Library" (every image, with a search, 40 at a time with "Load more"), which
  * opens first. "Remove profile picture" empties the field.
  *
+ * Every Image field of a field group (`input[data-ignite-media="image"]`, ACF's image field)
+ * gets the same box and frame: "Add Image" opens "Select Image" with the "Upload Files" and
+ * "Media Library" tabs, and the chosen image shows with a preview and "Remove image". A field in
+ * a repeater row added after the page loaded is left as Ignite renders it (the media id).
+ *
  * Nothing changes until the user does, so the panel's unsaved changes alert stays quiet on an
  * unchanged form. Without this script the field shows as Ignite renders it. Every value from
  * the server is set as text or as an attribute, never as HTML.
@@ -686,6 +691,27 @@
     }
   };
 
+  /**
+   * The words of an Image field of a field group (ACF's image field, Ignite's `Image` kind): the
+   * box and the frame of the featured image, with ACF's "Add Image" and "Select Image". The
+   * frame has the "Upload Files" and "Media Library" tabs, as the profile picture's.
+   */
+  function imageFieldKind(name) {
+    var safe = String(name).replace(/[^a-zA-Z0-9_-]/g, '-');
+    return {
+      field: name,
+      prefix: 'mc-image-' + safe,
+      title: 'Select Image',
+      set: 'Add Image',
+      confirm: 'Select',
+      remove: 'Remove image',
+      howto: 'Click the image to edit or update',
+      ids: { set: 'mc-image-' + safe + '-set', remove: 'mc-image-' + safe + '-remove' },
+      tabs: ['upload', 'library'],
+      first: 1
+    };
+  }
+
   function start() {
     KINDS.forEach(function (kind) {
       var field = document.querySelector('[data-ignite-field="' + kind.field + '"]');
@@ -699,6 +725,19 @@
         }
       }
     });
+    // Every other Image field: the number box of the media id becomes a picker with a preview.
+    Array.prototype.forEach.call(
+      document.querySelectorAll('input[data-ignite-media="image"]'),
+      function (input) {
+        var field = input.closest('[data-ignite-field]');
+        var known = KINDS.some(function (kind) {
+          return kind.field === input.name;
+        });
+        if (!known && field && input.name && !field.querySelector('.mc-featured')) {
+          new Box(field, input, imageFieldKind(input.name));
+        }
+      }
+    );
   }
 
   if (document.readyState === 'loading') {
