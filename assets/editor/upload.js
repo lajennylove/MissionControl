@@ -3,7 +3,7 @@
  *
  * WordPress's `media-new.php` with its multi-file uploader (`media_upload_form` and plupload's
  * `handlers.js`): files dropped on "Drop files to upload", or chosen with "Select Files", are
- * uploaded one by one to `/mc-admin/async-upload.php` with the page's CSRF token, and each is
+ * uploaded one by one to `/mc-admin/async-upload` with the page's CSRF token, and each is
  * listed below with its thumbnail and an Edit link, or with WordPress's "“name” has failed to
  * upload." and the reason. Without this script the page is the browser uploader: the file
  * field and Upload, which post the form.

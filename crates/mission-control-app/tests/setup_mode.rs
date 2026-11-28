@@ -224,7 +224,7 @@ async fn setup_mode_serves_only_the_installer() {
         "/mc-json/",
         "/mc-json/mc/v2/posts",
         "/?rest_route=/",
-        "/mc-login.php",
+        "/mc-login",
         "/mc-admin/",
         "/mc-content/uploads/2026/01/a.jpg",
     ] {

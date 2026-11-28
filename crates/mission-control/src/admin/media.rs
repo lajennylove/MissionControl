@@ -11,11 +11,11 @@
 //! - `GET /mc-admin/attachment/new` (WordPress's `media-new.php`, Ruling R129): a small page of
 //!   its own with a file field, which posts (`POST /mc-admin/attachment/new`, the browser
 //!   uploader) and then goes to the new attachment's edit form. It works without JavaScript.
-//! - `POST /mc-admin/async-upload.php` (Ruling R128): one file in a `multipart/form-data` body
+//! - `POST /mc-admin/async-upload` (Ruling R128): one file in a `multipart/form-data` body
 //!   (the part `async-upload`, and an optional `post_id` to attach it to), answered with JSON:
 //!   `{"success": true, "data": <the attachment>}`, or `{"success": false, "data": {"message",
 //!   "filename"}}` with the error's status.
-//! - `GET /mc-admin/admin-ajax.php?action=query-attachments` (Ruling R128), with `search`,
+//! - `GET /mc-admin/admin-ajax?action=query-attachments` (Ruling R128), with `search`,
 //!   `page`, `per_page` (at most 100, 40 by default) and `type` (`image`, ...): `{"success":
 //!   true, "data": [...]}`, with the totals in `X-MC-Total` and `X-MC-TotalPages` (WordPress's
 //!   `X-WP-*` headers, in Mission Control's names). Another `action` answers 400 with `0`, as
@@ -462,9 +462,9 @@ fn edit_link(id: i64) -> String {
     format!("{ADMIN_PATH}/{ATTACHMENT}/{id}/edit")
 }
 
-/// `POST /mc-admin/async-upload.php`: one file, stored as an attachment, answered as JSON; see
+/// `POST /mc-admin/async-upload`: one file, stored as an attachment, answered as JSON; see
 /// the [module](self).
-#[rocket::post("/async-upload.php", data = "<data>")]
+#[rocket::post("/async-upload", data = "<data>")]
 async fn async_upload(
     session: Session,
     token: CsrfToken,
@@ -510,10 +510,10 @@ async fn async_upload(
     }
 }
 
-/// `GET /mc-admin/admin-ajax.php`: `action=query-attachments`, a page of the attachments the
+/// `GET /mc-admin/admin-ajax`: `action=query-attachments`, a page of the attachments the
 /// user may read, as JSON, or `action=get-attachment` with `id`, one of them; see the
 /// [module](self).
-#[rocket::get("/admin-ajax.php?<action>&<search>&<page>&<per_page>&<type>&<uploaded_to>&<id>")]
+#[rocket::get("/admin-ajax?<action>&<search>&<page>&<per_page>&<type>&<uploaded_to>&<id>")]
 #[allow(clippy::too_many_arguments)]
 async fn admin_ajax(
     session: Session,
@@ -775,7 +775,7 @@ fn upload_markup(token: &str, max_bytes: u64, error: Option<&str>) -> String {
         )
     });
     format!(
-        r#"<div id="mc-upload" class="mc-upload" data-ajax="{admin}/async-upload.php" data-max="{max_bytes}" data-token="{token}">
+        r#"<div id="mc-upload" class="mc-upload" data-ajax="{admin}/async-upload" data-max="{max_bytes}" data-token="{token}">
 {notice}<form id="file-form" class="mc-upload-form" method="post" action="{admin}/{slug}/new" enctype="multipart/form-data">
 <input type="hidden" name="_token" value="{token}">
 <div id="drag-drop-area" class="mc-drop-area">
@@ -1230,7 +1230,7 @@ pub(crate) fn with_images(html: &str, size: u32, class: &str) -> String {
 /// The grid's markup, which `assets/editor/grid.js` fills.
 fn grid_markup(token: &str) -> String {
     format!(
-        r#"<div id="mc-media-grid" data-ajax="{admin}/admin-ajax.php" data-admin="{admin}" data-token="{token}">
+        r#"<div id="mc-media-grid" data-ajax="{admin}/admin-ajax" data-admin="{admin}" data-token="{token}">
 <div class="mc-grid-toolbar">
 <label for="mc-grid-search">Search media</label>
 <input type="search" id="mc-grid-search" class="ig-input" maxlength="200">

@@ -57,7 +57,7 @@
 //! answers a 503 page (Ruling R119). Ignite reads `DATABASE_URL` and `IGNITE_SECRET_KEY` from the
 //! environment (and `.env`), so they must be the configuration's. The media library is the
 //! `attachment` screen at `/mc-admin/attachment`, with an upload page, and the editor's Add Media
-//! picker uploads and lists through `/mc-admin/async-upload.php` and `/mc-admin/admin-ajax.php`
+//! picker uploads and lists through `/mc-admin/async-upload` and `/mc-admin/admin-ajax`
 //! with the admin session. WordPress's settings screens are at `/mc-admin/options-general` and
 //! the others, and the menus at `/mc-admin/nav-menus` (administrators only). The Media settings'
 //! image sizes are read into the size registry at ignition, on every database. See the `admin`
@@ -71,12 +71,13 @@
 //! Mission Control favicon is also served at `/favicon.ico`.
 //!
 //! On an installed site (the `siteurl` option is set), the installer's path
-//! `/mc-admin/install.php` answers WordPress's "Already Installed" page, ahead of the admin.
+//! `/mc-admin/install` answers WordPress's "Already Installed" page, ahead of the admin.
 
 mod admin;
 mod editor;
 mod front;
 mod installed;
+pub mod legacy;
 mod rest;
 mod uploads;
 
@@ -418,6 +419,8 @@ async fn ignite(
     // The installer's path on an installed site: WordPress's "Already Installed" page, ahead of
     // the admin's routes and its 503 page.
     let rocket = rocket.mount("/", installed::routes(admin_mode == AdminMode::Panel));
+    // The old `.php` addresses, as permanent redirects to the extensionless ones.
+    let rocket = rocket.mount("/", legacy::routes());
     let rocket = match admin_mode {
         AdminMode::Panel => {
             admin::mount_panel(

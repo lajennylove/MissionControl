@@ -1,6 +1,6 @@
 //! The admin's media library (Task 6.4, Rulings R127 to R129): the `attachment` screen, uploads
-//! with the admin session and Ignite's CSRF token (`/mc-admin/async-upload.php` and the upload
-//! page), the picker's query (`/mc-admin/admin-ajax.php`), and Ignite's media fields.
+//! with the admin session and Ignite's CSRF token (`/mc-admin/async-upload` and the upload
+//! page), the picker's query (`/mc-admin/admin-ajax`), and Ignite's media fields.
 //!
 //! The panel runs on MySQL and MariaDB only (Ruling R119), so the flow runs when
 //! `MC_TEST_DATABASE_URL` is a `mysql://` or `mariadb://` URL, on a database of its own
@@ -219,7 +219,7 @@ async fn upload<'c>(
     file: Option<(&str, &[u8])>,
 ) -> LocalResponse<'c> {
     let mut request = client
-        .post("/mc-admin/async-upload.php")
+        .post("/mc-admin/async-upload")
         .header(multipart_type())
         .body(multipart(fields, file));
     if let Some(token) = header_token {
@@ -293,7 +293,7 @@ async fn flow(scratch: &ScratchDatabase) {
     assert_eq!(status, Status::Unauthorized);
     assert_eq!(body["success"], false);
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments")
+        .get("/mc-admin/admin-ajax?action=query-attachments")
         .dispatch()
         .await;
     assert_eq!(json_of(response).await.0, Status::Unauthorized);
@@ -449,7 +449,7 @@ async fn flow(scratch: &ScratchDatabase) {
     let response = upload(&client, Some(&csrf), &[], Some(("huge.txt", &huge))).await;
     assert_eq!(json_of(response).await.0, Status::PayloadTooLarge);
     let response = client
-        .post("/mc-admin/async-upload.php")
+        .post("/mc-admin/async-upload")
         .header(ContentType::Form)
         .header(Header::new("X-CSRF-TOKEN", csrf.clone()))
         .body("a=b")
@@ -469,7 +469,7 @@ async fn flow(scratch: &ScratchDatabase) {
 
     // The picker's query: newest first, searched, paged, with WordPress's total.
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments")
+        .get("/mc-admin/admin-ajax?action=query-attachments")
         .dispatch()
         .await;
     let (status, body, total) = json_of(response).await;
@@ -483,19 +483,19 @@ async fn flow(scratch: &ScratchDatabase) {
         .collect();
     assert_eq!(ids, [report, photo]);
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments&search=harbour&page=1&per_page=500")
+        .get("/mc-admin/admin-ajax?action=query-attachments&search=harbour&page=1&per_page=500")
         .dispatch()
         .await;
     let (_, body, total) = json_of(response).await;
     assert_eq!(total, "1");
     assert_eq!(body["data"][0]["id"], photo);
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments&type=image&page=x")
+        .get("/mc-admin/admin-ajax?action=query-attachments&type=image&page=x")
         .dispatch()
         .await;
     assert_eq!(json_of(response).await.2, "1");
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=delete-post")
+        .get("/mc-admin/admin-ajax?action=delete-post")
         .dispatch()
         .await;
     assert_eq!(response.status(), Status::BadRequest);
@@ -656,7 +656,7 @@ async fn flow(scratch: &ScratchDatabase) {
         Some(json!("Fishing boats in the harbour"))
     );
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments&search=dawn")
+        .get("/mc-admin/admin-ajax?action=query-attachments&search=dawn")
         .dispatch()
         .await;
     let (_, body, _) = json_of(response).await;
@@ -666,13 +666,13 @@ async fn flow(scratch: &ScratchDatabase) {
     assert!(!list.contains("Annual Report"), "{list}");
     // The search also matches the file name, as `wp_query_attachment_filenames` adds it.
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments&search=Harbour-Boats")
+        .get("/mc-admin/admin-ajax?action=query-attachments&search=Harbour-Boats")
         .dispatch()
         .await;
     let (_, body, total) = json_of(response).await;
     assert_eq!(total, "1", "{body}");
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments&search=no-such-media")
+        .get("/mc-admin/admin-ajax?action=query-attachments&search=no-such-media")
         .dispatch()
         .await;
     assert_eq!(json_of(response).await.2, "0");
@@ -863,11 +863,8 @@ async fn flow(scratch: &ScratchDatabase) {
     // list route has no resource of that name).
     for (uri, expected) in [
         ("/mc-admin/attachment/new", Status::Ok),
-        (
-            "/mc-admin/admin-ajax.php?action=query-attachments",
-            Status::Ok,
-        ),
-        ("/mc-admin/async-upload.php", Status::NotFound),
+        ("/mc-admin/admin-ajax?action=query-attachments", Status::Ok),
+        ("/mc-admin/async-upload", Status::NotFound),
     ] {
         let response = client.head(uri).dispatch().await;
         assert_eq!(response.status(), expected, "{uri}");
@@ -992,7 +989,7 @@ async fn flow(scratch: &ScratchDatabase) {
         "Sorry, you are not allowed to upload files."
     );
     let response = client
-        .get("/mc-admin/admin-ajax.php?action=query-attachments")
+        .get("/mc-admin/admin-ajax?action=query-attachments")
         .dispatch()
         .await;
     assert_eq!(json_of(response).await.0, Status::Forbidden);
@@ -1083,14 +1080,14 @@ async fn on_sqlite() {
     for uri in [
         "/mc-admin/attachment",
         "/mc-admin/attachment/new",
-        "/mc-admin/admin-ajax.php?action=query-attachments",
+        "/mc-admin/admin-ajax?action=query-attachments",
     ] {
         let (status, body) = get(&client, uri).await;
         assert_eq!(status, Status::ServiceUnavailable, "{uri}");
         assert!(body.contains("MySQL or MariaDB"), "{uri}: {body}");
     }
     let response = client
-        .post("/mc-admin/async-upload.php")
+        .post("/mc-admin/async-upload")
         .header(multipart_type())
         .body(multipart(&[], None))
         .dispatch()

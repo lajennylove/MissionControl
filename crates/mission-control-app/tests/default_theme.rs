@@ -351,7 +351,7 @@ async fn robots_txt_keeps_crawlers_out_of_the_admin() {
         );
         assert_eq!(
             response.into_string().await.unwrap(),
-            "User-agent: *\nDisallow: /mc-admin/\nAllow: /mc-admin/admin-ajax.php\n"
+            "User-agent: *\nDisallow: /mc-admin/\nAllow: /mc-admin/admin-ajax\n"
         );
     }
 }

@@ -764,7 +764,7 @@
     if (!form || !tokenInput) {
       return;
     }
-    var ajax = new URL('/mc-admin/admin-ajax.php', document.baseURI);
+    var ajax = new URL('/mc-admin/admin-ajax', document.baseURI);
     var fields = function (action) {
       var body = new URLSearchParams();
       body.set('action', action);

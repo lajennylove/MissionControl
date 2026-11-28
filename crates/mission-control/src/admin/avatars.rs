@@ -6,7 +6,7 @@
 //!   (`assets/editor/featured.js`, the featured image's frame with an "Upload Files" tab and the
 //!   "Media Library" tab, searched and loaded 40 at a time) fills with the chosen attachment's
 //!   id. A file uploaded there goes through the media library's uploader
-//!   (`/mc-admin/async-upload.php`): the same checks, file store and kses as any upload. The
+//!   (`/mc-admin/async-upload`): the same checks, file store and kses as any upload. The
 //!   save keeps the id in the user's meta, after checking the user may choose that image.
 //! - **The address:** the attachment's thumbnail is the user's picture in the top bar
 //!   (`ProfilePicture::avatar_url`, Filament's `getFilamentAvatarUrl`), on the profile and in

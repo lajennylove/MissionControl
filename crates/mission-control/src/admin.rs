@@ -30,7 +30,7 @@
 //!   WordPress theme loads it.
 //! - Every post type the admin shows, `post` and `page` included, as an Ignite runtime resource
 //!   at `/mc-admin/<post type>` ([`PostTypeResources`], Ruling R114), with the active theme's page
-//!   templates in the page form. The page `install.php` is reserved (Ruling R120).
+//!   templates in the page form. The pages `install`, `admin-ajax` and `async-upload` are reserved (Ruling R120).
 //! - Each post type's Ignite policy and user-aware queries (Task A1, see
 //!   `mission_control_core::admin::posts`): the list and New need the type's `edit_posts`, a
 //!   post's form and save `edit_post` (never on a post in the trash), the list's trash row
@@ -63,8 +63,8 @@
 //!   `attachment` at `/mc-admin/attachment`, authorized by the same fairing with
 //!   `upload_files` (`upload.php`, `media-new.php`), and `edit_post` or `delete_post` on the
 //!   attachment (`map_meta_cap`: an author edits and deletes their own files); its upload
-//!   page at `/mc-admin/attachment/new`; the picker's endpoints `/mc-admin/async-upload.php`
-//!   and `/mc-admin/admin-ajax.php`; and the
+//!   page at `/mc-admin/attachment/new`; the picker's endpoints `/mc-admin/async-upload`
+//!   and `/mc-admin/admin-ajax`; and the
 //!   media library of Ignite's Image, File and Gallery fields.
 //!
 //! - The settings screens (Task 6.5, Ruling R132): General, Writing, Reading, Discussion, Media,
@@ -189,9 +189,10 @@ pub(crate) const FAVICON: &str = "/mc-includes/images/favicon-32.png";
 /// The first path segment of [`ADMIN_PATH`].
 const ADMIN_SEGMENT: &str = "mc-admin";
 
-/// The installer's page under the admin path (`/mc-admin/install.php`), which no resource may
-/// take, so the path stays the installer's (Ruling R120).
-const INSTALL_SLUG: &str = "install.php";
+/// The pages under the admin path that are not a resource's: the installer
+/// (`/mc-admin/install`, Ruling R120) and the media endpoints (`/mc-admin/admin-ajax` and
+/// `/mc-admin/async-upload`). No resource may take one, so each address stays its own.
+const RESERVED_SLUGS: [&str; 3] = ["install", "admin-ajax", "async-upload"];
 
 /// The internal path a refused admin request is sent to. Only answers a request the fairing
 /// sent.
@@ -365,8 +366,8 @@ pub(crate) async fn mount_panel(
         );
     }
     ignite_core::register_editor(editor_script_url());
-    if let Err(e) = ignite_core::reserve_slugs(&[INSTALL_SLUG]) {
-        log::error!("The admin could not reserve `{INSTALL_SLUG}`: {e}");
+    if let Err(e) = ignite_core::reserve_slugs(&RESERVED_SLUGS) {
+        log::error!("The admin could not reserve `{RESERVED_SLUGS:?}`: {e}");
     }
     // The settings screens and the Menus screen (Task 6.5), before the post types, so a post type
     // cannot take their slugs.

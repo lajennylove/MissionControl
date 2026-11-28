@@ -32,7 +32,7 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
 fn robots_txt() -> (ContentType, String) {
     (
         ContentType::Plain,
-        format!("User-agent: *\nDisallow: {ADMIN_PATH}/\nAllow: {ADMIN_PATH}/admin-ajax.php\n"),
+        format!("User-agent: *\nDisallow: {ADMIN_PATH}/\nAllow: {ADMIN_PATH}/admin-ajax\n"),
     )
 }
 
