@@ -909,3 +909,33 @@ async fn an_author_without_a_nicename_gets_no_link() {
     );
     assert!(!page.contains("/author/"), "{page}");
 }
+
+// Gaps after the first fixes: a page shows its featured image.
+
+#[rocket::async_test]
+async fn a_page_shows_its_featured_image_between_the_title_and_the_content() {
+    let site = Site::new().await;
+    let page = site.post("page", "About", "about", 7).await;
+    site.feature(&page).await;
+    site.post("page", "Plain page", "plain-page", 8).await;
+    let client = site.client(Vec::new()).await;
+
+    let (status, body) = get(&client, "/about/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    assert!(main.contains("data-template=\"page\""), "{main}");
+    let title = main.find("wp-block-post-title").expect(main);
+    let image = main
+        .find("<figure class=\"wp-block-post-featured-image\"")
+        .expect(main);
+    let content = main.find("Body of About.").expect(main);
+    assert!(title < image && image < content, "{main}");
+    assert!(
+        main.contains("src=\"/mc-content/uploads/2026/03/rocket.jpg\""),
+        "{main}"
+    );
+
+    // A page without one shows no figure.
+    let (_, body) = get(&client, "/plain-page/").await;
+    assert!(!main_of(&body).contains("<figure"), "{body}");
+}
