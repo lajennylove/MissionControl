@@ -10,7 +10,10 @@
 //!     row's label, name, type, key (made on the first save, `field_` and 13 hexadecimal
 //!     digits, as ACF's `uniqid`), Required, default value, instructions, the choices of a
 //!     select, checkbox or radio (`value : label` per line, as ACF writes them) and the
-//!     placeholder. Rows are added, removed and moved; the order is the form's.
+//!     placeholder. Rows are added, removed and moved; the order is the form's. A **Repeater**
+//!     row (Ignite 0.6.8's `Repeater` kind) has its own list of **Sub Fields**, rows of the same
+//!     settings for every type but a Repeater: one level, so the row is a fixed shape for
+//!     Ignite's nested repeaters (a repeater in a repeater is refused with its message).
 //!   - **Settings** tabs: Location Rules ("Show this field group if": rule groups joined by
 //!     "or", each a repeater of rules joined by "and", each rule's parameter, operator and a
 //!     value whose choices depend on the parameter, Ignite's dependent options), Presentation
@@ -69,6 +72,8 @@ const F_DEFAULT: &str = "default_value";
 const F_INSTRUCTIONS: &str = "instructions";
 const F_CHOICES: &str = "choices";
 const F_PLACEHOLDER: &str = "placeholder";
+/// The sub-fields of a Repeater field row: rows of the same settings, one level deep.
+const F_SUB_FIELDS: &str = "sub_fields";
 
 // A location rule's sub-fields.
 const R_PARAM: &str = "param";
@@ -83,8 +88,11 @@ const COL_KEY: &str = "col_key";
 const COL_LOCATION: &str = "col_location";
 const COL_FIELDS: &str = "col_fields";
 
+/// The ACF type of a repeater field.
+const REPEATER: &str = "repeater";
+
 /// The field types the editor offers, with ACF's labels: design 5.3's phase 1.
-pub const PHASE_ONE_TYPES: [(&str, &str); 21] = [
+pub const PHASE_ONE_TYPES: [(&str, &str); 22] = [
     ("text", "Text"),
     ("textarea", "Text Area"),
     ("number", "Number"),
@@ -106,6 +114,8 @@ pub const PHASE_ONE_TYPES: [(&str, &str); 21] = [
     ("relationship", "Relationship"),
     ("taxonomy", "Taxonomy"),
     ("user", "User"),
+    // Ignite 0.6.8's `Repeater` kind: rows of sub-fields, stored as a JSON list of rows.
+    ("repeater", "Repeater"),
 ];
 
 /// The location parameters the editor offers, with ACF's labels: those the matcher evaluates
@@ -171,27 +181,37 @@ pub fn field_groups_resource(managers: Managers) -> RuntimeResource {
             .map(|(v, l)| ((*v).to_owned(), (*l).to_owned()))
             .collect::<Vec<_>>()
     };
-    let field_row = vec![
-        field(F_LABEL, "Field Label", FieldKindDef::Text, true),
-        field(F_NAME, "Field Name", FieldKindDef::Text, true),
-        field(
-            F_TYPE,
-            "Field Type",
-            FieldKindDef::Select(pairs(&PHASE_ONE_TYPES)),
-            true,
-        ),
-        field(F_KEY, "Field Key", FieldKindDef::Text, false),
-        field(F_REQUIRED, "Required", FieldKindDef::Checkbox, false),
-        field(F_DEFAULT, "Default Value", FieldKindDef::Text, false),
-        field(
-            F_INSTRUCTIONS,
-            "Instructions",
-            FieldKindDef::Textarea,
-            false,
-        ),
-        field(F_CHOICES, "Choices", FieldKindDef::Textarea, false),
-        field(F_PLACEHOLDER, "Placeholder Text", FieldKindDef::Text, false),
-    ];
+    // A field row's settings, with the field types offered: a Repeater's sub-fields take every
+    // type but a Repeater (one level of sub-fields, so the row stays a fixed shape for Ignite).
+    let row_settings = |types: Vec<(String, String)>| {
+        vec![
+            field(F_LABEL, "Field Label", FieldKindDef::Text, true),
+            field(F_NAME, "Field Name", FieldKindDef::Text, true),
+            field(F_TYPE, "Field Type", FieldKindDef::Select(types), true),
+            field(F_KEY, "Field Key", FieldKindDef::Text, false),
+            field(F_REQUIRED, "Required", FieldKindDef::Checkbox, false),
+            field(F_DEFAULT, "Default Value", FieldKindDef::Text, false),
+            field(
+                F_INSTRUCTIONS,
+                "Instructions",
+                FieldKindDef::Textarea,
+                false,
+            ),
+            field(F_CHOICES, "Choices", FieldKindDef::Textarea, false),
+            field(F_PLACEHOLDER, "Placeholder Text", FieldKindDef::Text, false),
+        ]
+    };
+    let sub_types: Vec<(String, String)> = pairs(&PHASE_ONE_TYPES)
+        .into_iter()
+        .filter(|(value, _)| value != REPEATER)
+        .collect();
+    let mut field_row = row_settings(pairs(&PHASE_ONE_TYPES));
+    field_row.push(field(
+        F_SUB_FIELDS,
+        "Sub Fields (for a Repeater)",
+        FieldKindDef::Repeater(row_settings(sub_types)),
+        false,
+    ));
     let rule = vec![
         field(
             R_PARAM,
@@ -296,6 +316,12 @@ pub fn field_groups_resource(managers: Managers) -> RuntimeResource {
                 .add_action_label("Add Field"),
         )
         .repeater(
+            "fields.sub_fields",
+            RepeaterSettings::new()
+                .item_label(F_LABEL)
+                .add_action_label("Add Sub Field"),
+        )
+        .repeater(
             LOCATION,
             RepeaterSettings::new().add_action_label("Add rule group"),
         )
@@ -381,6 +407,8 @@ fn kind_of(field_type: &str, choices: Vec<(String, String)>) -> Option<FieldKind
         "relationship" => FieldKindDef::Relationship,
         "taxonomy" => FieldKindDef::Taxonomy,
         "user" => FieldKindDef::User,
+        // Its sub-fields are set by `FieldDef::with_sub_fields`.
+        REPEATER => FieldKindDef::Repeater(Vec::new()),
         _ => return None,
     })
 }
@@ -423,36 +451,37 @@ fn location_summary(group: &FieldGroupDef) -> String {
         .join(" or ")
 }
 
+/// The row of a field in the editor: its settings, and a Repeater's sub-fields as rows.
+fn field_row_of(f: &FieldDef) -> Value {
+    let default = match &f.default_value {
+        Value::Null => Value::Null,
+        Value::String(s) => Value::String(s.clone()),
+        other => Value::String(other.to_string()),
+    };
+    let placeholder = f
+        .settings
+        .get(F_PLACEHOLDER)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let sub_fields: Vec<Value> = f.sub_fields.iter().map(field_row_of).collect();
+    json!({
+        F_LABEL: f.label,
+        F_NAME: f.name,
+        F_TYPE: acf_type(f),
+        F_KEY: f.key,
+        F_REQUIRED: f.required,
+        F_DEFAULT: default,
+        F_INSTRUCTIONS: f.instructions,
+        F_CHOICES: kind_choices(&f.kind).map(choices_text),
+        F_PLACEHOLDER: placeholder,
+        F_SUB_FIELDS: sub_fields,
+    })
+}
+
 impl FieldGroupsData {
     /// The row of `group`.
     fn row_of(group: &FieldGroupDef) -> Row {
-        let fields: Vec<Value> = group
-            .fields
-            .iter()
-            .map(|f| {
-                let default = match &f.default_value {
-                    Value::Null => Value::Null,
-                    Value::String(s) => Value::String(s.clone()),
-                    other => Value::String(other.to_string()),
-                };
-                let placeholder = f
-                    .settings
-                    .get(F_PLACEHOLDER)
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                json!({
-                    F_LABEL: f.label,
-                    F_NAME: f.name,
-                    F_TYPE: acf_type(f),
-                    F_KEY: f.key,
-                    F_REQUIRED: f.required,
-                    F_DEFAULT: default,
-                    F_INSTRUCTIONS: f.instructions,
-                    F_CHOICES: kind_choices(&f.kind).map(choices_text),
-                    F_PLACEHOLDER: placeholder,
-                })
-            })
-            .collect();
+        let fields: Vec<Value> = group.fields.iter().map(field_row_of).collect();
         let location: Vec<Value> = group
             .location
             .iter()
@@ -522,11 +551,14 @@ impl FieldGroupsData {
             group.title = title;
         }
         if let Some(rows) = list(input, FIELDS) {
-            let previous: HashMap<String, FieldDef> = group
-                .fields
-                .iter()
-                .map(|f| (f.key.clone(), f.clone()))
-                .collect();
+            let mut previous: HashMap<String, FieldDef> = HashMap::new();
+            fn index(fields: &[FieldDef], into: &mut HashMap<String, FieldDef>) {
+                for f in fields {
+                    into.insert(f.key.clone(), f.clone());
+                    index(&f.sub_fields, into);
+                }
+            }
+            index(&group.fields, &mut previous);
             let mut fields = Vec::with_capacity(rows.len());
             for (index, row) in rows.iter().enumerate() {
                 let empty = Map::new();
@@ -682,6 +714,34 @@ fn field_of(
         key = format!("field_{}", super::unique_id());
     }
     let mut field = FieldDef::new(&key, &get(F_NAME), &get(F_LABEL), kind);
+    let sub_rows = match row.get(F_SUB_FIELDS) {
+        Some(Value::Array(rows)) => rows.clone(),
+        // The nested rows may arrive as the JSON text of the list.
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            serde_json::from_str::<Vec<Value>>(text).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    if field_type == REPEATER {
+        let mut subs = Vec::with_capacity(sub_rows.len());
+        for (index, sub) in sub_rows.iter().enumerate() {
+            let empty = Map::new();
+            let sub = sub.as_object().unwrap_or(&empty);
+            if sub.get(F_TYPE).and_then(Value::as_str) == Some(REPEATER) {
+                return Err(format!(
+                    "sub field {}: a Repeater inside a Repeater is not offered yet.",
+                    index + 1
+                ));
+            }
+            subs.push(
+                field_of(sub, previous)
+                    .map_err(|message| format!("sub field {}: {message}", index + 1))?,
+            );
+        }
+        field = field.with_sub_fields(subs);
+    } else if !sub_rows.is_empty() {
+        return Err("sub fields are only for a Repeater field.".to_owned());
+    }
     field.required = matches!(row.get(F_REQUIRED), Some(Value::Bool(true)));
     field.instructions = get(F_INSTRUCTIONS);
     let default = get(F_DEFAULT);
@@ -888,8 +948,62 @@ mod tests {
             "{}",
             field.key
         );
-        let bad = json!({"label": "X", "name": "x", "type": "repeater"});
+        let bad = json!({"label": "X", "name": "x", "type": "gallery"});
         assert!(field_of(bad.as_object().unwrap(), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn a_repeater_row_makes_a_repeater_with_its_sub_fields() {
+        let row = json!({
+            "label": "Tracks", "name": "tracks", "type": "repeater", "key": "field_tracks",
+            "sub_fields": [
+                {"label": "Title", "name": "title", "type": "text", "required": true},
+                {"label": "Length", "name": "length", "type": "number"},
+            ],
+        });
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(acf_type(&field), "repeater");
+        assert_eq!(field.sub_fields.len(), 2);
+        assert!(field.sub_fields[0].required);
+        let FieldKindDef::Repeater(inner) = &field.kind else {
+            panic!("a repeater: {:?}", field.kind);
+        };
+        assert_eq!(
+            inner.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["title", "length"]
+        );
+        // The editor shows the saved field as the row it was made from.
+        let again = field_row_of(&field);
+        assert_eq!(again["type"], "repeater");
+        assert_eq!(again["sub_fields"][1]["name"], "length");
+        assert_eq!(again["sub_fields"][1]["type"], "number");
+        // A group with it is a valid definition.
+        let mut group = FieldGroupDef::new("group_a", "A");
+        group.fields = vec![field];
+        group
+            .validate()
+            .expect("a repeater field is a valid definition");
+    }
+
+    #[test]
+    fn a_repeater_in_a_repeater_and_stray_sub_fields_are_refused() {
+        let nested = json!({
+            "label": "A", "name": "a", "type": "repeater",
+            "sub_fields": [{"label": "B", "name": "b", "type": "repeater"}],
+        });
+        let refused = field_of(nested.as_object().unwrap(), &HashMap::new()).unwrap_err();
+        assert!(refused.contains("not offered yet"), "{refused}");
+        let stray = json!({
+            "label": "A", "name": "a", "type": "text",
+            "sub_fields": [{"label": "B", "name": "b", "type": "text"}],
+        });
+        let refused = field_of(stray.as_object().unwrap(), &HashMap::new()).unwrap_err();
+        assert!(refused.contains("only for a Repeater"), "{refused}");
+    }
+
+    #[test]
+    fn the_types_offered_include_the_repeater() {
+        assert!(PHASE_ONE_TYPES.contains(&("repeater", "Repeater")));
     }
 
     #[test]

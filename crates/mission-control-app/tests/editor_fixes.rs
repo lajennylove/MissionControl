@@ -5,7 +5,15 @@
 //! here through the files and functions it is made of, which run on SQLite: the editor's
 //! scripts, the installer's views, and the core functions the routes call.
 
+mod admin_support;
+
 use std::path::{Path, PathBuf};
+
+use admin_support::{get, location, post, run, sign_in, token, user};
+use mission_control_core::admin::managers::field_groups::PHASE_ONE_TYPES;
+use orbit_orm::raw;
+use rocket::http::Status;
+use serde_json::Value;
 
 /// A file of the repository, read as text.
 fn repository_file(relative: &str) -> String {
@@ -76,7 +84,10 @@ fn the_genre_box_is_labelled_with_the_taxonomys_singular_name() {
 
     // The script reads that label instead of a fixed "Category".
     let script = repository_file("assets/editor/terms.js");
-    assert!(script.contains("newWrap.querySelector('label')"), "{script}");
+    assert!(
+        script.contains("newWrap.querySelector('label')"),
+        "{script}"
+    );
     assert!(script.contains("button('+ ' + addNew,"), "{script}");
     assert!(!script.contains("button('+ Add New Category'"), "{script}");
     assert!(!script.contains("setAttribute('aria-label', 'New Category Name')"));
@@ -90,4 +101,56 @@ fn the_category_box_keeps_wordpresss_words() {
         .unwrap();
     let resource = post_type_resource(&def, &Registry::default());
     assert_eq!(label_of(&resource, "new_category"), "Add New Category");
+}
+
+// Item 5: the Field Groups manager offers Ignite's Repeater kind.
+
+#[test]
+fn the_field_type_list_has_the_repeater() {
+    assert!(PHASE_ONE_TYPES.contains(&("repeater", "Repeater")));
+}
+
+/// MySQL and MariaDB only: a field group with a repeater of two sub-fields is stored as ACF
+/// stores it, and the editor shows the sub-fields again.
+#[test]
+fn a_repeater_with_two_sub_fields_is_saved_and_shown_again() {
+    run("editor_fixes_repeater", |client, db| async move {
+        let (_, admin) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &admin).await;
+        let csrf = token(&client).await;
+        let response = post(
+            &client,
+            "/mc-admin/field-groups",
+            &[
+                ("_token", csrf.as_str()),
+                ("title", "Tracks"),
+                ("fields[0][label]", "Tracks"),
+                ("fields[0][name]", "tracks"),
+                ("fields[0][type]", "repeater"),
+                ("fields[0][key]", "field_tracks00001"),
+                ("fields[0][sub_fields][0][label]", "Title"),
+                ("fields[0][sub_fields][0][name]", "title"),
+                ("fields[0][sub_fields][0][type]", "text"),
+                ("fields[0][sub_fields][1][label]", "Length"),
+                ("fields[0][sub_fields][1][name]", "length"),
+                ("fields[0][sub_fields][1][type]", "number"),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), Status::SeeOther);
+        let to = location(&response);
+        let rows: Vec<(String,)> = raw::fetch_all(
+            &*db,
+            "SELECT definition FROM field_groups WHERE title = ?",
+            &["Tracks".into()],
+        )
+        .await
+        .unwrap();
+        let stored: Value = serde_json::from_str(&rows.first().expect("stored").0).unwrap();
+        assert_eq!(stored["fields"][0]["type"], "repeater", "{stored}");
+        assert_eq!(stored["fields"][0]["sub_fields"][1]["name"], "length");
+        let (status, html) = get(&client, &to).await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("fields[0][sub_fields][1][name]"), "{html}");
+    });
 }
