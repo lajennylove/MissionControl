@@ -2362,11 +2362,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            texts("the rust \"web server\" -php a"),
+            texts("the rust \"web server\" -java a"),
             [
                 ("rust".to_owned(), false),
                 ("web server".to_owned(), false),
-                ("php".to_owned(), true),
+                ("java".to_owned(), true),
             ]
         );
         assert_eq!(texts("the a"), [("the a".to_owned(), false)]);
