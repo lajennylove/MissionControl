@@ -7,8 +7,8 @@
 //! for each user and post:
 //!
 //! - [`PostTypePolicy`], registered for each post type's slug: the list and the New screen need
-//!   the type's `edit_posts` (`edit.php`, `post-new.php`); editing or saving a post needs
-//!   `edit_post` on it, and a trashed post is not edited at all (`post.php` answers 409, "You
+//!   the type's `edit_posts` (`edit`, `post-new`); editing or saving a post needs
+//!   `edit_post` on it, and a trashed post is not edited at all (`post` answers 409, "You
 //!   cannot edit this item because it is in the Trash. Please restore it and try again."), so
 //!   its list row has no Edit; Ignite's Delete needs `delete_post` and is for a trashed post
 //!   only, as WordPress's list offers "Delete Permanently" only in the Trash (the other rows
@@ -42,14 +42,14 @@ use crate::users::{Object, PostContext, SitePages, UserCaps, can, has_cap};
 /// `<mount>/<post type>`, as Ignite's routes answer them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostScreen {
-    /// `GET <slug>`: the list (`edit.php`).
+    /// `GET <slug>`: the list (`edit`).
     List,
-    /// `GET <slug>/new`: the New screen (`post-new.php`).
+    /// `GET <slug>/new`: the New screen (`post-new`).
     New,
-    /// `POST <slug>`: Ignite's create, the New screen's first save (`post.php`'s `post` action,
+    /// `POST <slug>`: Ignite's create, the New screen's first save (`post`'s `post` action,
     /// `wp_write_post`).
     Create,
-    /// `GET <slug>/<id>/edit`: the edit form (`post.php?action=edit`).
+    /// `GET <slug>/<id>/edit`: the edit form (`post?action=edit`).
     Edit(i64),
     /// `POST <slug>/<id>`: a save of the edit form.
     Update(i64),
@@ -84,9 +84,9 @@ impl PostScreen {
 /// screens and the menus) is refused, with WordPress's message for it. Every refusal is a 403.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// The user lacks the type's capability set (`edit.php`'s refusal).
+    /// The user lacks the type's capability set (`edit`'s refusal).
     Screen,
-    /// The user lacks the type's capability set, on the New screen (`post-new.php`'s refusal).
+    /// The user lacks the type's capability set, on the New screen (`post-new`'s refusal).
     NewScreen,
     /// The user lacks the type's capability set, on the New screen's save (`wp_write_post`'s
     /// refusal).
@@ -101,16 +101,16 @@ pub enum Refusal {
     /// `delete_post`, as `wp_untrash_post` does, and it is refused.
     RestorePost,
     /// The post is in the trash: its edit form and its save are refused for everyone, as
-    /// `post.php` refuses to edit a trashed post (with 409). Restore it first.
+    /// `post` refuses to edit a trashed post (with 409). Restore it first.
     InTrash,
-    /// The media library's upload page (`<mount>/attachment/new`, WordPress's `media-new.php`)
+    /// The media library's upload page (`<mount>/attachment/new`, WordPress's `media-new`)
     /// is refused: the user lacks the screen's capabilities or `upload_files`.
     UploadFiles,
-    /// A settings screen needs `manage_options` (`options-general.php` and the others).
+    /// A settings screen needs `manage_options` (`options-general` and the others).
     ManageOptions,
-    /// The Privacy settings need `manage_privacy_options` (`options-privacy.php`).
+    /// The Privacy settings need `manage_privacy_options` (`options-privacy`).
     ManagePrivacyOptions,
-    /// The Menus screen needs `edit_theme_options` (`nav-menus.php`).
+    /// The Menus screen needs `edit_theme_options` (`nav-menus`).
     EditThemeOptions,
     /// A page the admin does not have, such as New or Delete on a settings screen: WordPress's
     /// answer for an admin page it does not know.
@@ -206,7 +206,7 @@ pub fn may_use_post_screens(user: &UserCaps, def: &PostTypeDef) -> bool {
 }
 
 /// Why `user` may not make the request `screen` on the screens of the post type `def`, or `None`
-/// when they may, as WordPress's `edit.php`, `post-new.php` and `post.php` decide. A post that
+/// when they may, as WordPress's `edit`, `post-new` and `post` decide. A post that
 /// does not exist, or is of another type, is not refused here: Ignite answers it with 404, as
 /// WordPress says the item does not exist.
 ///
@@ -222,7 +222,7 @@ pub async fn authorize_post_screen(
     let caps = def.caps();
     let (id, edit) = match screen {
         PostScreen::Other => return Ok(None),
-        // `edit.php`, `post-new.php` and its save (`wp_write_post`) need the type's
+        // `edit`, `post-new` and its save (`wp_write_post`) need the type's
         // `edit_posts` (`create_posts` is `edit_posts` unless a type maps it).
         PostScreen::List | PostScreen::New | PostScreen::Create => {
             if has_cap(user, &caps.edit_posts) {
@@ -266,7 +266,7 @@ pub async fn authorize_post_screen(
     if !can(user, "edit_post", Some(&object)) {
         return Ok(Some(Refusal::EditPost));
     }
-    // `post.php`: a trashed post is restored from the list (its Restore row action), not edited.
+    // `post`: a trashed post is restored from the list (its Restore row action), not edited.
     if trashed {
         return Ok(Some(Refusal::InTrash));
     }

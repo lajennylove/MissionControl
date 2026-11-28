@@ -1,4 +1,4 @@
-//! The Menus screen's menu builder (WordPress's `nav-menus.php`): the "Add menu items" column
+//! The Menus screen's menu builder (WordPress's `nav-menus`): the "Add menu items" column
 //! and its quick search, the rows the builder writes into the items field (pages, a custom link,
 //! nested items, a new item under a new item, an item moved up and made a sub item), the Menu
 //! Settings (theme location, "Automatically add new top-level pages"), Delete Menu, and a save
@@ -654,7 +654,7 @@ async fn auto_add_and_locations(client: &Client, db: &Database, author: i64, id:
     assert!(main_row.contains(">5<"), "{main_row}");
 }
 
-/// `nav-menus.php`'s top of the screen: the list and each form show the "Edit Menus" and
+/// `nav-menus`'s top of the screen: the list and each form show the "Edit Menus" and
 /// "Create New Menu" tabs and "Select a menu to edit" with every menu; Select loads the chosen
 /// menu's form with its items; the list links each menu to its edit form; Create New Menu opens
 /// New, which creates a menu.

@@ -298,7 +298,7 @@ async fn settings(client: &Client) {
     }
 }
 
-/// The Menus screen: `nav-menus.php`'s edit column (the menu builder's script puts the "Add
+/// The Menus screen: `nav-menus`'s edit column (the menu builder's script puts the "Add
 /// menu items" column beside it), the Menu Structure over the Menu Settings, and the unsaved
 /// changes alert.
 async fn menus(client: &Client) {

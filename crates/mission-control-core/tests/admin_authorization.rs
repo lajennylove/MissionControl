@@ -1,5 +1,5 @@
-//! Who may use the admin screens of a post type (Task A1), as WordPress's `edit.php`,
-//! `post-new.php` and `post.php` decide: the type's `edit_posts` for the list and New, then
+//! Who may use the admin screens of a post type (Task A1), as WordPress's `edit`,
+//! `post-new` and `post` decide: the type's `edit_posts` for the list and New, then
 //! `edit_post` or `delete_post` on the post, with the site's special pages. They run on the database in `MC_TEST_DATABASE_URL`, or on a fresh SQLite
 //! file when it is unset.
 
@@ -121,7 +121,7 @@ async fn editors_use_the_screens_and_the_post_checks_apply() {
         check(&editor, &page_def, PostScreen::Delete(front.id)).await,
         Some(Refusal::TrashPost)
     );
-    // A post in the trash is not edited, by anyone (`post.php`'s 409): it is restored from the
+    // A post in the trash is not edited, by anyone (`post`'s 409): it is restored from the
     // list first.
     let mut trashed_front = front.clone();
     trashed_front.trash(db).await.unwrap();

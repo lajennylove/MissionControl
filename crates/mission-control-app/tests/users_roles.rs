@@ -1,6 +1,6 @@
 //! WordPress's users, roles and capabilities in the admin: the five default roles with their
 //! capabilities (`populate_roles`), stored as Ignite roles and abilities; the Users screens
-//! (`users.php`, `user-new.php`, `user-edit.php`): the list with its columns, search and role
+//! (`users`, `user-new`, `user-edit`): the list with its columns, search and role
 //! views with their counts, "Change role to", Add New User and Edit User; and the Roles screen,
 //! where an administrator changes a role's capabilities.
 //!

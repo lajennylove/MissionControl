@@ -1,4 +1,4 @@
-{{-- The WordPress admin theme's profile page (`wp-admin/profile.php`): the panel's page chrome (its menu, admin bar and notices, from Ignite's profile page values), with WordPress's profile form in place of the marker below. Mission Control fills it in (`admin::profile`), as it reads the user's profile meta, sessions and application passwords, which Ignite's page values do not hold. --}}@extends('ignite::layouts.app')
+{{-- The WordPress admin theme's profile page (`wp-admin/profile`): the panel's page chrome (its menu, admin bar and notices, from Ignite's profile page values), with WordPress's profile form in place of the marker below. Mission Control fills it in (`admin::profile`), as it reads the user's profile meta, sessions and application passwords, which Ignite's page values do not hold. --}}@extends('ignite::layouts.app')
 
 @section('ignite_brand_name'){{ $brand.name }}@endsection
 

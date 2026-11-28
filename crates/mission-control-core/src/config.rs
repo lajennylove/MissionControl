@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
-/// The application configuration, the equivalent of `wp-config.php`.
+/// The application configuration, the equivalent of `wp-config`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     /// The database connection URL (`DATABASE_URL`). A secret.
@@ -136,7 +136,7 @@ pub enum ConfigError {
     Missing(&'static str),
     /// The `.env` file exists but neither it nor the environment sets these required variables.
     /// The installer never writes over an existing `.env`, as WordPress never installs over an
-    /// existing `wp-config.php`, so the owner must complete the file or move it away.
+    /// existing `wp-config`, so the owner must complete the file or move it away.
     Incomplete {
         /// The `.env` file.
         path: PathBuf,

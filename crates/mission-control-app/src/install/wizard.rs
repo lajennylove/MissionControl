@@ -3,14 +3,14 @@
 //! The steps follow WordPress's installer. WordPress's first step, the language, comes with
 //! translations in phase 3; phase 1 is English only.
 //!
-//! 1. **Database** (`?step=1`), as WordPress's `setup-config.php` asks for it: SQLite (the
+//! 1. **Database** (`?step=1`), as WordPress's `setup-config` asks for it: SQLite (the
 //!    default, the file `database.sqlite` in the install folder, beside `.env`, created if it is
 //!    missing), MySQL, MariaDB or PostgreSQL (database name, username, password, host and port).
 //!    The connection is tested with [`Database::connect`] before the wizard moves on. A
 //!    failure shows a plain-language error on the same step, as WordPress's "Error establishing a
 //!    database connection", and the wizard does not move on. A database that already holds a
 //!    site is refused, as WordPress's "Already Installed".
-//! 2. **Site and administrator** (`?step=2`), on one form as WordPress's `install.php` shows
+//! 2. **Site and administrator** (`?step=2`), on one form as WordPress's `install` shows
 //!    them: site title, administrator username, password and email, and search engine
 //!    visibility.
 //! 3. **Finished**: the wizard checks that `.env` is still absent, runs Ignite's panel migrations
@@ -22,7 +22,7 @@
 //!    existing file), and asks for the restart into normal mode ([`RestartHandle::request`]).
 //!
 //! **The administrator account.** The site step asks for a username, a password typed twice and
-//! an email, as WordPress's `install.php` does, and checks them as WordPress does (the password
+//! an email, as WordPress's `install` does, and checks them as WordPress does (the password
 //! must be at least Ignite's minimum length). The finish creates the five WordPress roles
 //! (an existing one is kept), creates the user with Ignite's [`users::create_user`] (the path of
 //! `ignite user create`: the username is the user's name, the email signs in, and Ignite hashes
@@ -189,7 +189,7 @@ impl DatabaseKind {
     }
 }
 
-/// The database step's fields, as WordPress's `setup-config.php` names them, plus the database
+/// The database step's fields, as WordPress's `setup-config` names them, plus the database
 /// type and the port. The password is not kept here: it is never echoed back into the form.
 #[derive(Debug, Clone, Default, Serialize)]
 struct DatabaseFields {
@@ -1190,7 +1190,7 @@ async fn site_step(
         }
     };
 
-    // The checks of WordPress's install.php, in the form's order, all reported at once.
+    // The checks of WordPress's install, in the form's order, all reported at once.
     let settings = Settings::new();
     let mut errors = Vec::new();
     if values.user_name.is_empty() {

@@ -51,9 +51,9 @@ pub use terms::{
 };
 
 /// `resource` with its saves staying on the edit page, as WordPress's screens do: a create goes
-/// to the new record's edit form (`post-new.php` to `post.php?action=edit`), and an update comes
-/// back to the same form with its message (`post.php?message=1`, `term.php?message=3`,
-/// `options.php` back to its screen), as Filament's default `getRedirectUrl()` (Ignite's
+/// to the new record's edit form (`post-new` to `post?action=edit`), and an update comes
+/// back to the same form with its message (`post?message=1`, `term?message=3`,
+/// `options` back to its screen), as Filament's default `getRedirectUrl()` (Ignite's
 /// [`RedirectAfter::Edit`]) where Ignite's own default is the list.
 pub fn stay_on_edit(resource: RuntimeResource) -> RuntimeResource {
     resource

@@ -1,4 +1,4 @@
-{{-- The WordPress admin theme's sign-in page, as wp-login.php: the same form as the panel's (the email and password fields, posted to the same action) in WordPress's card. --}}@extends('ignite::themes.wordpress.layouts.login')
+{{-- The WordPress admin theme's sign-in page, as wp-login: the same form as the panel's (the email and password fields, posted to the same action) in WordPress's card. --}}@extends('ignite::themes.wordpress.layouts.login')
 
 @section('ignite_favicon')@include('ignite::partials.favicon')@endsection
 

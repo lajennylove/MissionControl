@@ -193,7 +193,7 @@ async fn steps_render_in_order() {
     assert_eq!(response.headers().get_one("Location"), Some(INSTALL_PATH));
 
     // Step 2: site title, the administrator, then search engine visibility, as WordPress's
-    // install.php orders them.
+    // install orders them.
     choose_sqlite(&client, &token).await;
     let response = client
         .get(format!("{INSTALL_PATH}?step=2"))

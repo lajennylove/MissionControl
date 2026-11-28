@@ -1,7 +1,7 @@
 //! The installer's path once the site is installed: `/mc-admin/install` answers WordPress's
 //! "Already Installed" page.
 //!
-//! WordPress's `wp-admin/install.php` checks `is_blog_installed()` (the `siteurl` option) before
+//! WordPress's `wp-admin/install` checks `is_blog_installed()` (the `siteurl` option) before
 //! anything else, for every step and method, and answers with a `200` page: "Already
 //! Installed", "You appear to have already installed WordPress. To reinstall please clear your
 //! old database tables first." and a Log In link. The installed app does the same, ahead of the
@@ -23,7 +23,7 @@ use rocket::{Data, Request};
 
 use crate::admin::ADMIN_PATH;
 
-/// The installer's path, as setup mode serves it: WordPress's `wp-admin/install.php`.
+/// The installer's path, as setup mode serves it: WordPress's `wp-admin/install`.
 const INSTALL_PATH: &str = "/mc-admin/install";
 
 /// Ahead of every admin route, the admin's 503 page (rank -20) included.

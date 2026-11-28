@@ -220,7 +220,7 @@ async fn flows(scratch: &ScratchDatabase) {
     db.close().await;
 }
 
-/// The screens need `manage_categories`, as WordPress's `edit-tags.php` needs the taxonomy's
+/// The screens need `manage_categories`, as WordPress's `edit-tags` needs the taxonomy's
 /// `manage_terms`: administrators and editors hold it, authors do not. The sidebar lists them
 /// under Posts, as WordPress's Posts submenu, shown on the Posts screens.
 async fn who_may_open(client: &Client, admin: &str, editor: &str, author: &str) {

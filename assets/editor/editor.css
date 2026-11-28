@@ -271,7 +271,7 @@
   }
 }
 
-/* The media library's upload page (`/mc-admin/attachment/new`, `media-new.php`). */
+/* The media library's upload page (`/mc-admin/attachment/new`, `media-new`). */
 .mc-upload {
   display: grid;
   gap: 0.75rem;

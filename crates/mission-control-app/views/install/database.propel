@@ -1,6 +1,6 @@
 @extends('install.layout')
 
-{{-- Step 1 of the installer: the database, as WordPress's setup-config.php asks for it. --}}
+{{-- Step 1 of the installer: the database, as WordPress's setup-config asks for it. --}}
 @section('content')
 <ol class="steps"><li class="current">1. Database</li><li>2. Site and administrator</li><li>3. Finished</li></ol>
 <p class="setup-needed">This site is not configured yet. Set up Mission Control to start using it.</p>

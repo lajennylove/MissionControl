@@ -1,4 +1,4 @@
-//! Rendering a request with the active theme, as WordPress's `template-loader.php` does after
+//! Rendering a request with the active theme, as WordPress's `template-loader` does after
 //! `WP::main`: resolve the URL, run the main query, pick the template from the hierarchy, and
 //! render it with the request's data.
 //!

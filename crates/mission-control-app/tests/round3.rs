@@ -236,7 +236,7 @@ async fn posts_dates_saves_authors_and_counts(client: &Client, db: &Database) {
     assert!(get(client, &to).await.1.contains("Page updated."));
 
     // D. The other screens' saves stay on their edit form too (Ignite's `RedirectAfter::Edit`),
-    // with the panel's message: a category, as `term.php`, and General Settings.
+    // with the panel's message: a category, as `term`, and General Settings.
     let term = Term::create(db, &Taxonomy::CATEGORY, NewTerm::new("Stays"))
         .await
         .unwrap();

@@ -375,7 +375,7 @@ impl Theme {
     }
 
     /// The menu locations this theme declares, then its parent's that it does not, as a child
-    /// theme's `functions.php` runs before its parent's and both register theme locations. A
+    /// theme's `functions` runs before its parent's and both register theme locations. A
     /// location the child declares again keeps the child's description.
     pub fn menu_locations(&self) -> Vec<MenuLocation> {
         let mut locations = self.manifest.menus.clone();

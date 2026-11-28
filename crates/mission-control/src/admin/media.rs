@@ -8,7 +8,7 @@
 //! - The screen: the `attachment` runtime resource at `/mc-admin/attachment` (list, edit form,
 //!   Delete), behind the admin's authorization fairing as the post type screens are (Ruling
 //!   R127).
-//! - `GET /mc-admin/attachment/new` (WordPress's `media-new.php`, Ruling R129): a small page of
+//! - `GET /mc-admin/attachment/new` (WordPress's `media-new`, Ruling R129): a small page of
 //!   its own with a file field, which posts (`POST /mc-admin/attachment/new`, the browser
 //!   uploader) and then goes to the new attachment's edit form. It works without JavaScript.
 //! - `POST /mc-admin/async-upload` (Ruling R128): one file in a `multipart/form-data` body
@@ -686,7 +686,7 @@ impl<'r> FromRequest<'r> for UploadPageRefused {
     }
 }
 
-/// `GET /mc-admin/attachment/new` (Ruling R129), WordPress's `media-new.php`: refused here for a
+/// `GET /mc-admin/attachment/new` (Ruling R129), WordPress's `media-new`: refused here for a
 /// user who may not upload; otherwise Ignite's New screen answers, inside the admin layout, and
 /// [`MediaViews`] puts the upload area in place of its form. A visitor fails [`AdminUser`]
 /// with 401, which Ignite sends to its sign-in page.
@@ -695,7 +695,7 @@ fn upload_page_route(_user: AdminUser, refused: UploadPageRefused) -> (Status, R
     (refused.0, refused_page(refused.1))
 }
 
-/// `POST /mc-admin/attachment/new`: `media-new.php`'s browser uploader. Stores the file in the
+/// `POST /mc-admin/attachment/new`: `media-new`'s browser uploader. Stores the file in the
 /// `async-upload` part (with the form's `_token`) and goes to its edit form (303). A refused
 /// upload goes back to the upload page (303), which shows WordPress's message: the message
 /// travels in a short-lived cookie scoped to that page, read and cleared when it is shown.
@@ -762,11 +762,11 @@ async fn browser_upload(
     }
 }
 
-/// The upload area of `media-new.php` (`media_upload_form`): the drop zone with "Drop files to
+/// The upload area of `media-new` (`media_upload_form`): the drop zone with "Drop files to
 /// upload", "or" and "Select Files", the browser uploader's file field and Upload button (the
 /// whole form without JavaScript), the maximum upload size (`size_format`), and the list the
 /// uploads are shown in. `assets/editor/upload.js` uploads each file dropped or selected to
-/// `async-upload.php`. `error` is shown above it; every value is escaped.
+/// `async-upload`. `error` is shown above it; every value is escaped.
 fn upload_markup(token: &str, max_bytes: u64, error: Option<&str>) -> String {
     let notice = error.map_or_else(String::new, |message| {
         format!(
@@ -851,7 +851,7 @@ mod tests {
 ///   Without `mode`, the list's own search, sort and page mean the list, as Ignite's links to
 ///   them carry no `mode`; the plain address is the grid. In the list mode, the Thumbnail
 ///   column shows each image's thumbnail, as `WP_Media_List_Table::column_title` does.
-/// - The upload page (`/mc-admin/attachment/new`, `media-new.php`): Ignite's New screen, titled
+/// - The upload page (`/mc-admin/attachment/new`, `media-new`): Ignite's New screen, titled
 ///   "Add New Media File", with the upload area ([`upload_markup`]) in place of its form, and
 ///   the message of a refused browser upload.
 /// - The edit form (`/mc-admin/attachment/<id>/edit`): the file's preview and its facts above

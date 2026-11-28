@@ -1,6 +1,6 @@
 //! The template hierarchy: the templates a request may render, most specific first.
 //!
-//! This follows `wp-includes/template-loader.php` and the `get_*_template` functions it calls.
+//! This follows `wp-includes/template-loader` and the `get_*_template` functions it calls.
 //! The loader tries each kind of request in turn, and a kind with no template found on disk
 //! falls through to the next, so the list for a request is the concatenation of every branch
 //! that applies to it: a post is `single` and then `singular`, a category is `category` and then

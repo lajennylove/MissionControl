@@ -1,4 +1,4 @@
-//! The profile page (`wp-admin/profile.php`, Task 8.5) in both admin themes, at the panel's
+//! The profile page (`wp-admin/profile`, Task 8.5) in both admin themes, at the panel's
 //! profile address, `/mc-admin/profile` (the Users menu's "Your Profile", and the admin bar's
 //! "Edit Profile"). Both themes show WordPress's fields, read and saved the same way (see
 //! `mission_control_core::users::profile`, `edit_user`'s rules and messages), the picture from
@@ -856,7 +856,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("About Yourself", &[DESCRIPTION]),
 ];
 
-/// The note under the username, as `user-edit.php` writes it.
+/// The note under the username, as `user-edit` writes it.
 const USERNAME_NOTE: &str = "Usernames cannot be changed.";
 
 /// The username a profile save started with, so a name sent anyway is not kept.
@@ -966,7 +966,7 @@ async fn fill_ignite(request: &Request<'_>, html: &str) -> Option<String> {
     let sessions = render("profile.sessions")?;
     let app_passwords = render("profile.app_passwords")?;
     let mut html = with_sections(html);
-    // "Display name publicly as" has no blank choice, as `user-edit.php`'s select.
+    // "Display name publicly as" has no blank choice, as `user-edit`'s select.
     html = super::forms::edit_select(&html, DISPLAY_NAME, |options| {
         options.retain(|option| !option.value.is_empty());
     });

@@ -1,4 +1,4 @@
-//! The trash of the admin's post lists, as WordPress's (`wp-admin/edit.php`,
+//! The trash of the admin's post lists, as WordPress's (`wp-admin/edit`,
 //! `WP_Posts_List_Table::handle_row_actions`, `wp_trash_post`, `wp_untrash_post` and
 //! `wp_delete_post`): the row action "Trash" on a post out of the trash, asked for nothing; the
 //! Trash tab, whose rows have "Restore" and "Delete Permanently" (asked first, with WordPress's
@@ -323,7 +323,7 @@ async fn the_trash_of_a_post(client: &Client, db: &Database) {
     assert!(delete.contains("to stop, "), "{delete}");
     assert!(delete.contains("to delete.\""), "{delete}");
 
-    // A trashed post is not edited: `post.php`'s 409 and message, for the form and the save.
+    // A trashed post is not edited: `post`'s 409 and message, for the form and the save.
     let (status, body) = get(client, &format!("/mc-admin/post/{id}/edit")).await;
     assert_eq!(status, Status::Conflict, "{body}");
     assert!(

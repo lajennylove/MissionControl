@@ -1,17 +1,17 @@
-//! The Users screens, as WordPress's `users.php`, `user-new.php` and `user-edit.php`, built on
+//! The Users screens, as WordPress's `users`, `user-new` and `user-edit`, built on
 //! Ignite's Users screen (`ignite_panel::screens::users_resource`, a Filament `UserResource`)
 //! with Mission Control's fields and WordPress's labels, and Ignite's Roles screen for the roles
 //! and their capabilities.
 //!
 //! - **Users** in the Site group at WordPress's position (70), with its submenu as WordPress's:
 //!   All Users, Add New User, Your Profile (a link to the panel's profile page), then Roles.
-//! - **The list** (`users.php`): the user's picture (see the `avatars` submodule), then the
+//! - **The list** (`users`): the user's picture (see the `avatars` submodule), then the
 //!   columns Username, Name (the first and last name), Email,
 //!   Role and Posts (the published posts, `count_many_users_posts`); a search on the username
 //!   and the email; one view per role with its count, after All ("Administrator (1)"), as
 //!   `WP_Users_List_Table::get_views`; and the row actions "Change role to ..." (WordPress's
 //!   bulk `promote` action, one per role) and Delete.
-//! - **Add New User** (`user-new.php`): Username, Email, First Name, Last Name, Website,
+//! - **Add New User** (`user-new`): Username, Email, First Name, Last Name, Website,
 //!   Password (with WordPress's "Generate password" button) and Role, the new user's role
 //!   chosen in a select (`wp_dropdown_roles`) that starts at the site's New User Default Role
 //!   (the `default_role` option of Settings > General, Subscriber by default); a user added
@@ -20,14 +20,14 @@
 //!   refuses (only letters, digits, spaces, `_`, `.`, `-` and `@`) with its "This username is
 //!   invalid because it uses illegal characters. ..."; an email `is_email` refuses gets
 //!   `edit_user`'s "The email address is not correct." (on Edit User too).
-//! - **Edit User** (`user-edit.php`): the same fields; the username is shown, not changed
+//! - **Edit User** (`user-edit`): the same fields; the username is shown, not changed
 //!   ("Usernames cannot be changed."), and a blank password keeps the stored one.
 //! - The list offers no Delete on the signed-in user's own row, and the Roles screen none on the
 //!   administrator role, as WordPress offers neither.
 //!
 //! The capabilities are WordPress's: the list needs `list_users`, Add New User `create_users`,
 //! the edit form `edit_users`, Delete `delete_users`, and changing a role `promote_users`
-//! (`users.php`'s `promote` action); the Roles screen needs `promote_users` too. Ignite checks
+//! (`users`'s `promote` action); the Roles screen needs `promote_users` too. Ignite checks
 //! them as the screens' abilities, so a user without one sees neither the entry nor the screen
 //! (403).
 //!
@@ -86,7 +86,7 @@ const DISPLAY_NAME: &str = "display_name";
 /// The list's Posts column.
 const POSTS: &str = "posts";
 /// The list's picture: the address of the user's picture, shown as the image before the
-/// username, as `users.php` shows the avatar in the Username column.
+/// username, as `users` shows the avatar in the Username column.
 const AVATAR: &str = "avatar";
 
 /// The mark of the signed-in user's own row in the Users list.
@@ -95,11 +95,11 @@ const CURRENT_USER: &str = "_mc_current_user";
 /// WordPress's refusal of a username another user has (`register_new_user`, `edit_user`).
 pub(crate) const USERNAME_TAKEN: &str = "Sorry, that username already exists!";
 
-/// WordPress's refusal of a role change the user may not make (`users.php`).
+/// WordPress's refusal of a role change the user may not make (`users`).
 const NOT_ALLOWED_ROLE: &str = "Sorry, you are not allowed to give users that role.";
 
 /// WordPress's refusal of a role change that would take the current user's own user editing
-/// away (`users.php`, `err_admin_role`).
+/// away (`users`, `err_admin_role`).
 const OWN_ROLE: &str = "The current user\u{2019}s role must have user editing capabilities.";
 
 fn field(name: &str, label: &str, kind: FieldKindDef, required: bool) -> FieldDef {
@@ -179,7 +179,7 @@ pub(crate) fn users_screen() -> RuntimeResource {
         .navigation_icon(navigation::USERS_ICON)
         .navigation_create_item(true)
         .navigation_create_label(ADD_NEW_USER)
-        // "Usernames cannot be changed." (`user-edit.php`).
+        // "Usernames cannot be changed." (`user-edit`).
         .disabled_on("name", &[Operation::Edit]);
     resource = ScreenCaps {
         view: "list_users",
@@ -204,7 +204,7 @@ fn change_role_action(role: &'static str) -> RowAction {
         .success_notification_title("Changed roles.")
 }
 
-/// Gives user `id` the role `role` in place of their WordPress role, as `users.php`'s `promote`
+/// Gives user `id` the role `role` in place of their WordPress role, as `users`'s `promote`
 /// does (`WP_User::set_role`): only for a user with `promote_users`, never so that the current
 /// user loses it, and a super-admin only by a super-admin, who keeps the role.
 async fn change_role(
@@ -242,7 +242,7 @@ async fn change_role(
 }
 
 /// The Roles screen: Ignite's roles and their abilities, which are WordPress's capabilities
-/// here, under Users. Changing a role needs `promote_users`, as `users.php` asks for it.
+/// here, under Users. Changing a role needs `promote_users`, as `users` asks for it.
 pub(crate) fn roles_screen() -> RuntimeResource {
     let mut resource = stay_on_edit(roles_resource());
     // The administrator role is never deleted, as WordPress's administrator role cannot be
@@ -269,7 +269,7 @@ pub(crate) fn roles_screen() -> RuntimeResource {
 }
 
 /// The "Your Profile" entry under Users: a link to the panel's profile page, which every user
-/// with `read` may open (`profile.php`). Its list address redirects there ([`routes`]).
+/// with `read` may open (`profile`). Its list address redirects there ([`routes`]).
 pub(crate) fn profile_entry() -> RuntimeResource {
     let resource = RuntimeResource::new(PROFILE_SLUG, "Your Profile", "Profile", ProfileLink)
         .navigation_group(navigation::SITE)
@@ -696,7 +696,7 @@ impl RuntimeData for McUsersData {
 }
 
 /// WordPress's "Generate password" button beside the password of Add New User and Edit User
-/// (`user-new.php`'s `wp-generate-pw`): it fills the field with a new 24-character password,
+/// (`user-new`'s `wp-generate-pw`): it fills the field with a new 24-character password,
 /// shown, as `wp_generate_password( 24 )` does.
 pub(crate) struct UserFormViews;
 
@@ -754,7 +754,7 @@ impl Fairing for UserFormViews {
         }
         let list = format!("{ADMIN_PATH}/{USERS_SLUG}");
         if request.uri().path().as_str() == list {
-            // The pictures, 32 pixels wide, as `users.php` shows them.
+            // The pictures, 32 pixels wide, as `users` shows them.
             let Ok(html) = response.body_mut().to_string().await else {
                 return;
             };
@@ -778,7 +778,7 @@ impl Fairing for UserFormViews {
             return;
         };
         let mut html = with_generate_password(&html).unwrap_or(html);
-        // Add New User's Role starts at the site's New User Default Role, as `user-new.php`
+        // Add New User's Role starts at the site's New User Default Role, as `user-new`
         // selects `get_option( 'default_role' )`, and offers no blank choice.
         if new && let Some(db) = request.rocket().state::<Arc<Database>>() {
             match new_user_default_role(db).await {

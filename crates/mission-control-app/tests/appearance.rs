@@ -1,5 +1,5 @@
-//! The Appearance screens (WordPress's Appearance menu): Themes (`themes.php`), Widgets
-//! (`widgets.php`, classic widgets) and Menus, listed under one Appearance entry in WordPress's
+//! The Appearance screens (WordPress's Appearance menu): Themes (`themes`), Widgets
+//! (`widgets`, classic widgets) and Menus, listed under one Appearance entry in WordPress's
 //! submenu order.
 //!
 //! Two kinds of test:

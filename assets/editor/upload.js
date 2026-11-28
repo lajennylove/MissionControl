@@ -1,7 +1,7 @@
 /*!
  * Mission Control's upload page (`/mc-admin/attachment/new`). GPL-2.0-or-later.
  *
- * WordPress's `media-new.php` with its multi-file uploader (`media_upload_form` and plupload's
+ * WordPress's `media-new` with its multi-file uploader (`media_upload_form` and plupload's
  * `handlers.js`): files dropped on "Drop files to upload", or chosen with "Select Files", are
  * uploaded one by one to `/mc-admin/async-upload` with the page's CSRF token, and each is
  * listed below with its thumbnail and an Edit link, or with WordPress's "“name” has failed to

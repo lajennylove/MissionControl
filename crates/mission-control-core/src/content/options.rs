@@ -439,7 +439,7 @@ fn is_menu_offset(hours: f64) -> bool {
 }
 
 /// The `gmt_offset` a `UTC+N` or `UTC-N` timezone choice sets, as WordPress's settings screen
-/// (`options.php` for `options-general.php`) turns it into one: `UTC+5.5` is `5.5`, `UTC-3` is
+/// (`options` for `options-general`) turns it into one: `UTC+5.5` is `5.5`, `UTC-3` is
 /// `-3`. `None` for any other value, and for an offset the menu does not offer.
 pub(crate) fn utc_offset(zone: &str) -> Option<String> {
     let rest = zone.strip_prefix("UTC")?;

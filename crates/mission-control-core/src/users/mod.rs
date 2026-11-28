@@ -3,7 +3,7 @@
 //! primitive capabilities ([`meta_cap`]). Users sign REST API clients in with application
 //! passwords ([`app_password`]); a signed-in user's roles come from a [`UserRoles`] provider
 //! ([`user_roles`]), such as [`IgniteUserRoles`], which reads Ignite's role tables
-//! ([`ignite_roles`]). A user's own profile, as WordPress's `profile.php` keeps it, is
+//! ([`ignite_roles`]). A user's own profile, as WordPress's `profile` keeps it, is
 //! [`profile`], and their picture, an image of the media library, is [`avatar`].
 //!
 //! ```

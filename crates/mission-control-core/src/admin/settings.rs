@@ -7,7 +7,7 @@
 //!
 //! # Saving
 //!
-//! A save is WordPress's `options.php`: each option the form sent goes through
+//! A save is WordPress's `options`: each option the form sent goes through
 //! [`sanitize_option`], the rules the REST settings route also uses, and is stored in `options`.
 //! Every option is sanitized before any is written. Ruling R135: when `sanitize_option` refuses
 //! one, nothing is written: [`save_settings`] returns the errors by field, and the form comes
@@ -23,8 +23,8 @@
 //!
 //! The screens' own steps, as WordPress's screens take them:
 //!
-//! - General (`options-general.php`): a `UTC+N` or `UTC-N` time zone sets `gmt_offset` and
-//!   empties `timezone_string`, as `options.php` does. A named time zone also sets `gmt_offset`
+//! - General (`options-general`): a `UTC+N` or `UTC-N` time zone sets `gmt_offset` and
+//!   empties `timezone_string`, as `options` does. A named time zone also sets `gmt_offset`
 //!   to its current offset, because Mission Control's dates read `gmt_offset` only (WordPress
 //!   computes it from the zone on every read; here a daylight saving change is followed when the
 //!   screen is saved again). The date and time formats are WordPress's choices or a custom
@@ -49,10 +49,10 @@
 //!   comments, pingbacks or avatars (Task A9).
 //! - Media: the sizes are stored and the image size registry ([`ImageSizes`]) takes them at
 //!   once, so the next upload is resized to them ([`apply_media_sizes`] does the same at start).
-//! - Permalinks (`options-permalink.php`): one of WordPress's common structures, or a custom one,
+//! - Permalinks (`options-permalink`): one of WordPress's common structures, or a custom one,
 //!   which gets a leading `/` and loses `#` and repeated slashes; the category and tag bases
 //!   likewise. The front end reads the structure on every request, so the next request uses it.
-//! - Privacy (`options-privacy.php`): the privacy policy page.
+//! - Privacy (`options-privacy`): the privacy policy page.
 //!
 //! # Left out (phase 1)
 //!
@@ -97,19 +97,19 @@ pub type SettingsErrors = BTreeMap<String, String>;
 /// One of WordPress's settings screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsScreen {
-    /// `options-general.php`.
+    /// `options-general`.
     General,
-    /// `options-writing.php`.
+    /// `options-writing`.
     Writing,
-    /// `options-reading.php`.
+    /// `options-reading`.
     Reading,
-    /// `options-discussion.php`.
+    /// `options-discussion`.
     Discussion,
-    /// `options-media.php`.
+    /// `options-media`.
     Media,
-    /// `options-permalink.php`.
+    /// `options-permalink`.
     Permalink,
-    /// `options-privacy.php`.
+    /// `options-privacy`.
     Privacy,
 }
 
@@ -156,7 +156,7 @@ impl SettingsScreen {
         }
     }
 
-    /// The screen's entry in WordPress's Settings submenu (`wp-admin/menu.php`).
+    /// The screen's entry in WordPress's Settings submenu (`wp-admin/menu`).
     pub const fn menu_title(self) -> &'static str {
         match self {
             Self::General => "General",
@@ -377,7 +377,7 @@ pub fn settings_fields(screen: SettingsScreen) -> Vec<FieldDef> {
             field("siteurl", "Mission Control Address (URL)", Url, true),
             field("home", "Site Address (URL)", Url, true),
             field("admin_email", "Administration Email Address", Email, true),
-            // Not required: a save without it leaves the option as it is, as `options.php` does.
+            // Not required: a save without it leaves the option as it is, as `options` does.
             field("default_role", "New User Default Role", Lookup, false),
             field("timezone_string", "Timezone", Lookup, true),
             field(
@@ -734,7 +734,7 @@ pub fn settings_resource(screen: SettingsScreen, services: SettingsServices) -> 
     resource.navigation_parent_item = Some(super::navigation::SETTINGS_PARENT.to_owned());
     // A screen has one record and no New screen.
     resource.navigation_create_item = false;
-    // `options-general.php` and the others need `manage_options` (Privacy's
+    // `options-general` and the others need `manage_options` (Privacy's
     // `manage_privacy_options` maps to it on a single site).
     super::ScreenCaps::all(MANAGE_OPTIONS).apply(resource)
 }
@@ -807,7 +807,7 @@ fn offset_hours(value: Option<&Value>) -> f64 {
 }
 
 /// The General screen's time zone choice for an offset: `UTC+5.5`, `UTC-3`, `UTC+0`, as
-/// `options-general.php` builds it.
+/// `options-general` builds it.
 fn offset_choice(hours: f64) -> String {
     if hours < 0.0 {
         format!("UTC{hours}")
@@ -980,7 +980,7 @@ fn page_value(id: i64) -> Value {
 
 /// The General screen's time zone value: `timezone_string`, or the `UTC+N` choice of
 /// `gmt_offset` when it is empty (or one of the old `Etc/GMT` names), as
-/// `options-general.php` chooses it.
+/// `options-general` chooses it.
 async fn timezone_choice(db: &Database) -> Result<String, Error> {
     let zone = stored(db, "timezone_string")
         .await?
@@ -1189,7 +1189,7 @@ fn input_number(input: &Row, name: &str) -> Option<Value> {
 }
 
 /// `value` with `#` taken out, a leading `/` added and repeated slashes folded, as
-/// `options-permalink.php` prepares a structure or a base; empty stays empty.
+/// `options-permalink` prepares a structure or a base; empty stays empty.
 fn permalink_path(value: &str) -> String {
     let value = value.trim();
     if value.is_empty() {
@@ -1228,7 +1228,7 @@ fn writes_of(screen: SettingsScreen, input: &Row) -> Vec<(&'static str, &'static
                 writes.push(("default_role", "default_role", Value::String(role)));
             }
             if let Some(zone) = input_text(input, "timezone_string") {
-                // `options.php`: a `UTC+N` choice is an offset, and no time zone.
+                // `options`: a `UTC+N` choice is an offset, and no time zone.
                 match utc_offset(&zone) {
                     Some(offset) => {
                         writes.push(("timezone_string", "gmt_offset", Value::String(offset)));
@@ -1345,7 +1345,7 @@ fn writes_of(screen: SettingsScreen, input: &Row) -> Vec<(&'static str, &'static
         }
         SettingsScreen::Privacy => {
             if let Some(value) = input_number(input, "wp_page_for_privacy_policy") {
-                // `options-privacy.php` stores `(int)` of the chosen page.
+                // `options-privacy` stores `(int)` of the chosen page.
                 let id = int_of(&value).unwrap_or(0).max(0);
                 writes.push((
                     "wp_page_for_privacy_policy",
@@ -1358,7 +1358,7 @@ fn writes_of(screen: SettingsScreen, input: &Row) -> Vec<(&'static str, &'static
     writes
 }
 
-/// Saves `input`, the validated form of `screen`, to `options`, as WordPress's `options.php`
+/// Saves `input`, the validated form of `screen`, to `options`, as WordPress's `options`
 /// does: each option the form sent goes through [`sanitize_option`] first. Ruling R135: when it
 /// refuses any of them, nothing is written and the refusals are returned under their fields
 /// (WordPress keeps the stored value and shows the error; the screen's data layer shows it on
@@ -1423,7 +1423,7 @@ pub const DEFAULT_CATEGORY_REQUIRED: &str = "Default Post Category is required."
 pub const FRONT_PAGE_REQUIRED: &str = "Please select a page for your homepage.";
 
 /// WordPress's warning when the homepage and the posts page are the same page
-/// (`options-reading.php`'s `#front-page-warning`), shown on the Posts page field.
+/// (`options-reading`'s `#front-page-warning`), shown on the Posts page field.
 pub const SAME_PAGES: &str = "These pages should not be the same!";
 
 /// The message of a post count below 1 on the Reading screen.

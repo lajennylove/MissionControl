@@ -1023,7 +1023,7 @@ async fn brand_and_sidebar(client: &Client, db: &Database) {
         !wordpress.contains("<a href=\"/mc-admin/category/new\">"),
         "{wordpress}"
     );
-    // The list screen is WordPress's edit.php: "Add New Post" as .page-title-action, and the
+    // The list screen is WordPress's edit: "Add New Post" as .page-title-action, and the
     // .widefat table with its heading row, striped rows and row actions, in the page flow.
     let (_, list) = get(client, "/mc-admin/post").await;
     for expected in [
@@ -1085,7 +1085,7 @@ async fn brand_and_sidebar(client: &Client, db: &Database) {
     assert!(!default.contains("id=\"wpadminbar\""), "{default}");
     sign_out(client).await;
     // A signed-out page renders in the site's default admin theme, not a user's choice: with
-    // WordPress's as the default, the sign-in and lost password pages are wp-login.php's. Every
+    // WordPress's as the default, the sign-in and lost password pages are wp-login's. Every
     // test here holds `LOCK`, so the process-wide default changes for this test only.
     ignite_panel::set_admin_theme("wordpress").expect("the WordPress theme is registered");
     let (status, login) = get(client, "/mc-admin/login").await;

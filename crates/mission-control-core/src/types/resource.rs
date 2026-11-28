@@ -91,7 +91,7 @@
 //! # Creating, saving and deleting
 //!
 //! - A new post gets no id until it is saved (the owner's rule, which departs from WordPress:
-//!   `post-new.php` creates an `auto-draft` with an id when the New screen opens). The New screen
+//!   `post-new` creates an `auto-draft` with an id when the New screen opens). The New screen
 //!   is Ignite's create form, with no record; its first save is [`RuntimeData::create`], which
 //!   writes the post with the save's rules and returns it with its id. A blank Status saves a
 //!   Draft, and a blank Author makes the user saving it the author, as WordPress's New screen
@@ -108,7 +108,7 @@
 //!   Choosing Trash moves it to the trash after the save, except on the front page and the
 //!   posts page, whose Trash needs `manage_options` (the form refuses it; the list's Trash
 //!   action checks `delete_post`, which maps to it).
-//! - The trash, as WordPress's list (`WP_Posts_List_Table::handle_row_actions`, `edit.php`):
+//! - The trash, as WordPress's list (`WP_Posts_List_Table::handle_row_actions`, `edit`):
 //!   a post out of the trash has the row action "Trash" (`wp_trash_post`: the slug gets
 //!   `__trashed`, so another post can take it, and is kept in `_wp_desired_post_slug`), asked
 //!   for nothing; it then shows in the Trash tab, with "Restore" (`wp_untrash_post`: back to
@@ -116,7 +116,7 @@
 //!   with its meta, term relationships and revisions, Ruling R117), which asks first with
 //!   WordPress's text ([`DELETE_PERMANENTLY_CONFIRMATION`]). Each needs `delete_post` on the
 //!   post, and shows only to a user who has it; the flash is WordPress's ("1 post moved to the
-//!   Trash."). A trashed post has no Edit: its form is refused (409), as `post.php` refuses it.
+//!   Trash."). A trashed post has no Edit: its form is refused (409), as `post` refuses it.
 //!   Ignite's Delete is for a trashed post only, and deletes it permanently. The list shows
 //!   every status but `auto-draft`, with a Status column.
 //!
@@ -809,7 +809,7 @@ pub fn post_type_resource_with_access(
     let layout = editor_layout(&data, group_sections);
     let has_title = data.title;
     let actions = trash_actions(&data);
-    // `edit.php`, `post-new.php` and `post.php` need the type's `edit_posts` (its `create_posts`
+    // `edit`, `post-new` and `post` need the type's `edit_posts` (its `create_posts`
     // is `edit_posts`), and deleting its `delete_posts`; the type's policy then checks each
     // post (`edit_post`, `delete_post`, and so `edit_others_posts` on another's post).
     let caps = def.caps();

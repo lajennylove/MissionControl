@@ -1,4 +1,4 @@
-//! What the post editor's script reads from the server, as `post.php` writes it into the page
+//! What the post editor's script reads from the server, as `post` writes it into the page
 //! (see `mission_control::admin::post_tools` for the routes): Ignite's form is generic, so the
 //! boxes WordPress adds to the edit screen are made by `assets/editor/post-tools.js` from this
 //! data.

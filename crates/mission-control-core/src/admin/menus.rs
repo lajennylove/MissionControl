@@ -1,4 +1,4 @@
-//! The admin's Menus screen (Task 6.5, design 5.10, Ruling R133): WordPress's `nav-menus.php`
+//! The admin's Menus screen (Task 6.5, design 5.10, Ruling R133): WordPress's `nav-menus`
 //! as the Ignite runtime resource [`NAV_MENUS`], over the `nav_menu` terms and their items
 //! through the menus API ([`crate::theme`]'s `save_menu_items` and the others). Nothing here
 //! needs Rocket: the `mission-control` crate registers the resource and checks
@@ -8,12 +8,12 @@
 //!
 //! - The list: each menu's name, the theme locations that show it, and its item count; the
 //!   search matches the name.
-//! - New (Ignite's create form) and edit, in `nav-menus.php`'s order: the Menu Name over the
+//! - New (Ignite's create form) and edit, in `nav-menus`'s order: the Menu Name over the
 //!   Menu Structure (the items), then the Menu Settings: "Automatically add new top-level pages
 //!   to this menu" (`nav_menu_options`' `auto_add`, saved as `wp_nav_menu_update_menu_items`
 //!   saves it, and applied by `_wp_auto_add_pages_to_menu`, see [`crate::theme`]) and one
 //!   checkbox per menu location the active theme registers. The name is required ("Please
-//!   enter a valid menu name.", as `nav-menus.php` says) and unique among menus, as
+//!   enter a valid menu name.", as `nav-menus` says) and unique among menus, as
 //!   `wp_update_nav_menu_object` checks it (a taken name shows "Menu Name is already taken.").
 //! - The items are a repeater: each row a label, a type (a custom link, a post of a post type, a
 //!   term of a taxonomy; text, so a stored item of a type the screen no longer offers still
@@ -93,11 +93,11 @@ const NAME: &str = "name";
 /// `auto-add-pages`).
 pub const AUTO_ADD_FIELD: &str = "auto_add";
 
-/// What the save answers under the name when it is blank, as `nav-menus.php` does.
+/// What the save answers under the name when it is blank, as `nav-menus` does.
 pub const MENU_NAME_REQUIRED: &str = "Please enter a valid menu name.";
 
 /// Why `user` may not use the Menus screen, or `None`: it needs `edit_theme_options`, as
-/// `nav-menus.php` does.
+/// `nav-menus` does.
 pub fn authorize_menus_screen(user: &UserCaps, _request: PostScreen) -> Option<Refusal> {
     (!can(user, "edit_theme_options", None)).then_some(Refusal::EditThemeOptions)
 }
@@ -218,7 +218,7 @@ pub fn nav_menus_resource(theme: &Theme, types: Vec<(MenuObjectType, String)>) -
         },
     ));
     resource.fields = fields;
-    // WordPress's edit column (`nav-menus.php`): the Menu Name over the Menu Structure, then
+    // WordPress's edit column (`nav-menus`): the Menu Name over the Menu Structure, then
     // the Menu Settings (auto add pages, display locations). The menu builder's script puts the
     // "Add menu items" column beside it, so the page takes the whole width.
     let settings: Vec<String> = resource
@@ -242,7 +242,7 @@ pub fn nav_menus_resource(theme: &Theme, types: Vec<(MenuObjectType, String)>) -
     ];
     // WordPress's Menus screen is in Appearance, after Themes and Widgets.
     super::appearance::place_under_appearance(&mut resource, super::navigation::MENUS_POSITION);
-    // `nav-menus.php` needs `edit_theme_options` for everything.
+    // `nav-menus` needs `edit_theme_options` for everything.
     super::ScreenCaps::all("edit_theme_options").apply(resource)
 }
 
@@ -889,7 +889,7 @@ fn checked(plan: Result<MenuPlan, Refused>) -> Result<Result<MenuPlan, Validatio
 }
 
 /// `plan`, refused with [`MENU_NAME_REQUIRED`] under the name when `name` is blank, as
-/// `nav-menus.php` answers "Please enter a valid menu name." (the items' own refusal, if any,
+/// `nav-menus` answers "Please enter a valid menu name." (the items' own refusal, if any,
 /// shows too). Ruling R135: nothing is written, the edit of a menu included, where WordPress
 /// would keep the old name and save the rest.
 fn named(name: &str, plan: Result<MenuPlan, ValidationError>) -> Result<MenuPlan, ValidationError> {
@@ -1188,7 +1188,7 @@ pub async fn menu_source_items(
 /// The most menus the "Select a menu to edit" dropdown lists.
 pub const MAX_MENU_CHOICES: i64 = 1000;
 
-/// Every menu (term id and name), by name, as `nav-menus.php`'s "Select a menu to edit"
+/// Every menu (term id and name), by name, as `nav-menus`'s "Select a menu to edit"
 /// dropdown lists them (`wp_get_nav_menus`), at most [`MAX_MENU_CHOICES`].
 ///
 /// # Errors

@@ -1,4 +1,4 @@
-{{-- The WordPress admin theme's lost password page, as wp-login.php?action=lostpassword: the same form as the panel's (the email, posted to the same action) in WordPress's card. --}}@extends('ignite::themes.wordpress.layouts.login')
+{{-- The WordPress admin theme's lost password page, as wp-login?action=lostpassword: the same form as the panel's (the email, posted to the same action) in WordPress's card. --}}@extends('ignite::themes.wordpress.layouts.login')
 
 @section('ignite_favicon')@include('ignite::partials.favicon')@endsection
 

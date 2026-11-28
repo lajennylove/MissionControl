@@ -8,10 +8,10 @@
 //!   buttons and links are WordPress's blue. WordPress has no dark mode: the theme says so with
 //!   Ignite's `AdminTheme::dark_mode()` (Filament's `darkMode(false)`), so its pages render light,
 //!   and its admin bar has no light or dark switch.
-//! - Its own profile page, WordPress's `profile.php` with all its fields (see `admin::profile`):
+//! - Its own profile page, WordPress's `profile` with all its fields (see `admin::profile`):
 //!   the theme's `profile` view holds the page chrome and a marker where Mission Control puts
 //!   WordPress's profile form.
-//! - Its own sign-in, lost password and reset pages, as wp-login.php looks, on a layout of their
+//! - Its own sign-in, lost password and reset pages, as wp-login looks, on a layout of their
 //!   own. They post the same fields to the same actions as the panel's pages. A signed-out page
 //!   renders in the site's default admin theme (see `ignite_panel::theme`), so they show while
 //!   this theme is the site's default.
@@ -23,7 +23,7 @@
 //!   action, fields and hidden values), not Ignite's widget partials, so the boxes have
 //!   WordPress's markup. The stat cards are left out: WordPress has none, and At a Glance shows
 //!   the same counts.
-//! - Its own list screen (`index`), WordPress's `edit.php`: the heading with its
+//! - Its own list screen (`index`), WordPress's `edit`: the heading with its
 //!   `.page-title-action`, the status links, the search box and the `.wp-list-table.widefat`
 //!   table with its striped rows and the row actions under the title. It reads Ignite's list
 //!   page values, and keeps the markup the Media screen's list reads (see `admin::media`).
@@ -65,7 +65,7 @@ const RESOURCE_ICON: &str = "dashicons dashicons-admin-generic";
 /// The theme's layout: wp-admin's chrome around every signed-in page.
 const LAYOUT: &str = "themes.wordpress.layouts.app";
 
-/// The layout of the theme's sign-in, lost password and reset pages, as wp-login.php looks.
+/// The layout of the theme's sign-in, lost password and reset pages, as wp-login looks.
 const LOGIN_LAYOUT: &str = "themes.wordpress.layouts.login";
 
 /// The admin menu.
@@ -79,7 +79,7 @@ const FLASH: &str = "themes.wordpress.partials.flash";
 
 /// The theme's views by name, built into the binary. `dashboard` (the dashboard's widgets in
 /// WordPress's boxes), `profile` (the page that holds WordPress's profile form, see
-/// `admin::profile`), `index` (the list screens as WordPress's `edit.php`), `login`, `forgot`
+/// `admin::profile`), `index` (the list screens as WordPress's `edit`), `login`, `forgot`
 /// and `reset` replace the panel's pages of those names.
 const VIEWS: &[(&str, &str)] = &[
     (

@@ -1,7 +1,7 @@
 //! Meta capabilities: a check on one object, such as `edit_post` on post 12, mapped to the
 //! primitive capabilities a user must hold, as WordPress's `map_meta_cap` maps them.
 //!
-//! Ported from WordPress 6.7 (`wp-includes/capabilities.php`, single site) for the post meta
+//! Ported from WordPress 6.7 (`wp-includes/capabilities`, single site) for the post meta
 //! capabilities: `edit_post`, `delete_post`, `read_post` and `publish_post`, their `_page`
 //! names, and `edit_post_meta`, `add_post_meta` and `delete_post_meta`; and for the term meta
 //! capabilities `edit_term`, `delete_term` and `assign_term`, with the category and tag

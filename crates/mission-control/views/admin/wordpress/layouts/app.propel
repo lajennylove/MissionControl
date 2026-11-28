@@ -88,7 +88,7 @@ body.wp-admin .button-primary { background: #2271b1; border-color: #2271b1; colo
 body.wp-admin .button-primary:hover { background: #135e96; border-color: #135e96; color: #fff; }
 /* Ignite's CSS has a utility named .fixed (position: fixed); WordPress's table.fixed is only the table layout, so its list tables stay in the page flow. */
 body.wp-admin table.fixed { position: static; table-layout: fixed; }
-/* The list screens, as WordPress's edit.php: the heading with its .page-title-action, the status links (.subsubsub), the search box, and the .widefat table with its heading row, striped rows and row actions under the title. */
+/* The list screens, as WordPress's edit: the heading with its .page-title-action, the status links (.subsubsub), the search box, and the .widefat table with its heading row, striped rows and row actions under the title. */
 .wp-heading-inline { display: inline-block; margin-right: 5px; }
 .wrap h1.wp-heading-inline { margin-bottom: 0; }
 body.wp-admin a.page-title-action { background: #f6f7f7; border: 1px solid #2271b1; border-radius: 3px; color: #2271b1; cursor: pointer; display: inline-block; font-size: 13px; font-weight: 600; line-height: normal; margin-left: 4px; padding: 4px 8px; position: relative; text-decoration: none; top: -3px; }

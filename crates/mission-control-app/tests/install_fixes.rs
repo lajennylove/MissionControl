@@ -1,9 +1,9 @@
 //! The installer's fixes after the QA round, each as WordPress answers it:
 //!
-//! - The site title may be empty: WordPress's `wp-admin/install.php` checks the username, the
+//! - The site title may be empty: WordPress's `wp-admin/install` checks the username, the
 //!   passwords and the email, never the title, and `wp_install` stores it as it is.
 //! - A repeated install on an installed site answers WordPress's "Already Installed" page with
-//!   a `200` (`install.php` checks `is_blog_installed()` first, for every step), not the admin's
+//!   a `200` (`install` checks `is_blog_installed()` first, for every step), not the admin's
 //!   503 page.
 //! - `/favicon.ico` redirects (`302`) to the site's favicon, as WordPress's `do_favicon`
 //!   redirects to the site icon, also when a page was given that slug; a site with no icon gets

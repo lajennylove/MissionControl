@@ -6,7 +6,7 @@
 //! - A post's Status (`post_submit_meta_box`) has no blank choice, and a new post's is Draft.
 //!   The placeholder is taken out and Draft is chosen when nothing is (the save also stores a
 //!   blank status as a draft).
-//! - Parent Category (`term.php` and `edit-tags.php`, `wp_dropdown_categories` with
+//! - Parent Category (`term` and `edit-tags`, `wp_dropdown_categories` with
 //!   `show_option_none` "None") has one empty choice, "None": the placeholder is taken out.
 //! - A category's or a page's parent dropdown leaves out the item itself and its descendants
 //!   (`wp_dropdown_categories` and `wp_dropdown_pages` with `exclude_tree`); the save refuses
@@ -22,17 +22,17 @@
 //!   WordPress's New screen offers no Trash (the save refuses it on the field, see
 //!   `mission_control_core::types`). On the edit form Trash stays; a save that moves the post to
 //!   the trash goes to the list with WordPress's notice, "1 post moved to the Trash."
-//!   (`edit.php?trashed=1&ids=…`, `$bulk_messages['post']['trashed']`), in place of Ignite's
+//!   (`edit?trashed=1&ids=…`, `$bulk_messages['post']['trashed']`), in place of Ignite's
 //!   "Changes saved.", as WordPress's Move to Trash goes to the list.
 //! - Any other save of a post's edit form stays on the form, with WordPress's "Post updated."
-//!   ("Page updated." on a page): `post.php` answers a save with `post.php?action=edit&message=1`.
+//!   ("Page updated." on a page): `post` answers a save with `post?action=edit&message=1`.
 //!   Ignite's update comes back to the form itself (`RedirectAfter::Edit`), with its own
 //!   "Changes saved."; WordPress's message takes its place.
 //! - A date and time field (`datetime-local`) takes any minute: it gets `step="1"`, as the
 //!   browser's default step counts whole minutes from the stored value's seconds and refused a
 //!   whole minute for a date stored with seconds. A date left as it is keeps its seconds.
 //! - A settings screen's heading and title are its own name ("General Settings", as
-//!   `options-general.php` shows it), not Ignite's "Edit General Settings #1": the screen has one
+//!   `options-general` shows it), not Ignite's "Edit General Settings #1": the screen has one
 //!   record, which is not named. The record screens keep the number.
 //! - A list asked for a page beyond its last is sent to its last page, as `WP_List_Table`'s
 //!   `set_pagination_args` redirects to `paged` = the last page.
@@ -207,7 +207,7 @@ impl Fairing for FormViews {
             response.set_sized_body(html.len(), Cursor::new(html));
             return;
         }
-        // A save of the edit form comes back here with WordPress's message (`post.php`'s
+        // A save of the edit form comes back here with WordPress's message (`post`'s
         // `message=1`, see `after_save`).
         if let FormPage::Edit(..) = page
             && post_type.is_some()
@@ -284,9 +284,9 @@ fn list_slug(path: &str) -> Option<String> {
 }
 
 /// After a save of a post (`POST <slug>/<id>`), in place of Ignite's redirect to the edit form
-/// with "Changes saved.", as `post.php` answers a save: a save that moved the post to the trash goes
-/// to the list with WordPress's notice (`edit.php?trashed=1&ids=<id>`); any other goes back to
-/// the post's edit form with WordPress's "Post updated." (`post.php?action=edit&message=1`),
+/// with "Changes saved.", as `post` answers a save: a save that moved the post to the trash goes
+/// to the list with WordPress's notice (`edit?trashed=1&ids=<id>`); any other goes back to
+/// the post's edit form with WordPress's "Post updated." (`post?action=edit&message=1`),
 /// shown by the form ([`updated_message`]). Ignite's flash is dropped either way. Any other
 /// answer is left alone.
 async fn after_save<'r>(request: &'r Request<'_>, response: &mut Response<'r>) {

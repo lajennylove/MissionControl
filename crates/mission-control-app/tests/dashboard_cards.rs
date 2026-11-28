@@ -1,4 +1,4 @@
-//! The admin dashboard, as WordPress's (`wp-admin/includes/dashboard.php`): the At a Glance
+//! The admin dashboard, as WordPress's (`wp-admin/includes/dashboard`): the At a Glance
 //! cards, then WordPress's "At a Glance" box (`wp_dashboard_right_now`: the counts in its words,
 //! linked to their screens), its "Activity" box (`wp_dashboard_recent_posts`: the five newest
 //! published posts with their dates) and its "Quick Draft" box (`wp_dashboard_quick_press`: a

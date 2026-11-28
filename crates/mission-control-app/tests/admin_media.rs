@@ -203,7 +203,7 @@ async fn json_of(response: LocalResponse<'_>) -> (Status, Value, String) {
     (status, value, total)
 }
 
-/// Uploads `file` to `async-upload.php` with the token in the header (when given) and the
+/// Uploads `file` to `async-upload` with the token in the header (when given) and the
 /// form's other `fields`.
 async fn upload<'c>(
     client: &'c Client,
@@ -723,7 +723,7 @@ async fn flow(scratch: &ScratchDatabase) {
     .await;
     assert_eq!(response.status(), Status::Forbidden);
 
-    // The upload page (Ruling R129, `media-new.php`): inside the admin layout, titled as the
+    // The upload page (Ruling R129, `media-new`): inside the admin layout, titled as the
     // other screens are, with WordPress's upload area; a form that works without JavaScript.
     let (status, page) = get(&client, "/mc-admin/attachment/new").await;
     assert_eq!(status, Status::Ok, "{page}");
@@ -845,7 +845,7 @@ async fn flow(scratch: &ScratchDatabase) {
     assert_eq!(attachments(&db).await, 3);
 
     // HEAD on the new routes creates nothing and sends no body: the upload page and the query
-    // answer as their GET does; `async-upload.php` has no GET, so HEAD finds no route (Ignite's
+    // answer as their GET does; `async-upload` has no GET, so HEAD finds no route (Ignite's
     // list route has no resource of that name).
     for (uri, expected) in [
         ("/mc-admin/attachment/new", Status::Ok),
@@ -1085,8 +1085,8 @@ async fn on_sqlite() {
     db.close().await;
 }
 
-/// An author (upload_files) uploads, lists, edits and deletes their own files, as `upload.php`,
-/// `media-new.php` and `map_meta_cap`'s `edit_post` and `delete_post` let them; not another
+/// An author (upload_files) uploads, lists, edits and deletes their own files, as `upload`,
+/// `media-new` and `map_meta_cap`'s `edit_post` and `delete_post` let them; not another
 /// user's file (`lighthouse`), nor attach to the editor's post (`post_id`).
 async fn an_author_manages_their_own_media(
     client: &Client,

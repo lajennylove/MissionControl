@@ -1,4 +1,4 @@
-//! The WordPress admin theme's profile page (Task 8.5), as WordPress's `profile.php`: every field
+//! The WordPress admin theme's profile page (Task 8.5), as WordPress's `profile`: every field
 //! is shown, saved (as `edit_user` saves it) and shown again after a reload; "Display name
 //! publicly as" lists the names the user has entered; an invalid email or website is refused
 //! with WordPress's message on the field; the password, sessions and application passwords work;

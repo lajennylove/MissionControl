@@ -1,7 +1,7 @@
 /*!
  * Mission Control's post editor extras. GPL-2.0-or-later.
  *
- * Ignite's form is generic, so the parts of WordPress's `post.php` that it has no field for are
+ * Ignite's form is generic, so the parts of WordPress's `post` that it has no field for are
  * made here, from what `GET /mc-admin/admin-ajax?action=mc-editor-context` answers (see
  * `mission_control::admin::post_tools`). `editor.js` loads this script on a post type's form
  * (one with the `slug` and `status` fields). Nothing changes until the user does, so the

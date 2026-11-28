@@ -1,5 +1,5 @@
 //! Each admin screen is gated by the capability WordPress checks for it: the post types by
-//! their `edit_posts` (`edit.php`), the media library by `upload_files` (`upload.php`: an
+//! their `edit_posts` (`edit`), the media library by `upload_files` (`upload`: an
 //! author has it, a contributor does not), Categories and Tags by `manage_categories`, Menus by
 //! `edit_theme_options`, the settings screens by `manage_options`, the Users screens by
 //! `list_users` and the Roles screen by `promote_users`. A user without the capability sees no

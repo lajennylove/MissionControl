@@ -1,4 +1,4 @@
-//! Navigation menus, stored as WordPress stores them (`wp-includes/nav-menu.php`) and built for
+//! Navigation menus, stored as WordPress stores them (`wp-includes/nav-menu`) and built for
 //! templates as `wp_nav_menu` builds them.
 //!
 //! # Storage

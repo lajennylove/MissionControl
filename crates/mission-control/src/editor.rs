@@ -292,7 +292,7 @@ const FAVICON_SIZE: u32 = 32;
 /// pixels (its original when no sub-size does); without one, or before the site is installed,
 /// the Mission Control favicon ([`crate::admin::FAVICON`]), as WordPress falls back to its own
 /// logo. WordPress answers the path before it looks a post up (`is_favicon` in
-/// `template-loader.php`), and so does this route, which ranks above the public site's
+/// `template-loader`), and so does this route, which ranks above the public site's
 /// catch-all; no post can have the slug `favicon.ico` anyway, since `sanitize_title` turns the
 /// dot into a hyphen.
 #[rocket::get("/favicon.ico")]

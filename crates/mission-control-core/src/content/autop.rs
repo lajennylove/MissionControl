@@ -1,4 +1,4 @@
-//! WordPress's `wpautop` and `shortcode_unautop` (`wp-includes/formatting.php`), the
+//! WordPress's `wpautop` and `shortcode_unautop` (`wp-includes/formatting`), the
 //! `the_content` filters at priority 10 that turn blank lines into paragraphs and keep a
 //! shortcode that stands alone out of a paragraph; and `wp_html_split`, which both use.
 //!

@@ -1,4 +1,4 @@
-{{-- The WordPress admin theme's reset password page, as wp-login.php?action=rp: the same form as the panel's (the reset token, the email and the new password twice, posted to the same action) in WordPress's card. --}}@extends('ignite::themes.wordpress.layouts.login')
+{{-- The WordPress admin theme's reset password page, as wp-login?action=rp: the same form as the panel's (the reset token, the email and the new password twice, posted to the same action) in WordPress's card. --}}@extends('ignite::themes.wordpress.layouts.login')
 
 @section('ignite_favicon')@include('ignite::partials.favicon')@endsection
 

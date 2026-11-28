@@ -9,7 +9,7 @@
 //! [`attachment_resource`] is the Ignite runtime resource of `attachment`, at
 //! `<mount>/attachment`, read and written through [`AttachmentData`]:
 //!
-//! - The list, WordPress's `upload.php` in its list mode: every attachment that is `inherit` or
+//! - The list, WordPress's `upload` in its list mode: every attachment that is `inherit` or
 //!   `private` (attachments have no trash, as WordPress without `MEDIA_TRASH`), newest first,
 //!   with the title, the file name, the MIME type, the author and the upload date. The search
 //!   matches the title, the caption, the description and the file name (`_wp_attached_file`),
@@ -24,8 +24,8 @@
 //! - Ignite's create is refused: a file is added by uploading it (the `mission-control` crate
 //!   answers `<mount>/attachment/new` with an upload page, Ruling R129).
 //!
-//! Who may use it, as WordPress decides: the list (`upload.php`) and the upload page
-//! (`media-new.php`) need `upload_files`; editing or deleting an attachment needs `edit_post`
+//! Who may use it, as WordPress decides: the list (`upload`) and the upload page
+//! (`media-new`) need `upload_files`; editing or deleting an attachment needs `edit_post`
 //! or `delete_post` on it (`map_meta_cap`, with the `post` capabilities: an author edits and
 //! deletes their own files, not others'). [`AttachmentPolicy`] decides each action and each
 //! row's Edit and Delete, and the admin's fairing checks the same in the URL. A save for a user
@@ -39,7 +39,7 @@
 //!   the user may read (`inherit`, and `private` with `read_private_posts`), newest first,
 //!   searched as the screen searches, each shaped as `wp_prepare_attachment_for_js` shapes it
 //!   ([`prepare_attachment_for_js`]).
-//! - [`upload_to_library`] is `async-upload.php` (and `media-new.php`'s browser uploader): it
+//! - [`upload_to_library`] is `async-upload` (and `media-new`'s browser uploader): it
 //!   needs `upload_files`, and `edit_post` on the post the file is attached to, then stores the
 //!   file with its sub-sizes ([`create_attachment`], titled from the client's file name as
 //!   `media_handle_upload` titles it).
@@ -206,7 +206,7 @@ pub fn attachment_resource(storage: Arc<dyn Storage>, access: Access) -> Runtime
     // The upload page in the menu's group, as WordPress's Media > Add New Media File.
     resource.navigation_create_item = true;
     resource.navigation_create_label = Some(super::navigation::CREATE_LABEL.to_owned());
-    // `upload.php` and `media-new.php` need `upload_files`; editing and deleting a file are the
+    // `upload` and `media-new` need `upload_files`; editing and deleting a file are the
     // post's `edit_post` and `delete_post` on it ([`AttachmentPolicy`]), which need at least
     // `edit_posts` and `delete_posts` (an author's own files).
     super::ScreenCaps {
@@ -1319,7 +1319,7 @@ pub fn may_upload(user: &UserCaps) -> bool {
     has_cap(user, UPLOAD_FILES)
 }
 
-/// WordPress's `async-upload.php`: checks that `user` may upload (`upload_files`) and, when
+/// WordPress's `async-upload`: checks that `user` may upload (`upload_files`) and, when
 /// `parent` is given, edit that post (`edit_post`, with the capabilities `caps_of` gives its
 /// post type); then stores `upload` with its sub-sizes and creates its attachment, owned by
 /// `user`, attached to `parent`, titled from the client's file name ([`create_attachment`]).

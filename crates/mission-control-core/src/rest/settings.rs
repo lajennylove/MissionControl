@@ -36,7 +36,7 @@
 //! - A timezone is an IANA name (`chrono-tz`'s list, legacy names such as `US/Eastern` and `UTC`
 //!   included), or empty. `UTC+N` and `UTC-N` are no timezone names: as WordPress's REST API,
 //!   the stored timezone is kept. Only the General Settings screen turns them into a `gmt_offset`,
-//!   as WordPress's `options.php` does.
+//!   as WordPress's `options` does.
 //! - A setting is shown in the REST API only when it asks for it (`show_in_rest`, or a REST
 //!   name), as `register_setting` defaults `show_in_rest` to false; one that is not shown is
 //!   neither listed nor written.

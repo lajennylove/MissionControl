@@ -1,4 +1,4 @@
-//! Post locks on the admin's edit form (Task A6), as WordPress's `post.php`, the post lock
+//! Post locks on the admin's edit form (Task A6), as WordPress's `post`, the post lock
 //! dialog and the heartbeat's `wp-refresh-post-lock` keep them (see
 //! `mission_control_core::admin::locks`):
 //!
@@ -7,7 +7,7 @@
 //!   "<name> is currently editing this post. Do you want to take over?", with Go back and Take
 //!   over, as WordPress's dialog does; nothing is changed.
 //! - Take over (`POST /mc-admin/<post type>/<id>/lock`, with the session's CSRF token) locks the
-//!   post for the user and opens the form, as `post.php?get-post-lock=1` does.
+//!   post for the user and opens the form, as `post?get-post-lock=1` does.
 //! - The editor script renews the lock while the form is open and releases it when the form is
 //!   left: `POST /mc-admin/admin-ajax?action=heartbeat` (the action also in the body, as
 //!   WordPress sends it; other actions forward) answers
@@ -156,7 +156,7 @@ impl<'r> FromRequest<'r> for LockedBy {
         let Some(post) = editable(&app, &user, slug, id).await else {
             return Outcome::Forward(Status::NotFound);
         };
-        // `post.php`: someone else's fresh lock shows the dialog; otherwise the post is locked
+        // `post`: someone else's fresh lock shows the dialog; otherwise the post is locked
         // for this user.
         match check_post_lock(&post.db, post.post_id, post.user_id).await {
             Ok(Some((_, name))) => Outcome::Success(Self {
@@ -248,7 +248,7 @@ struct TakeOver {
     token: Option<String>,
 }
 
-/// `POST /mc-admin/<post type>/<id>/lock`: Take over, as `post.php?get-post-lock=1`: the post is
+/// `POST /mc-admin/<post type>/<id>/lock`: Take over, as `post?get-post-lock=1`: the post is
 /// locked for the user, and its form opens (303).
 #[rocket::post("/<slug>/<id>/lock", data = "<form>")]
 async fn take_over(

@@ -1,10 +1,10 @@
 //! The admin's Appearance screens besides Menus (see [`super::menus`]): Themes and Widgets, as
 //! Ignite runtime resources listed under one Appearance entry in WordPress's submenu order
-//! (Themes, Widgets, Menus; `wp-admin/menu.php`). Nothing here needs Rocket: the `mission-control`
+//! (Themes, Widgets, Menus; `wp-admin/menu`). Nothing here needs Rocket: the `mission-control`
 //! crate registers them ([`register_appearance_resources`]) and declares the Appearance entry
 //! ([`navigation::APPEARANCE_PARENT`]).
 //!
-//! # Themes ([`THEMES`], WordPress's `themes.php`)
+//! # Themes ([`THEMES`], WordPress's `themes`)
 //!
 //! - The list is the themes folder: each folder with a valid `theme.toml` (and `index` view),
 //!   with the theme's name, version, author and description from its manifest, sorted by name.
@@ -26,7 +26,7 @@
 //!   version ([`UPDATE_THEMES`], [`themes_with_updates`]); nothing in Mission Control writes it
 //!   yet. The label is computed on each admin request ([`refresh_themes_label`]).
 //!
-//! # Widgets ([`WIDGETS`], WordPress's `widgets.php`, classic widgets)
+//! # Widgets ([`WIDGETS`], WordPress's `widgets`, classic widgets)
 //!
 //! - The list is the widget areas the **active** theme declares in `[sidebars]` (and its
 //!   parent's), each with its number of widgets. The active theme is read at each request, so
@@ -50,7 +50,7 @@
 //!   between areas, and editing or reactivating an inactive widget, are not part of this screen:
 //!   a widget lives in one area, and removing it deletes it.
 //!
-//! Both screens need `edit_theme_options` to open (as `themes.php` and `widgets.php` do);
+//! Both screens need `edit_theme_options` to open (as `themes` and `widgets` do);
 //! Activate needs `switch_themes`. They have no New or Delete (`do_not_allow`, as the Your
 //! Profile entry).
 
@@ -94,10 +94,10 @@ const MAX_TEXT: usize = 65_535;
 /// The default number of posts of a Recent Posts widget, as WordPress's.
 const DEFAULT_POSTS: i64 = 5;
 
-/// What opening a screen needs, as `themes.php` and `widgets.php` do.
+/// What opening a screen needs, as `themes` and `widgets` do.
 const EDIT_THEME_OPTIONS: &str = "edit_theme_options";
 
-/// What Activate needs, as `themes.php?action=activate`.
+/// What Activate needs, as `themes?action=activate`.
 const SWITCH_THEMES: &str = "switch_themes";
 
 /// WordPress's own capability that nobody holds, so a screen has no New and no Delete.

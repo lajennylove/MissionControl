@@ -1,4 +1,4 @@
-//! The Menus screen's menu builder: WordPress's `nav-menus.php` on top of Ignite's form of the
+//! The Menus screen's menu builder: WordPress's `nav-menus` on top of Ignite's form of the
 //! Menus screen (`mission_control_core::admin::menus`).
 //!
 //! - The views (`views/admin/menus/`): the "Add menu items" column, one box per post type that
@@ -10,7 +10,7 @@
 //!   script shows the column beside the form, and the items field as WordPress's Menu
 //!   Structure: a nested list whose items open with their settings. The items field is the
 //!   builder's own value: Ignite's field of JSON rows becomes a hidden input (no raw JSON
-//!   textarea on the page, as WordPress's `nav-menus.php` keeps its items in the structure's
+//!   textarea on the page, as WordPress's `nav-menus` keeps its items in the structure's
 //!   hidden inputs), which the script reads and writes back, so the form saves through Ignite
 //!   as before. Without the script, the column stays hidden, and a save keeps the items.
 //! - A fairing adds them to Ignite's New and edit forms of the screen and to the form a refused
@@ -262,7 +262,7 @@ fn stylesheet(ver: Option<&str>) -> Asset {
     }
 }
 
-/// The "Select a menu to edit" form's address (`nav-menus.php?menu=<id>`): sends the browser to
+/// The "Select a menu to edit" form's address (`nav-menus?menu=<id>`): sends the browser to
 /// the edit form of menu `menu` (303), or to New without one. The admin's fairing has checked
 /// `edit_theme_options`; a visitor fails [`AdminUser`] and is sent to the sign-in page.
 #[rocket::get("/nav-menus/switch?<menu>")]

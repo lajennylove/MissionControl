@@ -1,6 +1,6 @@
 @extends('install.layout')
 
-{{-- Step 3 of the installer: done, as WordPress's install.php says it. --}}
+{{-- Step 3 of the installer: done, as WordPress's install says it. --}}
 @section('content')
 <ol class="steps"><li>1. Database</li><li>2. Site and administrator</li><li class="current">3. Finished</li></ol>
 <h2>Success!</h2>

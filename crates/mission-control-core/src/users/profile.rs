@@ -1,5 +1,5 @@
-//! A user's own profile, as WordPress's `wp-admin/profile.php` (`user-edit.php`) shows it and
-//! `edit_user` (`wp-admin/includes/user.php`) saves it through `wp_update_user`.
+//! A user's own profile, as WordPress's `wp-admin/profile` (`user-edit`) shows it and
+//! `edit_user` (`wp-admin/includes/user`) saves it through `wp_update_user`.
 //!
 //! - **Personal Options:** "Visual Editor" (the `rich_editing` user meta, `"false"` when the
 //!   box "Disable the visual editor when writing" is ticked, else `"true"`), "Keyboard
@@ -61,7 +61,7 @@ pub const MIN_PASSWORD_CHARS: usize = 8;
 /// The longest website WordPress stores (`wp_insert_user`).
 pub const MAX_URL_CHARS: usize = 100;
 
-/// WordPress's message after a save (`profile.php?updated=1`).
+/// WordPress's message after a save (`profile?updated=1`).
 pub const PROFILE_UPDATED: &str = "Profile updated.";
 /// `edit_user`: an empty email.
 pub const EMPTY_EMAIL: &str = "Please enter an email address.";
@@ -76,7 +76,7 @@ pub const PASSWORDS_DIFFER: &str =
     "Passwords do not match. Please enter the same password in both password fields.";
 /// `edit_user`: a password with a backslash.
 pub const PASSWORD_BACKSLASH: &str = "Passwords may not contain the character \"\\\".";
-/// `edit_user` and `user-new.php`: a username `validate_username` refuses.
+/// `edit_user` and `user-new`: a username `validate_username` refuses.
 pub const INVALID_USERNAME: &str =
     "This username is invalid because it uses illegal characters. Please enter a valid username.";
 /// The menu editor's message for a link that is no URL (`nav-menu.js`).
@@ -226,7 +226,7 @@ impl Profile {
         })
     }
 
-    /// The choices of "Display name publicly as", in WordPress's order (`user-edit.php`): the
+    /// The choices of "Display name publicly as", in WordPress's order (`user-edit`): the
     /// stored display name first when it is none of the others, then the nickname, the
     /// username, the first name, the last name, "First Last" and "Last First" (the last two
     /// with both names), each trimmed, without blanks and without repeats.

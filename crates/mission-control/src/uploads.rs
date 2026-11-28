@@ -15,7 +15,7 @@
 //!   would leave the uploads folder, through a symlink too.
 //!
 //! A refused path or a missing file forwards, so the public site answers with the theme's 404
-//! page, as WordPress's rewrite rules send a missing upload to `index.php`.
+//! page, as WordPress's rewrite rules send a missing upload to `index`.
 //!
 //! A file on the local disk is streamed from an open handle ([`Storage::open`]) with its
 //! `Content-Length`, never read whole into memory. There are no range requests or caching

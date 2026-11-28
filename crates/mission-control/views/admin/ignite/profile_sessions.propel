@@ -1,4 +1,4 @@
-{{-- WordPress's Sessions row (`user-edit.php`) under the Ignite theme's Account Management card: "Log Out Everywhere Else" while the user is signed in elsewhere, or the line saying they are not. --}}<div class="mt-6 grid gap-3" id="sessions">
+{{-- WordPress's Sessions row (`user-edit`) under the Ignite theme's Account Management card: "Log Out Everywhere Else" while the user is signed in elsewhere, or the line saying they are not. --}}<div class="mt-6 grid gap-3" id="sessions">
   <h3 class="m-0 text-base font-semibold text-heading">Sessions</h3>@if (has_other_sessions)
   <form method="post" action="{{ $destroy_sessions_action }}">
     <input type="hidden" name="_token" value="{{ $csrf_token }}">

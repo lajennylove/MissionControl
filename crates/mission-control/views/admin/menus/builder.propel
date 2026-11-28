@@ -1,4 +1,4 @@
-{{-- The menu builder's "Add menu items" column (nav-menus.php's `wp_nav_menu_setup` meta boxes: one box per post type, Custom Links, one box per taxonomy). Hidden: assets/editor/nav-menus.js shows it beside the form and fills the boxes. Without the script the form's own fields edit the menu. --}}
+{{-- The menu builder's "Add menu items" column (nav-menus's `wp_nav_menu_setup` meta boxes: one box per post type, Custom Links, one box per taxonomy). Hidden: assets/editor/nav-menus.js shows it beside the form and fills the boxes. Without the script the form's own fields edit the menu. --}}
 <div id="mc-menu-builder" class="mc-menu-builder" hidden data-search-url="{{ $search_url }}" data-max-depth="{{ $max_depth }}">
 <h2 class="mc-menu-builder-heading">Add menu items</h2>
 @foreach (source in sources)

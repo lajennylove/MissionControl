@@ -76,7 +76,6 @@ mod admin;
 mod editor;
 mod front;
 mod installed;
-pub mod legacy;
 mod rest;
 mod uploads;
 
@@ -418,8 +417,6 @@ async fn ignite(
     // The installer's path on an installed site: WordPress's "Already Installed" page, ahead of
     // the admin's routes and its 503 page.
     let rocket = rocket.mount("/", installed::routes(admin_mode == AdminMode::Panel));
-    // The old `.php` addresses, as permanent redirects to the extensionless ones.
-    let rocket = rocket.mount("/", legacy::routes());
     let rocket = match admin_mode {
         AdminMode::Panel => {
             admin::mount_panel(

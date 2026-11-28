@@ -1,4 +1,4 @@
-{{-- nav-menus.php's top of the screen: the "Edit Menus" and "Create New Menu" tabs, and the "Select a menu to edit" dropdown with its Select button (a GET form, so it works without JavaScript) and "or create a new menu". --}}
+{{-- nav-menus's top of the screen: the "Edit Menus" and "Create New Menu" tabs, and the "Select a menu to edit" dropdown with its Select button (a GET form, so it works without JavaScript) and "or create a new menu". --}}
 <div class="mc-menu-manage">
 <nav class="mc-menu-tabs" aria-label="Menus">
 <a href="{{ $list_url }}" class="mc-menu-tab"@if (editing) aria-current="page"@endif>Edit Menus</a>

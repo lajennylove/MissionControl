@@ -6,7 +6,7 @@
 //! The differences from WordPress, on purpose: `namespaces` lists only the namespaces that
 //! exist (WordPress also lists `oembed/1.0`), `authentication` is empty until the authorize
 //! screen exists (WordPress's `rest_add_application_passwords_to_index` lists
-//! `application-passwords` with its `authorize-application.php` address; Mission Control serves
+//! `application-passwords` with its `authorize-application` address; Mission Control serves
 //! application passwords but has no such screen yet), `site_icon_url` is empty until the media library can resolve an
 //! attachment's URL, and links always use `/mc-json/` (WordPress falls back to `?rest_route=`
 //! when permalinks are plain).

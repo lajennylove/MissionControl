@@ -1,6 +1,6 @@
 @extends('install.layout')
 
-{{-- Step 2 of the installer: the site and its administrator, as WordPress's install.php asks for them. --}}
+{{-- Step 2 of the installer: the site and its administrator, as WordPress's install asks for them. --}}
 @section('content')
 <ol class="steps"><li>1. Database</li><li class="current">2. Site and administrator</li><li>3. Finished</li></ol>
 <div class="notice notice-success"><p>Mission Control can now communicate with your database ({{ $database }}).</p></div>

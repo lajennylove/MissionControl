@@ -133,7 +133,7 @@ async fn user(db: &Database, name: &str, role: &str) -> String {
     email
 }
 
-/// Uploads `name` to `async-upload.php`, attached to `post_id` when given; the new id.
+/// Uploads `name` to `async-upload`, attached to `post_id` when given; the new id.
 async fn upload(
     client: &Client,
     csrf: &str,

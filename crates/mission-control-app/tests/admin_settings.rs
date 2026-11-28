@@ -169,7 +169,7 @@ async fn save_screen(client: &Client, slug: &str, fields: &[(&str, &str)]) {
     let to = location(&response);
     let body = response.into_string().await.unwrap_or_default();
     assert_eq!(status, Status::SeeOther, "saves {slug}: {body}");
-    // The save stays on the screen's form (Ignite's `RedirectAfter::Edit`), as `options.php`
+    // The save stays on the screen's form (Ignite's `RedirectAfter::Edit`), as `options`
     // goes back to its screen.
     assert_eq!(to, format!("/mc-admin/{slug}/1/edit"));
     let (status, html) = get(client, &to).await;
@@ -827,7 +827,7 @@ async fn menus(client: &Client, db: &Database, author: i64) {
     let body = response.into_string().await.unwrap();
     assert!(body.contains("Menu Name is already taken."), "{body}");
 
-    // A blank name is refused with `nav-menus.php`'s message, under the name.
+    // A blank name is refused with `nav-menus`'s message, under the name.
     let response = post(
         client,
         "/mc-admin/nav-menus",

@@ -1,4 +1,4 @@
-{{-- The WordPress admin theme's sign-in layout, as wp-login.php looks: the grey page, the brand's logo above a white card, and the links under it. The sign-in, lost password and reset pages extend it. It reads only the brand (brand.logo, brand.name), which every one of those pages has. --}}<!doctype html>
+{{-- The WordPress admin theme's sign-in layout, as wp-login looks: the grey page, the brand's logo above a white card, and the links under it. The sign-in, lost password and reset pages extend it. It reads only the brand (brand.logo, brand.name), which every one of those pages has. --}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">

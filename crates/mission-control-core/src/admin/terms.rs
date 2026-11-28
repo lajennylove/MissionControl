@@ -1,5 +1,5 @@
 //! The admin's Categories and Tags screens: WordPress's Posts > Categories and Posts > Tags
-//! (`edit-tags.php?taxonomy=category` and `?taxonomy=post_tag`) as the Ignite runtime resources
+//! (`edit-tags?taxonomy=category` and `?taxonomy=post_tag`) as the Ignite runtime resources
 //! [`CATEGORY_SCREEN`] and [`POST_TAG_SCREEN`], over the terms API ([`Term`]). Nothing here needs
 //! Rocket: the `mission-control` crate registers the resources ([`register_term_resources`]) and
 //! grants their abilities.
@@ -39,7 +39,7 @@
 //!   a plugin) get the same screen at `/mc-admin/<taxonomy>`, with their labels and capabilities
 //!   ([`TaxonomyScreens`], Task 5.7), listed under the post type they are attached to, as ACF
 //!   Pro's taxonomies are (it passes `object_type` to `register_taxonomy`, and WordPress's
-//!   `wp-admin/menu.php` adds the term screen to that post type's submenu).
+//!   `wp-admin/menu` adds the term screen to that post type's submenu).
 //!
 //! Not served yet, because Ignite 0.6.3 has no list bulk actions: WordPress's bulk Delete.
 
@@ -65,17 +65,17 @@ use crate::rest::{KsesLimiter, id_of};
 use crate::types::{Access, Registry, ShowInMenu, TaxonomyDef};
 use crate::users::{Object, TaxonomyCaps, TermContext, UserCaps, can, map_meta_cap};
 
-/// The slug of the Categories screen: the taxonomy's name, as `edit-tags.php?taxonomy=category`.
+/// The slug of the Categories screen: the taxonomy's name, as `edit-tags?taxonomy=category`.
 pub const CATEGORY_SCREEN: &str = "category";
 
-/// The slug of the Tags screen: the taxonomy's name, as `edit-tags.php?taxonomy=post_tag`.
+/// The slug of the Tags screen: the taxonomy's name, as `edit-tags?taxonomy=post_tag`.
 pub const POST_TAG_SCREEN: &str = "post_tag";
 
 /// Both screens' slugs.
 pub const TERM_SCREENS: [&str; 2] = [CATEGORY_SCREEN, POST_TAG_SCREEN];
 
 /// Where Categories is listed in the sidebar: under Posts, in its Content group, as WordPress's
-/// Posts submenu (`edit.php`, at 15).
+/// Posts submenu (`edit`, at 15).
 pub const CATEGORIES_SORT: i32 = navigation::POSTS + 1;
 
 /// Where Tags is listed: under Posts, after Categories, as WordPress's Posts submenu (at 16).
@@ -103,7 +103,7 @@ const COL_COUNT: &str = "col_count";
 pub const DEFAULT_TERM_KEY: &str = "default_term";
 
 /// The refusal of a category chosen as its own parent, shown on the Parent Category field (the
-/// edit form's dropdown leaves the category and its descendants out, as `term.php`'s
+/// edit form's dropdown leaves the category and its descendants out, as `term`'s
 /// `wp_dropdown_categories` does with `exclude_tree`).
 pub const OWN_PARENT_CATEGORY: &str = "A category cannot be its own parent.";
 
@@ -190,7 +190,7 @@ struct TermScreen {
 }
 
 /// The term screen of a stored or registered custom taxonomy `def` (Task 5.7, design gap M5),
-/// as `edit-tags.php?taxonomy=genre`: at `/mc-admin/<taxonomy>`, with the taxonomy's labels and
+/// as `edit-tags?taxonomy=genre`: at `/mc-admin/<taxonomy>`, with the taxonomy's labels and
 /// capabilities, listed at `sort` under the post type screen `parent` (see
 /// [`term_screen_parent`]), or, with no parent, at the top level of the Content group, last
 /// ([`navigation::NOT_IN_MENU`]), as a post type outside the menu is listed.
@@ -236,8 +236,8 @@ pub fn custom_terms_resource(
 
 /// The post type screen a custom taxonomy's term screen is listed under, as ACF Pro places its
 /// taxonomies: ACF registers each with `register_taxonomy( $key, $object_type, $args )`
-/// (`includes/post-types/class-acf-taxonomy.php`) and adds no menu page of its own, so
-/// WordPress's `wp-admin/menu.php` lists the term screen in the submenu of each post type in
+/// (`includes/post-types/class-acf-taxonomy`) and adds no menu page of its own, so
+/// WordPress's `wp-admin/menu` lists the term screen in the submenu of each post type in
 /// `object_type` that is in the menu (`show_in_menu` true), and under Media for `attachment`,
 /// when the taxonomy's `show_ui` and `show_in_menu` are on. Ignite lists an entry under one
 /// parent, so this is the first of those post types, in the taxonomy's `object_type` order;
@@ -307,10 +307,10 @@ fn screen_resource(taxonomy: &Taxonomy, screen: TermScreen, kses: KsesLimiter) -
     resource.hide_default_delete_when =
         Some(ListFilter::new().where_eq(DEFAULT_TERM_KEY, Value::Bool(true)));
     navigation::place(&mut resource, screen.sort, navigation::POST_ICON);
-    // Categories and Tags are in Posts' submenu (WordPress's `edit.php`), in the Content group
+    // Categories and Tags are in Posts' submenu (WordPress's `edit`), in the Content group
     // with it; a custom taxonomy's parent is set by `custom_terms_resource`.
     resource.navigation_parent_item = Some(navigation::POSTS_PARENT.to_owned());
-    // `edit-tags.php` needs the taxonomy's `manage_terms`, a new term and an edit its
+    // `edit-tags` needs the taxonomy's `manage_terms`, a new term and an edit its
     // `edit_terms`, and Delete its `delete_terms`, each as `map_meta_cap` maps it to a
     // primitive capability (`manage_categories` for categories and tags).
     let caps = &screen.caps;
@@ -873,7 +873,7 @@ impl RuntimeData for TermsData {
     }
 }
 
-/// Who may use a term screen, as WordPress's `edit-tags.php` and `term.php` decide: the list
+/// Who may use a term screen, as WordPress's `edit-tags` and `term` decide: the list
 /// needs the taxonomy's `manage_terms`, New `edit_terms`, a term's form and save `edit_term`, and
 /// Delete `delete_term`, which nobody holds on the taxonomy's default term. Registered for the
 /// screen's slug by [`register_term_resources`].

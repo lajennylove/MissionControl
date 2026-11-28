@@ -769,7 +769,7 @@ async fn sticky_posts_have_no_password(client: &Client, db: &Database) {
 //
 // 1. A new post is not created in the trash: the New screen has no Trash, and a create that
 //    sends it is refused on the field; an edit that moves a post to the trash goes to the list
-//    with "1 post moved to the Trash." (`edit.php?trashed=1&ids=…`), and no "Record created."
+//    with "1 post moved to the Trash." (`edit?trashed=1&ids=…`), and no "Record created."
 //    or "Changes saved." is left queued.
 // 2. A term name over 200 characters (the `terms.name` column) is refused on the field.
 // 3. A rename to a name another term has is refused on the field, tags without regard to case.

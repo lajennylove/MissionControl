@@ -1,5 +1,5 @@
 /**
- * Mission Control's menu builder: WordPress's Menus screen (`wp-admin/nav-menus.php` and
+ * Mission Control's menu builder: WordPress's Menus screen (`wp-admin/nav-menus` and
  * `nav-menu.js`) on top of Ignite's form of the Menus screen. The page carries the
  * "Add menu items" column (`#mc-menu-builder`, hidden) and the form's `items` field, the
  * builder's hidden input of JSON rows (`id`, `title`, `type`, `object_id`, `url`, `parent`,

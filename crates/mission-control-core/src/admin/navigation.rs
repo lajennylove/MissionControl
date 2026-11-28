@@ -1,5 +1,5 @@
 //! The admin sidebar in WordPress's menu order (plan, "Admin menu order and groups"; source:
-//! WordPress's `wp-admin/menu.php`).
+//! WordPress's `wp-admin/menu`).
 //!
 //! WordPress orders its admin menu by `menu_position`: Dashboard (2), a separator (4), Posts (5),
 //! Media (10), Links (15, hidden), Pages (20), Comments (25), a separator (59), Appearance (60),
@@ -37,7 +37,7 @@ pub const GROUPS: [&str; 2] = [CONTENT, SITE];
 /// WordPress's separator between the content and the site screens (`$menu[59]`).
 const SITE_SEPARATOR: i32 = 59;
 
-/// WordPress's positions (`wp-admin/menu.php`).
+/// WordPress's positions (`wp-admin/menu`).
 pub const POSTS: i32 = 5;
 /// Media's position.
 pub const MEDIA: i32 = 10;
@@ -49,8 +49,8 @@ pub const COMMENTS: i32 = 25;
 pub const APPEARANCE: i32 = 60;
 /// The Appearance entry, by its label: a parent that is only a label (as [`SETTINGS_PARENT`]), in
 /// [`SITE`] at [`APPEARANCE`], which opens its first child by sort, Themes, as WordPress's
-/// Appearance menu opens `themes.php`. Themes, Widgets and Menus are listed under it, in
-/// WordPress's submenu order (`wp-admin/menu.php`: Themes 5, Widgets 7, Menus 10).
+/// Appearance menu opens `themes`. Themes, Widgets and Menus are listed under it, in
+/// WordPress's submenu order (`wp-admin/menu`: Themes 5, Widgets 7, Menus 10).
 pub const APPEARANCE_PARENT: &str = "Appearance";
 /// The Themes screen's sort among the Appearance entries.
 pub const THEMES_POSITION: i32 = APPEARANCE;
@@ -73,13 +73,13 @@ pub const SETTINGS: i32 = 80;
 pub const CREATE_LABEL: &str = "Add new";
 
 /// The entry the Categories and Tags screens are listed under: Posts, by its slug (WordPress's
-/// `edit.php` submenu).
+/// `edit` submenu).
 pub const POSTS_PARENT: &str = "post";
 
 /// The Settings entry the seven settings screens are listed under, by its label: a parent that
 /// is only a label (Ignite's `NavigationItem` without a URL, as a Filament cluster's item), in
 /// [`SITE`] at [`SETTINGS`], with [`SETTINGS_ICON`]. It opens its first child by sort, General,
-/// as WordPress's Settings menu opens `options-general.php`; General, Writing, Reading,
+/// as WordPress's Settings menu opens `options-general`; General, Writing, Reading,
 /// Discussion, Media, Permalinks and Privacy are listed under it, in WordPress's submenu order.
 pub const SETTINGS_PARENT: &str = "Settings";
 
@@ -152,7 +152,7 @@ pub fn post_type_icon(def: &PostTypeDef) -> String {
     }
 }
 
-/// The menu positions of the post types, given out as WordPress's `wp-admin/menu.php` does:
+/// The menu positions of the post types, given out as WordPress's `wp-admin/menu` does:
 /// `post` at 5 and `page` at 20; a custom type at its `menu_position`, or else after Comments
 /// (26, 27, ... in the order the types come); a position that is WordPress's own or already
 /// given moves down to the next free one.

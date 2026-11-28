@@ -1,4 +1,4 @@
-//! The admin dashboard's widgets, as WordPress's dashboard (`wp-admin/includes/dashboard.php`),
+//! The admin dashboard's widgets, as WordPress's dashboard (`wp-admin/includes/dashboard`),
 //! given to Ignite's panel: stat cards (`Ignite::widget`, Filament's stats overview widget), list
 //! widgets (`Ignite::list_widget`) and a form widget (`Ignite::form_widget`), Filament's custom
 //! widgets. Every admin theme shows them.

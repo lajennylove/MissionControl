@@ -40,7 +40,7 @@
 //! - A fairing before Ignite's routes (Ruling R115, narrowed by Task A1): on a post type it
 //!   checks the New screen and its save (Ignite's create) with the type's `edit_posts`, with
 //!   WordPress's 403 messages ([`authorize_post_screen`]), and answers the form and the save of
-//!   a post in the trash with `post.php`'s 409 message; on the media library it checks every
+//!   a post in the trash with `post`'s 409 message; on the media library it checks every
 //!   screen (`upload_files`, then `edit_post` or `delete_post` on the attachment), and refuses
 //!   Ignite's create, as files are uploaded. A visitor is let through, and Ignite sends
 //!   them to its sign-in page. Ignite's own pages are not touched.
@@ -48,7 +48,7 @@
 //!   in the process holds it, or code took the slug first) answers 503, logged; and when this
 //!   app cannot register `post` or `page`, it serves no post type screens at all.
 //! - The New screen of a post type: a new post gets no id until it is saved (the owner's rule;
-//!   WordPress's `post-new.php` creates an `auto-draft` with an id when the screen opens).
+//!   WordPress's `post-new` creates an `auto-draft` with an id when the screen opens).
 //!   `GET /mc-admin/<post type>/new` is Ignite's create form, with no record, and creates
 //!   nothing. It posts to `POST /mc-admin/<post type>` (Ignite's create), whose save creates the
 //!   post; Ignite then sends the browser (303) to the new post's edit form,
@@ -61,7 +61,7 @@
 //!   [`editor_script_url`] is registered with Ignite, whose forms then load it.
 //! - The media library (Task 6.4, Rulings R127 to R129, see the `media` submodule): the screen of
 //!   `attachment` at `/mc-admin/attachment`, authorized by the same fairing with
-//!   `upload_files` (`upload.php`, `media-new.php`), and `edit_post` or `delete_post` on the
+//!   `upload_files` (`upload`, `media-new`), and `edit_post` or `delete_post` on the
 //!   attachment (`map_meta_cap`: an author edits and deletes their own files); its upload
 //!   page at `/mc-admin/attachment/new`; the picker's endpoints `/mc-admin/async-upload`
 //!   and `/mc-admin/admin-ajax`; and the
@@ -82,9 +82,9 @@
 //!   `delete_term`, so the default category is never deleted. A term slug another registration
 //!   holds answers 503 (fail closed).
 //!
-//! - The Users screens (`users.php`, `user-new.php`, `user-edit.php`) and the Roles screen, in
+//! - The Users screens (`users`, `user-new`, `user-edit`) and the Roles screen, in
 //!   the Site group (see the `users` submodule), built on Ignite's. In the WordPress admin theme,
-//!   the profile page is WordPress's `profile.php` with all its fields (the `profile`
+//!   the profile page is WordPress's `profile` with all its fields (the `profile`
 //!   submodule); the Ignite theme keeps Ignite's.
 //! - The dashboard's widgets (see `mission_control_core::admin::dashboard`): the At a Glance
 //!   cards, then WordPress's At a Glance, Activity and Quick Draft boxes as Ignite's list and
@@ -322,7 +322,7 @@ pub(crate) async fn mount_panel(
         .brand_logo_height(BRAND_LOGO_HEIGHT)
         .favicon(FAVICON)
         // The admin's 404 page, in the panel's layout in each admin theme (Laravel's
-        // `errors/404.blade.php`), for an address under the admin that nothing answers.
+        // `errors/404.blade`), for an address under the admin that nothing answers.
         .not_found(
             NotFound::make()
                 .message(chrome::NOT_FOUND_MESSAGE)
@@ -349,7 +349,7 @@ pub(crate) async fn mount_panel(
         .list_widget(dashboard::at_a_glance_widget(ADMIN_PATH))
         .list_widget(dashboard::activity_widget(ADMIN_PATH))
         .form_widget(dashboard::quick_draft_widget())
-        // WordPress's profile fields (Task 8.5), kept in the user's meta as `profile.php` keeps
+        // WordPress's profile fields (Task 8.5), kept in the user's meta as `profile` keeps
         // them, and the picture, an image of the media library.
         .profile_fields(profile::profile_fields())
         .profile_picture(avatars::profile_picture())
@@ -797,7 +797,7 @@ async fn refusal(request: &Request<'_>) -> Option<AdminRefusal> {
     // A post type's list, forms and Delete are decided by the type's policy and its user-aware
     // queries (Task A1). The fairing also checks the New screen and its save (Ignite's create),
     // so a refusal there has WordPress's message, and the edit form and its save of a post in
-    // the trash, which `post.php` refuses with 409 and its own message.
+    // the trash, which `post` refuses with 409 and its own message.
     let edit = matches!(screen, PostScreen::Edit(_) | PostScreen::Update(_));
     if slug != media::ATTACHMENT && !edit && !matches!(screen, PostScreen::New | PostScreen::Create)
     {
@@ -811,9 +811,9 @@ async fn refusal(request: &Request<'_>) -> Option<AdminRefusal> {
     if slug == media::ATTACHMENT && screen == PostScreen::Create {
         return Some(AdminRefusal::Refused(Refusal::NoSuchPage));
     }
-    // The media library's upload page is `media-new.php`: its refusal is WordPress's for it.
+    // The media library's upload page is `media-new`: its refusal is WordPress's for it.
     let upload_page = slug == media::ATTACHMENT && rest == ["new"];
-    // The media library (`upload.php`, `media-new.php`) needs `upload_files`; an attachment's
+    // The media library (`upload`, `media-new`) needs `upload_files`; an attachment's
     // edit form, save and Delete need `edit_post` or `delete_post` on it, as for any post (an
     // author's own files).
     if slug == media::ATTACHMENT && !may_upload(&caps) {
