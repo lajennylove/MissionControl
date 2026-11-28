@@ -1452,3 +1452,93 @@ fn a_slug_another_registration_holds_is_unowned() {
         "no resource at all: Ignite's 404"
     );
 }
+
+#[tokio::test]
+async fn a_hierarchical_list_shows_each_child_under_its_parent_behind_a_dash() {
+    use mission_control_core::content::NewPost;
+
+    let test = database().await;
+    let db = test.db();
+    let author = setup(db).await;
+    let [_, page] = builtin_post_types();
+    let resource = post_type_resource(&page, &Registry::default());
+    let make = async |title: &str, parent: Option<i64>, order: i32| -> i64 {
+        Post::create(
+            db,
+            NewPost {
+                status: PostStatus::Publish,
+                title: title.to_owned(),
+                slug: title.to_lowercase().replace(' ', "-"),
+                parent_id: parent,
+                menu_order: order,
+                ..NewPost::new(author, "page")
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    };
+    // By order then title: Alpha, Parent Page, Zulu; Child under Parent Page, Grandchild under it.
+    let alpha = make("Alpha", None, 0).await;
+    let parent = make("Parent Page", None, 1).await;
+    let zulu = make("Zulu", None, 2).await;
+    let child = make("Child Page", Some(parent), 3).await;
+    let grandchild = make("Grandchild", Some(child), 0).await;
+
+    let titles = |rows: &[Row]| -> Vec<String> {
+        rows.iter()
+            .map(|r| r["col_title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let page = resource.data.list(db, &first_page(None)).await.unwrap();
+    assert_eq!(
+        ids(&page.rows),
+        [alpha, parent, child, grandchild, zulu],
+        "{:?}",
+        titles(&page.rows)
+    );
+    assert_eq!(
+        titles(&page.rows),
+        [
+            "Alpha",
+            "Parent Page",
+            "\u{2014} Child Page",
+            "\u{2014} \u{2014} Grandchild",
+            "Zulu"
+        ]
+    );
+    assert_eq!(page.total, 5);
+
+    // A search lists the matches flat, as WordPress's does.
+    let found = resource
+        .data
+        .list(db, &first_page(Some("grandchild")))
+        .await
+        .unwrap();
+    assert_eq!(titles(&found.rows), ["Grandchild"]);
+
+    // Sorting by title lists them flat too.
+    let mut sorted = first_page(None);
+    sorted.sort = Some(("col_title".to_owned(), Direction::Asc));
+    let flat = resource.data.list(db, &sorted).await.unwrap();
+    assert!(
+        titles(&flat.rows)
+            .iter()
+            .all(|t| !t.starts_with('\u{2014}')),
+        "{:?}",
+        titles(&flat.rows)
+    );
+
+    // A type that is not hierarchical has no dashes.
+    let [post, _] = builtin_post_types();
+    let posts = post_type_resource(&post, &Registry::default());
+    assert!(
+        posts
+            .data
+            .list(db, &first_page(None))
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+}

@@ -16,6 +16,9 @@
 //!   when the form has a taxonomy's field for new terms (see `mission_control_core::types`).
 //! - `featured.js`, the post editor's featured image box and its picker, which `editor.js`
 //!   loads when the form has the `featured_media` field.
+//! - `post-tools.js`, the post editor's Preview button, Revisions box, Permalink line and the
+//!   defaults of a new post, which `editor.js` loads on a post type's form (see
+//!   `crate::admin::post_tools`).
 //! - `grid.js` and `upload.js`, the media library's grid and the upload page's uploader.
 //! - `editor.css`, the tabs, the Add Media button, the picker and the media library's upload
 //!   page.
@@ -109,6 +112,7 @@ static BUNDLE: &[Asset] = bundle! {
     "js/media-grid.js" => "grid.js",
     "js/media-upload.js" => "upload.js",
     "js/featured-image.js" => "featured.js",
+    "js/post-tools.js" => "post-tools.js",
     "css/editor.css" => "editor.css",
     "js/tinymce/tinymce.min.js" => "tinymce/tinymce.min.js",
     "js/tinymce/license.md" => "tinymce/license.md",
@@ -357,6 +361,7 @@ mod tests {
         assert!(find(&["js", "editor.js"]).is_some());
         assert!(find(&["js", "terms.js"]).is_some());
         assert!(find(&["js", "featured-image.js"]).is_some());
+        assert!(find(&["js", "post-tools.js"]).is_some());
         assert!(find(&["js", "media-upload.js"]).is_some());
         assert!(find(&["js", "tinymce", "tinymce.min.js"]).is_some());
         assert!(find(&["images", "mission-control-mark.webp"]).is_some());

@@ -36,6 +36,7 @@
   var mediaScript = new URL('media.js', scriptUrl).href + query;
   var termsScript = new URL('terms.js', scriptUrl).href + query;
   var featuredScript = new URL('featured-image.js', scriptUrl).href + query;
+  var postToolsScript = new URL('post-tools.js', scriptUrl).href + query;
 
   /** The key under which the last tab used is remembered, as WordPress's `editor` setting. */
   var MODE_KEY = 'mc-editor-mode';
@@ -871,7 +872,10 @@
    * featured image's field (`featured_media`).
    */
   function loadFeaturedImage() {
-    if (api.featuredImage || !document.querySelector('[data-ignite-field="featured_media"]')) {
+    // The featured image box, and the picker of every Image field of a field group.
+    if (api.featuredImage || !document.querySelector(
+      '[data-ignite-field="featured_media"], input[data-ignite-media="image"]'
+    )) {
       return;
     }
     addStylesheet();
@@ -881,10 +885,27 @@
     document.head.appendChild(tag);
   }
 
+  /**
+   * Loads the post editor's extras (`post-tools.js`: Preview, Revisions, the Permalink line and
+   * the defaults of a new post) on a post type's form, which has the slug and status fields.
+   */
+  function loadPostTools() {
+    if (api.postTools || !document.querySelector('[data-ignite-field="slug"]') ||
+      !document.querySelector('[data-ignite-field="status"]')) {
+      return;
+    }
+    addStylesheet();
+    var tag = document.createElement('script');
+    tag.src = postToolsScript;
+    tag.async = true;
+    document.head.appendChild(tag);
+  }
+
   function start() {
     startLock();
     loadTermBoxes();
     loadFeaturedImage();
+    loadPostTools();
     document.addEventListener('click', function (event) {
       if (event.target.closest && event.target.closest('a[href]')) {
         saveAll();

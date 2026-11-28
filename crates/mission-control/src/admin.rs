@@ -153,6 +153,9 @@ use rocket::response::content::RawHtml;
 use rocket::route::{self, Handler, Route};
 use rocket::{Build, Data, Request, Rocket};
 
+pub(crate) use locks::App;
+pub(crate) use post_tools::may_preview;
+
 use crate::editor::editor_script_url;
 use crate::rest::auth::AuthSettings;
 
@@ -162,6 +165,7 @@ mod forms;
 mod locks;
 mod media;
 mod menus;
+mod post_tools;
 mod profile;
 mod quick_draft;
 mod users;
@@ -501,6 +505,7 @@ pub(crate) async fn mount_panel(
             rocket::catchers![picture_too_large],
         )
         .mount(ADMIN_PATH, locks::routes())
+        .mount(ADMIN_PATH, post_tools::routes())
         .mount(ADMIN_PATH, menus::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)

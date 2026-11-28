@@ -646,3 +646,105 @@
   margin: 0 0 8px;
   padding: 0 10px;
 }
+
+/* The post editor's extras (post-tools.js): the Permalink line under the title, the Preview
+   button at the top of the Publish box and the Revisions box. */
+.mc-permalink {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.8;
+}
+
+.mc-permalink #sample-permalink a {
+  word-break: break-all;
+}
+
+.mc-permalink #editable-post-name-full {
+  display: none;
+}
+
+.mc-permalink #new-post-slug {
+  font: inherit;
+  font-size: 0.8125rem;
+  height: 1.75rem;
+  margin: 0;
+  max-width: 100%;
+  padding: 0 0.25rem;
+  width: 16em;
+}
+
+.mc-permalink .button {
+  background: #f6f7f7;
+  border: 1px solid #2271b1;
+  border-radius: 3px;
+  color: #2271b1;
+  cursor: pointer;
+  display: inline-block;
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  padding: 0 0.5rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.mc-permalink .button-link {
+  background: none;
+  border: 0;
+  color: #2271b1;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8125rem;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.mc-permalink [hidden] {
+  display: none;
+}
+
+.mc-preview {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.mc-preview .ig-btn {
+  text-decoration: none;
+}
+
+.mc-revision-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mc-revision-list li {
+  padding: 0.25rem 0;
+}
+
+.mc-revision-dialog {
+  max-width: 48rem;
+  width: calc(100vw - 2rem);
+}
+
+.mc-revision-body {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+}
+
+.mc-revision-meta {
+  color: #50575e;
+  font-size: 0.8125rem;
+  margin: 0;
+}
+
+.mc-revision-content {
+  border: 1px solid #c3c4c7;
+  background: #fff;
+  min-height: 12rem;
+  width: 100%;
+}
