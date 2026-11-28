@@ -205,7 +205,7 @@ async fn each_permalink_structure_resolves_back_to_its_post() {
 }
 
 #[tokio::test]
-async fn an_author_segment_is_matched_but_not_checked_until_users_have_nicenames() {
+async fn an_author_segment_in_a_post_link_is_matched_but_not_checked() {
     let test = database().await;
     let db = test.db();
     let author = setup(db).await;
@@ -228,9 +228,13 @@ async fn an_author_segment_is_matched_but_not_checked_until_users_have_nicenames
     post.slug = "renamed".into();
     post.save(db).await.unwrap();
     assert_eq!(get(db, &s, "/ann/hello-world/").await, Resolved::NotFound);
-    // The author base still needs nicenames.
+    // The author base resolves the lowest user id whose name makes that nicename.
     assert_eq!(
         get(db, &PermalinkStructure::post_name(), "/author/ann/").await,
+        archive(Archive::Author(author), 1)
+    );
+    assert_eq!(
+        get(db, &PermalinkStructure::post_name(), "/author/someone/").await,
         Resolved::NotFound
     );
 }
