@@ -149,7 +149,7 @@ use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{Duration, FixedOffset, NaiveDate, NaiveDateTime};
 use ignite_core::{
-    ActingUser, ActionAbility, ActionResult, BadgeColor, ColumnDef, Direction,
+    ActingUser, ActionAbility, ActionResult, BadgeColor, BulkAction, ColumnDef, Direction,
     FieldDef as IgniteFieldDef, FormLayout, Group, ListFilter, ListQuery, Page, Row, RowAction,
     RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, Section, ValidationError,
     register_policy, register_runtime, unregister_policy, unregister_runtime,
@@ -809,6 +809,7 @@ pub fn post_type_resource_with_access(
     let layout = editor_layout(&data, group_sections);
     let has_title = data.title;
     let actions = trash_actions(&data);
+    let bulk_data = data.clone();
     // `edit`, `post-new` and `post` need the type's `edit_posts` (its `create_posts`
     // is `edit_posts`), and deleting its `delete_posts`; the type's policy then checks each
     // post (`edit_post`, `delete_post`, and so `edit_others_posts` on another's post).
@@ -835,6 +836,8 @@ pub fn post_type_resource_with_access(
     resource.columns = columns;
     resource.form_layout = layout;
     resource.row_actions = actions;
+    // WordPress's bulk "Move to Trash": the Trash row action on each ticked post.
+    resource = resource.bulk_action(trash_bulk_action(&bulk_data));
     // A trashed row shows only WordPress's Restore and Delete Permanently, not Ignite's Delete.
     resource = resource
         .hide_default_delete_when(ListFilter::new().where_eq(STATUS, PostStatus::Trash.as_str()));
@@ -851,6 +854,22 @@ pub fn post_type_resource_with_access(
             });
     }
     resource
+}
+
+/// "Move to Trash", WordPress's bulk action of the posts list: the row action "Trash" run on
+/// each ticked post (`trash_row`), for the posts it is offered on (not in the trash, and with
+/// `delete_post`); another is reported.
+fn trash_bulk_action(data: &PostTypeData) -> BulkAction {
+    let trash = data.clone();
+    let noun = data.noun();
+    BulkAction::make("trash")
+        .label("Move to Trash")
+        .visible(|row| {
+            row.get(STATUS).and_then(Value::as_str) != Some(PostStatus::Trash.as_str())
+                && row.get(COL_DELETE_POST) == Some(&Value::Bool(true))
+        })
+        .action(move |db, user, id, _| trash.clone().trash_row(db, user, id))
+        .success_notification_title(format!(":count {noun}s moved to the Trash."))
 }
 
 /// The trash's row actions of a post type's list, as WordPress's (see the [module](self)):
