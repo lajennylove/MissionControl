@@ -228,10 +228,18 @@ async fn an_author_segment_in_a_post_link_is_matched_but_not_checked() {
     post.slug = "renamed".into();
     post.save(db).await.unwrap();
     assert_eq!(get(db, &s, "/ann/hello-world/").await, Resolved::NotFound);
-    // The author base resolves the lowest user id whose name makes that nicename.
+    // The author base resolves the lowest user id whose name makes that nicename (a shared
+    // server database may hold an older "Ann").
+    let lowest: i64 = raw::fetch_scalar(
+        db,
+        "SELECT MIN(id) FROM users WHERE name = ?",
+        &["Ann".into()],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         get(db, &PermalinkStructure::post_name(), "/author/ann/").await,
-        archive(Archive::Author(author), 1)
+        archive(Archive::Author(lowest), 1)
     );
     assert_eq!(
         get(db, &PermalinkStructure::post_name(), "/author/someone/").await,
