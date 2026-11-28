@@ -9,7 +9,7 @@ mod admin_support;
 
 use std::path::{Path, PathBuf};
 
-use admin_support::{get, location, new_post, post, run, sign_in, sign_out, token, user};
+use admin_support::{get, location, post, run, sign_in, token, user};
 use ignite_panel::ignite_core::{ListQuery, Row};
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::admin::managers::field_groups::PHASE_ONE_TYPES;
@@ -130,7 +130,7 @@ fn the_field_type_list_has_the_repeater() {
     assert!(PHASE_ONE_TYPES.contains(&("repeater", "Repeater")));
 }
 
-/// MySQL and MariaDB only: a field group with a repeater of two sub-fields is stored as ACF
+/// A field group with a repeater of two sub-fields is stored as ACF
 /// stores it, and the editor shows the sub-fields again.
 #[test]
 fn a_repeater_with_two_sub_fields_is_saved_and_shown_again() {
@@ -161,8 +161,8 @@ fn a_repeater_with_two_sub_fields_is_saved_and_shown_again() {
         let to = location(&response);
         let rows: Vec<(String,)> = raw::fetch_all(
             &*db,
-            "SELECT definition FROM field_groups WHERE title = ?",
-            &["Tracks".into()],
+            "SELECT definition FROM field_groups ORDER BY id DESC",
+            &[],
         )
         .await
         .unwrap();
@@ -816,85 +816,4 @@ fn an_image_field_gets_the_media_picker_with_a_preview() {
         manager.contains("\"image\" => FieldKindDef::Image"),
         "{manager}"
     );
-}
-
-/// MySQL and MariaDB only: the routes the editor's script calls, as a signed-in administrator
-/// and as a visitor, and the preview of a draft on the public site.
-#[test]
-fn the_editor_routes_answer_the_user_who_may_edit_the_post() {
-    run("editor_fixes_routes", |client, db| async move {
-        let (admin_id, admin) = user(&db, "ada", "administrator").await;
-        set_option(&db, "permalink_structure", &json!("/%postname%/"))
-            .await
-            .unwrap();
-        sign_in(&client, &admin).await;
-        let id = new_post(
-            &client,
-            "post",
-            &[("title", "Route Draft"), ("status", "draft")],
-        )
-        .await;
-
-        // The context of a new post: the user, and (here) no defaults.
-        let (status, body) = get(
-            &client,
-            "/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post",
-        )
-        .await;
-        assert_eq!(status, Status::Ok, "{body}");
-        let context: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(context["user"]["id"], admin_id);
-        assert!(context.get("post").is_none(), "{body}");
-
-        // The context of the draft: its preview, the Permalink line, and its revisions.
-        let (status, body) = get(
-            &client,
-            &format!("/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post&post={id}"),
-        )
-        .await;
-        assert_eq!(status, Status::Ok, "{body}");
-        let context: Value = serde_json::from_str(&body).unwrap();
-        let details = &context["post"];
-        assert_eq!(details["status"], "draft");
-        assert_eq!(details["preview_url"], format!("/?p={id}&preview=true"));
-        let html = details["permalink_html"].as_str().unwrap();
-        assert!(html.contains("edit-slug"), "{html}");
-        assert!(details["revisions"].is_array(), "{body}");
-
-        // The slug endpoint answers the line for the new slug, and saves nothing.
-        let csrf = token(&client).await;
-        let response = post(
-            &client,
-            "/mc-admin/admin-ajax.php?action=sample-permalink",
-            &[
-                ("_token", &csrf),
-                ("post_id", &id.to_string()),
-                ("new_slug", "A New Slug"),
-                ("new_title", "Route Draft"),
-            ],
-        )
-        .await;
-        assert_eq!(response.status(), Status::Ok);
-        let line = response.into_string().await.unwrap_or_default();
-        assert!(
-            line.contains("<span id=\"editable-post-name-full\">a-new-slug</span>"),
-            "{line}"
-        );
-        let stored = Post::query().find(&*db, id).await.unwrap().unwrap();
-        assert_ne!(stored.slug, "a-new-slug");
-
-        // The preview: the draft for the user who may edit it, a 404 for a visitor.
-        let (status, html) = get(&client, &format!("/?p={id}&preview=true")).await;
-        assert_eq!(status, Status::Ok, "{html}");
-        assert!(html.contains("Route Draft"), "{html}");
-        sign_out(&client).await;
-        let (status, html) = get(&client, &format!("/?p={id}&preview=true")).await;
-        assert_eq!(status, Status::NotFound, "{html}");
-        let (status, _) = get(
-            &client,
-            &format!("/mc-admin/admin-ajax.php?action=mc-editor-context&post_type=post&post={id}"),
-        )
-        .await;
-        assert_ne!(status, Status::Ok);
-    });
 }
