@@ -100,6 +100,16 @@ const URL_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
+/// The characters kept as they are in the `socket` value of a MySQL or MariaDB URL: the
+/// unreserved characters and `/`, so a path reads as sqlx documents it
+/// (`?socket=/path/to/socket`). sqlx percent-decodes the value, so everything else is encoded.
+const SOCKET_PATH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'/');
+
 /// The characters encoded in a SQLite path: sqlx percent-decodes the path and ends it at `?`.
 const SQLITE_PATH: &AsciiSet = &CONTROLS.add(b'%').add(b'?').add(b'#');
 
@@ -154,6 +164,12 @@ impl DatabaseKind {
         }
     }
 
+    /// Whether the server can be reached through a Unix socket (`unix_socket` in Laravel's
+    /// configuration): MySQL and MariaDB.
+    pub fn has_socket(self) -> bool {
+        matches!(self, Self::MySql | Self::MariaDb)
+    }
+
     /// The server's usual port.
     fn default_port(self) -> u16 {
         match self {
@@ -181,6 +197,10 @@ struct DatabaseFields {
     uname: String,
     dbhost: String,
     dbport: String,
+    /// The Unix socket of a MySQL or MariaDB server (Laravel's `unix_socket`). When it is set,
+    /// the connection uses it and the host and the port are ignored, as WordPress's `DB_HOST`
+    /// does with `localhost:/path/to/socket`.
+    unix_socket: String,
 }
 
 /// The database the database step connected to, kept for the finish. `Debug` hides the URL,
@@ -570,6 +590,7 @@ struct DatabaseForm {
     pwd: Option<String>,
     dbhost: Option<String>,
     dbport: Option<String>,
+    unix_socket: Option<String>,
 }
 
 /// A database error the database step shows: a heading, what it means, and what to check.
@@ -619,6 +640,7 @@ fn database_page(
             "error": error,
             "drivers": drivers,
             "fields": fields,
+            "show_socket": kind.has_socket(),
         }),
     )
 }
@@ -650,6 +672,12 @@ async fn database_step(
         uname: trimmed(form.uname),
         dbhost: trimmed(form.dbhost),
         dbport: trimmed(form.dbport),
+        // Only MySQL and MariaDB have a socket field; a value sent for another type is dropped.
+        unix_socket: if kind.has_socket() {
+            trimmed(form.unix_socket)
+        } else {
+            String::new()
+        },
     };
     let password = Zeroizing::new(trimmed(form.pwd));
 
@@ -741,6 +769,9 @@ fn server_target(
             "Enter the name of the database you want to use with Mission Control.",
         ));
     }
+    if !fields.unix_socket.is_empty() && kind.has_socket() {
+        return socket_target(kind, fields, password);
+    }
     let (host, port_in_host) = url_host(&fields.dbhost).ok_or_else(|| {
         StepError::field(
             "The database host must be a host name or an IP address, such as localhost or \
@@ -755,6 +786,21 @@ fn server_target(
         })?,
     };
 
+    let mut url = url_start(kind, fields, password);
+    url.push_str(&format!(
+        "{host}:{port}/{}",
+        utf8_percent_encode(&fields.dbname, URL_COMPONENT)
+    ));
+    let summary = format!(
+        "{}, the database {} on {host}:{port}",
+        kind.name(),
+        fields.dbname
+    );
+    Ok((url, summary))
+}
+
+/// The start of a server URL: the scheme and the encoded credentials, with their `@`.
+fn url_start(kind: DatabaseKind, fields: &DatabaseFields, password: &str) -> Zeroizing<String> {
     let mut url = Zeroizing::new(format!("{}://", kind.scheme()));
     if !fields.uname.is_empty() {
         url.push_str(&utf8_percent_encode(&fields.uname, URL_COMPONENT).to_string());
@@ -764,12 +810,39 @@ fn server_target(
         }
         url.push('@');
     }
+    url
+}
+
+/// The URL and summary of a MySQL or MariaDB server reached through a Unix socket, in sqlx's
+/// form: `mysql://user:password@localhost/database?socket=/path/to/socket`. The host and the
+/// port of the form are ignored. The path must be absolute, without spaces, and must exist now.
+fn socket_target(
+    kind: DatabaseKind,
+    fields: &DatabaseFields,
+    password: &str,
+) -> Result<(Zeroizing<String>, String), StepError> {
+    let path = fields.unix_socket.as_str();
+    let invalid = path.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !std::path::Path::new(path).is_absolute();
+    if invalid {
+        return Err(StepError::field(
+            "The Unix socket must be an absolute path with no spaces, such as /tmp/mysql.sock.",
+        ));
+    }
+    if std::fs::metadata(path).is_err() {
+        return Err(StepError::field(format!(
+            "The Unix socket {path} does not exist. Check the path, and that the database \
+             server is running."
+        )));
+    }
+    let mut url = url_start(kind, fields, password);
     url.push_str(&format!(
-        "{host}:{port}/{}",
-        utf8_percent_encode(&fields.dbname, URL_COMPONENT)
+        "localhost/{}?socket={}",
+        utf8_percent_encode(&fields.dbname, URL_COMPONENT),
+        utf8_percent_encode(path, SOCKET_PATH)
     ));
     let summary = format!(
-        "{}, the database {} on {host}:{port}",
+        "{}, the database {} over the socket {path}",
         kind.name(),
         fields.dbname
     );
@@ -899,10 +972,13 @@ fn connection_error(
         orbit_orm::Error::Database(sqlx::Error::Database(e)) => e.code().map(|c| c.into_owned()),
         _ => None,
     };
-    let host = if fields.dbhost.is_empty() {
-        "localhost"
+    let socket = kind.has_socket() && !fields.unix_socket.is_empty();
+    let host = if socket {
+        format!("the socket {}", fields.unix_socket)
+    } else if fields.dbhost.is_empty() {
+        "localhost".to_owned()
     } else {
-        fields.dbhost.as_str()
+        fields.dbhost.clone()
     };
     // Orbit's error names the server's complaint and at most the user, never the password.
     log::warn!(
@@ -954,7 +1030,11 @@ fn connection_error(
             ),
             hints: vec![
                 "Are you sure you have the correct username and password?".to_owned(),
-                "Are you sure you have typed the correct hostname and port?".to_owned(),
+                if socket {
+                    "Are you sure you have typed the correct socket path?".to_owned()
+                } else {
+                    "Are you sure you have typed the correct hostname and port?".to_owned()
+                },
                 "Are you sure the database server is running?".to_owned(),
             ],
         },
@@ -1428,6 +1508,7 @@ mod tests {
             uname: user.to_owned(),
             dbhost: host.to_owned(),
             dbport: port.to_owned(),
+            unix_socket: String::new(),
         }
     }
 
@@ -1509,6 +1590,46 @@ mod tests {
             assert_eq!(DatabaseKind::parse(kind.value()), Some(kind));
         }
         assert_eq!(DatabaseKind::parse("oracle"), None);
+    }
+
+    #[test]
+    fn a_socket_url_is_sqlxs_socket_form_with_encoded_password_and_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my&sock#1+%41.sock");
+        std::fs::write(&path, "").unwrap();
+        let mut f = fields("my db", "us@er", "ignored host!", "99999");
+        f.unix_socket = path.to_str().unwrap().to_owned();
+        let url = url(DatabaseKind::MariaDb, &f, "p@ss:w/rd");
+        let encoded = url.split_once("?socket=").unwrap().1;
+        assert!(!encoded.contains(['&', '#', '+']), "{encoded}");
+        assert!(
+            encoded.starts_with(dir.path().to_str().unwrap()),
+            "{encoded}"
+        );
+        assert!(
+            url.starts_with("mysql://us%40er:p%40ss%3Aw%2Frd@localhost/my%20db?socket=/"),
+            "{url}"
+        );
+        // sqlx reads the same path back.
+        let options: sqlx::mysql::MySqlConnectOptions = url.parse().expect("sqlx parses it");
+        assert_eq!(
+            options.get_socket().map(|p| p.to_str().unwrap()),
+            path.to_str()
+        );
+    }
+
+    #[test]
+    fn a_socket_is_for_mysql_and_mariadb_only() {
+        let mut f = fields("site", "u", "localhost", "");
+        f.unix_socket = "relative.sock".to_owned();
+        // PostgreSQL ignores the field.
+        assert_eq!(
+            url(DatabaseKind::Postgres, &f, ""),
+            "postgres://u@localhost:5432/site"
+        );
+        assert!(server_target(DatabaseKind::MySql, &f, "").is_err());
+        assert!(DatabaseKind::MySql.has_socket() && DatabaseKind::MariaDb.has_socket());
+        assert!(!DatabaseKind::Postgres.has_socket() && !DatabaseKind::Sqlite.has_socket());
     }
 
     #[test]

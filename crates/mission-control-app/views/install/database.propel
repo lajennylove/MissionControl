@@ -69,7 +69,26 @@
 <td><input name="dbport" id="dbport" type="text" inputmode="numeric" value="{{ $fields.dbport }}" autocomplete="off">
 <span class="description">Leave it empty for the usual port: 3306 for MySQL and MariaDB, 5432 for PostgreSQL.</span></td>
 </tr>
+@if ($show_socket)
+<tr id="unix-socket-row">
+@else
+<tr id="unix-socket-row" hidden>
+@endif
+<th scope="row"><label for="unix_socket">Unix socket</label></th>
+<td><input name="unix_socket" id="unix_socket" type="text" value="{{ $fields.unix_socket }}" placeholder="/tmp/mysql.sock" autocomplete="off">
+<span class="description">Optional, for MySQL and MariaDB. The absolute path of the server's Unix socket file. When it is filled, Mission Control connects through the socket and ignores the host and the port.</span></td>
+</tr>
 </table>
+<script>
+(function () {
+  var driver = document.getElementById('driver');
+  var row = document.getElementById('unix-socket-row');
+  if (!driver || !row) { return; }
+  var sync = function () { row.hidden = driver.value !== 'mysql' && driver.value !== 'mariadb'; };
+  driver.addEventListener('change', sync);
+  sync();
+})();
+</script>
 <p><button type="submit" class="button">Submit</button></p>
 </form>
 @endsection
