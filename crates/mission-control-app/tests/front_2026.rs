@@ -775,3 +775,67 @@ async fn the_primary_menu_has_a_toggle_button_with_aria_expanded() {
         );
     }
 }
+
+// Gaps after the first fixes: the terms of a custom taxonomy on a single post.
+
+#[rocket::async_test]
+async fn a_single_shows_its_terms_in_a_custom_taxonomy() {
+    let (site, _fiction) = genre_site().await;
+    let genre = Taxonomy::new("genre", true, vec!["book".to_owned()]);
+    let mood = Taxonomy::new("mood", false, vec!["book".to_owned()]);
+    let scifi =
+        mission_control_core::content::Term::find_by_slug(site.db(), &genre, "science-fiction")
+            .await
+            .unwrap()
+            .expect("the term exists");
+    let fiction = mission_control_core::content::Term::find_by_slug(site.db(), &genre, "fiction")
+        .await
+        .unwrap()
+        .expect("the term exists");
+    let calm = mission_control_core::content::Term::create(site.db(), &mood, NewTerm::new("Calm"))
+        .await
+        .unwrap();
+    let dune = Post::of_type("book")
+        .where_eq("slug", "dune")
+        .first(site.db())
+        .await
+        .unwrap()
+        .expect("the book exists");
+    dune.sync_terms(
+        site.db(),
+        &genre,
+        &[fiction.term_taxonomy_id, scifi.term_taxonomy_id],
+    )
+    .await
+    .unwrap();
+    dune.sync_terms(site.db(), &mood, &[calm.term_taxonomy_id])
+        .await
+        .unwrap();
+    let client = site.client(book_definitions()).await;
+
+    let (status, body) = get(&client, "/book/dune/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let page = main_of(&body);
+    // Each taxonomy in its own list, with its label and linked terms, by name of the term.
+    assert!(
+        page.contains(
+            "<div class=\"taxonomy-genre wp-block-post-terms\">\
+             <span class=\"wp-block-post-terms__prefix\">Genre: </span>\
+             <a href=\"/genre/fiction/\" rel=\"tag\">Fiction</a>\
+             <span class=\"wp-block-post-terms__separator\">, </span>\
+             <a href=\"/genre/science-fiction/\" rel=\"tag\">Science Fiction</a></div>"
+        ),
+        "{page}"
+    );
+    assert!(page.contains("taxonomy-mood wp-block-post-terms"), "{page}");
+    assert!(
+        page.contains("<a href=\"/feeling/calm/\" rel=\"tag\">Calm</a>"),
+        "{page}"
+    );
+
+    // A book with no terms shows no list, and a post shows no custom taxonomy list.
+    let (_, body) = get(&client, "/book/plain-book/").await;
+    assert!(!main_of(&body).contains("wp-block-post-terms"), "{body}");
+    let (_, body) = get(&client, "/a-post/").await;
+    assert!(!main_of(&body).contains("taxonomy-genre"), "{body}");
+}

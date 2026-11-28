@@ -45,7 +45,8 @@
 //! `post-featured-image`, `post-terms` and `post-navigation-link` blocks output them,
 //! `featured_image` (`url`, `width`, `height`, `alt`, `srcset`, `sizes`, or `null`), `categories`
 //! and `tags` (each term has `name`, `url`, which is empty when the taxonomy has no archive, and
-//! `separator`, true when another term follows), and, for a single post, `previous` (older) and
+//! `separator`, true when another term follows), `taxonomies` (one entry per other public taxonomy of
+//! the post's type that has terms, by name: `name`, the singular `label` and `terms`), and, for a single post, `previous` (older) and
 //! `next` (newer) posts of its type, each with `title` and `url`, or `null`. `author` is the
 //! user's display name (`display_name`, the username when unset). In a list these fields are
 //! empty. A manual excerpt stays escaped although kses filters
@@ -622,6 +623,7 @@ impl Frontend {
                     featured_image: None,
                     categories: Vec::new(),
                     tags: Vec::new(),
+                    taxonomies: Vec::new(),
                     previous: None,
                     next: None,
                 }
@@ -647,9 +649,33 @@ impl Frontend {
                 terms.extend(source.terms(db, &taxonomy).await?);
             }
         }
+        // The other public taxonomies of the post's type (`post-terms` shows each one, with its
+        // label), by name.
+        let mut custom = self
+            .registry
+            .as_ref()
+            .map(|registry| registry.all_taxonomies())
+            .unwrap_or_default();
+        custom.retain(|def| {
+            def.public
+                && def.slug != Taxonomy::CATEGORY.name
+                && def.slug != Taxonomy::POST_TAG.name
+                && def.object_type.contains(&source.post_type)
+        });
+        custom.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let mut custom_taxonomies = Vec::new();
+        for def in &custom {
+            let taxonomy = def.to_taxonomy();
+            let found = source.terms(db, &taxonomy).await?;
+            if !found.is_empty() {
+                custom_taxonomies.push(def);
+                terms.extend(found);
+            }
+        }
         let links = term_links_with(db, &options.structure, &terms, rules).await?;
         let mut categories = Vec::new();
         let mut tags = Vec::new();
+        let mut others: HashMap<String, Vec<TermView>> = HashMap::new();
         for (term, link) in terms.iter().zip(links) {
             let entry = TermView {
                 name: term.name.clone(),
@@ -660,18 +686,32 @@ impl Frontend {
             };
             if term.taxonomy == Taxonomy::CATEGORY.name {
                 categories.push(entry);
-            } else {
+            } else if term.taxonomy == Taxonomy::POST_TAG.name {
                 tags.push(entry);
+            } else {
+                others.entry(term.taxonomy.clone()).or_default().push(entry);
             }
         }
-        for list in [&mut categories, &mut tags] {
-            let last = list.len().saturating_sub(1);
-            for (at, entry) in list.iter_mut().enumerate() {
-                entry.separator = at < last;
-            }
+        let mut taxonomies = Vec::new();
+        for def in custom_taxonomies {
+            let mut list = others.remove(&def.slug).unwrap_or_default();
+            separate(&mut list);
+            let label = if def.labels.singular_name.is_empty() {
+                def.slug.clone()
+            } else {
+                def.labels.singular_name.clone()
+            };
+            taxonomies.push(TaxonomyTermsView {
+                name: def.slug.clone(),
+                label,
+                terms: list,
+            });
         }
+        separate(&mut categories);
+        separate(&mut tags);
         view.categories = categories;
         view.tags = tags;
+        view.taxonomies = taxonomies;
         if matches!(resolved, Resolved::Single(_)) {
             let (previous, next) = adjacent_posts(db, source).await?;
             let found: Vec<Post> = previous.iter().chain(next.iter()).cloned().collect();
@@ -1366,6 +1406,9 @@ struct PostView {
     categories: Vec<TermView>,
     /// A singular request's tags, ordered by name; empty in a list.
     tags: Vec<TermView>,
+    /// A singular request's terms in the other public taxonomies of its type, one entry per
+    /// taxonomy that has terms, by name; empty in a list.
+    taxonomies: Vec<TaxonomyTermsView>,
     /// The previous (older) post of a single post, or `null`.
     previous: Option<AdjacentView>,
     /// The next (newer) post of a single post, or `null`.
@@ -1395,6 +1438,24 @@ struct TermView {
     url: String,
     /// Whether another term follows, so the template writes a separator after this one.
     separator: bool,
+}
+
+/// A post's terms in one custom taxonomy, as the `post-terms` block shows them.
+#[derive(Debug, Clone, Serialize)]
+struct TaxonomyTermsView {
+    /// The taxonomy's name, such as `genre`.
+    name: String,
+    /// Its singular label, such as `Genre`.
+    label: String,
+    terms: Vec<TermView>,
+}
+
+/// Sets `separator` on every term but the last.
+fn separate(list: &mut [TermView]) {
+    let last = list.len().saturating_sub(1);
+    for (at, entry) in list.iter_mut().enumerate() {
+        entry.separator = at < last;
+    }
 }
 
 /// The post before or after a single post.

@@ -1,7 +1,14 @@
 {{-- Block `post-terms` for the tags of `post`, under the content (the `is-style-post-terms-1`
-     pill style): each tag links to its archive, two spaces apart. Nothing without tags. --}}
+     pill style): each tag links to its archive, two spaces apart. Nothing without tags. Then one
+     `post-terms` block for each other taxonomy of the post's type that has terms, with the
+     taxonomy's label as the block's prefix, the terms linked and a comma between. --}}
 @if ($post.tags)
 <div class="wp-block-group is-layout-constrained wp-block-group-is-layout-constrained" style="padding-top:var(--wp--preset--spacing--60);padding-bottom:var(--wp--preset--spacing--60)">
   <div class="taxonomy-post_tag is-style-post-terms-1 wp-block-post-terms">@foreach (tag in post.tags)@if ($tag.url)<a href="{{ $tag.url }}" rel="tag">{{ $tag.name }}</a>@else<span>{{ $tag.name }}</span>@endif@if ($tag.separator)<span class="wp-block-post-terms__separator">  </span>@endif@endforeach</div>
 </div>
 @endif
+@foreach (group in post.taxonomies)
+<div class="wp-block-group is-layout-constrained wp-block-group-is-layout-constrained" style="padding-top:var(--wp--preset--spacing--60);padding-bottom:var(--wp--preset--spacing--60)">
+  <div class="taxonomy-{{ $group.name }} wp-block-post-terms"><span class="wp-block-post-terms__prefix">{{ $group.label }}: </span>@foreach (term in group.terms)@if ($term.url)<a href="{{ $term.url }}" rel="tag">{{ $term.name }}</a>@else<span>{{ $term.name }}</span>@endif@if ($term.separator)<span class="wp-block-post-terms__separator">, </span>@endif@endforeach</div>
+</div>
+@endforeach
