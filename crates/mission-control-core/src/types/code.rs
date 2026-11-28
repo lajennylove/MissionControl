@@ -242,7 +242,7 @@ impl PostType {
         self
     }
 
-    /// Shows the type as a submenu of the menu `parent`, such as `"tools.php"`.
+    /// Shows the type as a submenu of the menu `parent`, such as `"tools"`.
     pub fn show_under_menu(mut self, parent: &str) -> Self {
         self.def.show_in_menu = Some(ShowInMenu::Under(parent.to_owned()));
         self

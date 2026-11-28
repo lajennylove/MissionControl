@@ -598,7 +598,7 @@ fn truncate_bytes(s: &mut String, max: usize) {
 
 /// Postfixes inner extensions of `stem` with `_` when they look like an
 /// extension (2 to 5 letters and an optional digit) that is not allowed, so
-/// `file.php` in `file.php.jpg` cannot be taken for the real extension.
+/// `file.exe` in `file.exe.jpg` cannot be taken for the real extension.
 fn defuse_inner_extensions(stem: &str) -> String {
     let mut parts = stem.split('.');
     let mut out = parts.next().unwrap_or_default().to_string();
@@ -630,7 +630,7 @@ fn defuse_inner_extensions(stem: &str) -> String {
 /// - A name that is only an allowed extension becomes `unnamed-file.<ext>`;
 ///   a name with nothing left becomes `unnamed-file`.
 /// - The extension is lowercased; inner extensions that are not allowed get
-///   a `_` (`file.php.jpg` becomes `file.php_.jpg`).
+///   a `_` (`file.exe.jpg` becomes `file.exe_.jpg`).
 /// - The name is cut to [`MAX_FILE_NAME_BYTES`], keeping the extension.
 pub fn sanitize_file_name(client_name: &str) -> String {
     let last = client_name.rsplit(['/', '\\']).next().unwrap_or_default();

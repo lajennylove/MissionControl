@@ -82,7 +82,7 @@ fn the_hierarchy_for_each_kind_of_request() {
         (
             "a post with a custom template",
             Resolved::Single(post(7, "post", "hello-world")),
-            Some("templates/wide.php"),
+            Some("templates/wide.tpl"),
             vec![
                 "templates/wide",
                 "single-post-hello-world",
@@ -101,7 +101,7 @@ fn the_hierarchy_for_each_kind_of_request() {
         (
             "a page with a custom template",
             Resolved::Page(post(12, "page", "about")),
-            Some("templates/wide.php"),
+            Some("templates/wide.tpl"),
             vec![
                 "templates/wide",
                 "page-about",
@@ -230,7 +230,7 @@ fn the_hierarchy_for_each_kind_of_request() {
                 page: Some(post(20, "page", "welcome")),
                 paged: 1,
             },
-            Some("templates/landing.php"),
+            Some("templates/landing.tpl"),
             vec![
                 "front-page",
                 "templates/landing",
@@ -247,7 +247,7 @@ fn the_hierarchy_for_each_kind_of_request() {
                 page: post(21, "page", "blog"),
                 paged: 1,
             },
-            Some("templates/ignored.php"),
+            Some("templates/ignored.tpl"),
             vec!["home", "index"],
         ),
         (
@@ -327,7 +327,7 @@ fn a_term_slug_with_encoded_letters_lists_both_forms() {
 fn a_page_template_loses_its_extension_and_keeps_one_folder() {
     let page = Resolved::Page(post(12, "page", "about"));
     for (stored, name) in [
-        ("templates/wide.php", "templates/wide"),
+        ("templates/wide.tpl", "templates/wide"),
         ("templates/wide.propel", "templates/wide"),
         ("wide.propel", "wide"),
         ("wide", "wide"),
@@ -350,11 +350,11 @@ fn hostile_values_are_dropped_not_passed_on() {
         "../x",
         "a/../b",
         "",
-        "...php",
-        "..php",
-        "x/...php",
-        "a..b.php",
-        "x/C:y.php",
+        "...tpl",
+        "..tpl",
+        "x/...tpl",
+        "a..b.tpl",
+        "x/C:y.tpl",
     ] {
         assert_eq!(templates_for(&page, Some(stored)), safe_page, "{stored:?}");
     }

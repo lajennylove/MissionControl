@@ -132,7 +132,7 @@
 //! ([`Theme::page_templates`](crate::theme::Theme::page_templates)), given to
 //! [`PostTypeResources::with_page_templates`]; as WordPress's Page Attributes box, the Template
 //! select shows only when the theme has some. A stored value is matched by its template name, so
-//! an imported `templates/wide.php` is the theme's `templates/wide`, and is kept as stored while
+//! an imported `templates/wide.tpl` is the theme's `templates/wide`, and is kept as stored while
 //! the form leaves it unchanged. A page whose stored template the theme no
 //! longer has shows "Default template", and its next save stores none, as `wp_insert_post`
 //! resets a template that is not valid. The page set as the posts page still gets the select
@@ -1676,7 +1676,7 @@ impl PostTypeData {
         }
         if !self.templates.is_empty() {
             let stored = stored_template(db, post.id).await?;
-            // A stored value is matched by its template name, so WordPress's `wide.php` is the
+            // A stored value is matched by its template name, so WordPress's `wide.tpl` is the
             // theme's `wide`; one the theme does not have (any more) shows as the default.
             let template = stored
                 .and_then(|value| self.template_named(&value))
@@ -2445,7 +2445,7 @@ impl PostTypeData {
                 }
                 Some(name) if self.templates.iter().any(|t| t.name == name) => {
                     // The same template, stored with another spelling (an imported
-                    // `templates/wide.php`), is kept as it is.
+                    // `templates/wide.tpl`), is kept as it is.
                     let stored = stored_template(db, post.id).await?;
                     let same = stored
                         .as_deref()

@@ -125,7 +125,7 @@ impl SettingsScreen {
         Self::Privacy,
     ];
 
-    /// The resource's slug, WordPress's file name without `.php`: `options-general`.
+    /// The resource's slug, WordPress's file name without its extension: `options-general`.
     pub const fn slug(self) -> &'static str {
         match self {
             Self::General => "options-general",

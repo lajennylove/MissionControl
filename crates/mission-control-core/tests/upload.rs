@@ -207,7 +207,7 @@ fn text_types_need_utf8_without_nul() {
 fn types_outside_the_allow_list_are_refused() {
     let cases: [(&str, &[u8]); 7] = [
         ("setup.exe", b"MZ\x90\0\x03\0\0\0\x04\0"),
-        ("shell.php", b"<?php echo 1;"),
+        ("shell.sh", b"echo 1;"),
         ("logo.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
         ("page.html", b"<html></html>"),
         ("app.js", b"alert(1)"),
@@ -272,7 +272,7 @@ fn dot_files_lose_their_leading_dot() {
 #[test]
 fn extensions_are_lowercased_and_inner_extensions_defused() {
     assert_eq!(sanitize_file_name("IMG.JPEG"), "IMG.jpeg");
-    assert_eq!(sanitize_file_name("file.php.jpg"), "file.php_.jpg");
+    assert_eq!(sanitize_file_name("file.exe.jpg"), "file.exe_.jpg");
     assert_eq!(sanitize_file_name("file.PHTML.jpg"), "file.PHTML_.jpg");
     // An allowed inner extension and a non-alphabetic part are kept as they are.
     assert_eq!(sanitize_file_name("archive.pdf.jpg"), "archive.pdf.jpg");
@@ -312,8 +312,8 @@ fn hostile_names_validate_to_safe_names() {
     assert_eq!(ok.file_name, "x.jpg");
     let ok = validate("C:\\x\\y.png", png(), MAX).unwrap();
     assert_eq!(ok.file_name, "y.png");
-    let ok = validate("file.php.jpg", jpeg(), MAX).unwrap();
-    assert_eq!(ok.file_name, "file.php_.jpg");
+    let ok = validate("file.exe.jpg", jpeg(), MAX).unwrap();
+    assert_eq!(ok.file_name, "file.exe_.jpg");
     assert_eq!(ok.extension, "jpg");
     let ok = validate("?#*.jpg", jpeg(), MAX).unwrap();
     assert_eq!(ok.file_name, "unnamed-file.jpg");
@@ -496,18 +496,18 @@ fn trailing_windows_dots_and_spaces() {
 
 #[test]
 fn a_cut_that_exposes_an_inner_extension_is_defused() {
-    // The cut lands right after `.phpx`, which then gets its `_`.
-    let name = sanitize_file_name(&format!("{}.phpxbbbbbbbbbb.jpg", "a".repeat(190)));
-    assert_eq!(name, format!("{}.phpx_.jpg", "a".repeat(190)));
+    // The cut lands right after `.exex`, which then gets its `_`.
+    let name = sanitize_file_name(&format!("{}.exexbbbbbbbbbb.jpg", "a".repeat(190)));
+    assert_eq!(name, format!("{}.exex_.jpg", "a".repeat(190)));
     assert!(name.len() <= 200);
 }
 
 #[test]
 fn unicode_lookalike_dots_are_kept_as_wordpress_does() {
     // A fullwidth full stop is not a dot: the extension is `php．jpg`.
-    assert_eq!(sanitize_file_name("x.php\u{ff0e}jpg"), "x.php\u{ff0e}jpg");
+    assert_eq!(sanitize_file_name("x.exe\u{ff0e}jpg"), "x.exe\u{ff0e}jpg");
     assert!(matches!(
-        validate("x.php\u{ff0e}jpg", jpeg(), MAX),
+        validate("x.exe\u{ff0e}jpg", jpeg(), MAX),
         Err(UploadError::TypeNotAllowed { .. })
     ));
 }

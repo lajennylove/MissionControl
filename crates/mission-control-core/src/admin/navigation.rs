@@ -279,7 +279,7 @@ mod tests {
         };
         assert_eq!(positions.next(&hidden), NOT_IN_MENU);
         let under = PostTypeDef {
-            show_in_menu: Some(ShowInMenu::Under("tools.php".to_owned())),
+            show_in_menu: Some(ShowInMenu::Under("tools".to_owned())),
             ..def("under", None, None)
         };
         assert_eq!(positions.next(&under), NOT_IN_MENU);

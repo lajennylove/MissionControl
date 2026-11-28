@@ -1368,7 +1368,7 @@ async fn the_page_template_select_saves_as_wordpress_does() {
     assert_eq!(row["template"], "default");
 }
 
-/// A template stored with WordPress's file name (`templates/wide.php`, as an import brings it)
+/// A template stored with WordPress's file name (`templates/wide.tpl`, as an import brings it)
 /// is the theme's `templates/wide`: the form shows it, and a save that keeps it leaves the stored
 /// value as it is.
 #[tokio::test]
@@ -1387,7 +1387,7 @@ async fn an_imported_template_name_is_matched_and_kept() {
         db,
         draft.id,
         "_wp_page_template",
-        &json!("templates/wide.php"),
+        &json!("templates/wide.tpl"),
     )
     .await
     .unwrap();
@@ -1401,7 +1401,7 @@ async fn an_imported_template_name_is_matched_and_kept() {
         get_post_meta(db, draft.id, "_wp_page_template")
             .await
             .unwrap(),
-        Some(json!("templates/wide.php"))
+        Some(json!("templates/wide.tpl"))
     );
 }
 

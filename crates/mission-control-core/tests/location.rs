@@ -41,20 +41,20 @@ fn and_of_post_type_and_template_shows_only_on_the_combination() {
         "A",
         vec![vec![
             is(LocationParam::PostType, "event"),
-            is(LocationParam::PostTemplate, "x.php"),
+            is(LocationParam::PostTemplate, "x.tpl"),
         ]],
     );
     assert!(matches(
         &g,
-        &ScreenContext::post("event").with_page_template("x.php")
+        &ScreenContext::post("event").with_page_template("x.tpl")
     ));
     assert!(!matches(
         &g,
-        &ScreenContext::post("event").with_page_template("y.php")
+        &ScreenContext::post("event").with_page_template("y.tpl")
     ));
     assert!(!matches(
         &g,
-        &ScreenContext::post("page").with_page_template("x.php")
+        &ScreenContext::post("page").with_page_template("x.tpl")
     ));
     assert!(!matches(&g, &ScreenContext::post("event")));
 }
@@ -66,17 +66,17 @@ fn and_of_page_and_page_template_shows_only_on_the_combination() {
         "A",
         vec![vec![
             is(LocationParam::PostType, "page"),
-            is(LocationParam::PageTemplate, "x.php"),
+            is(LocationParam::PageTemplate, "x.tpl"),
         ]],
     );
     assert!(matches(
         &g,
-        &ScreenContext::post("page").with_page_template("x.php")
+        &ScreenContext::post("page").with_page_template("x.tpl")
     ));
     assert!(!matches(&g, &ScreenContext::post("page")));
     assert!(!matches(
         &g,
-        &ScreenContext::post("event").with_page_template("x.php")
+        &ScreenContext::post("event").with_page_template("x.tpl")
     ));
 }
 
@@ -167,7 +167,7 @@ fn default_template_matches_a_page_without_one() {
     ));
     assert!(!matches(
         &g,
-        &ScreenContext::post("page").with_page_template("x.php")
+        &ScreenContext::post("page").with_page_template("x.tpl")
     ));
 }
 
@@ -307,7 +307,7 @@ fn post_template_default_matches_any_post_type_without_a_template() {
     ));
     assert!(!matches(
         &g,
-        &ScreenContext::post("book").with_page_template("x.php")
+        &ScreenContext::post("book").with_page_template("x.tpl")
     ));
     // No post on the screen: nothing to test.
     assert!(!matches(&g, &ScreenContext::term("genre")));
@@ -318,11 +318,11 @@ fn post_template_matches_a_named_template_on_a_custom_post_type() {
     let g = group(
         "group_a",
         "A",
-        vec![vec![is(LocationParam::PostTemplate, "x.php")]],
+        vec![vec![is(LocationParam::PostTemplate, "x.tpl")]],
     );
     assert!(matches(
         &g,
-        &ScreenContext::post("book").with_page_template("x.php")
+        &ScreenContext::post("book").with_page_template("x.tpl")
     ));
     assert!(!matches(&g, &ScreenContext::post("book")));
 }
@@ -345,17 +345,17 @@ fn page_template_not_equal_fails_closed_off_pages() {
     let g = group(
         "group_a",
         "A",
-        vec![vec![is_not(LocationParam::PageTemplate, "x.php")]],
+        vec![vec![is_not(LocationParam::PageTemplate, "x.tpl")]],
     );
     assert!(matches(&g, &ScreenContext::post("page")));
     assert!(!matches(
         &g,
-        &ScreenContext::post("page").with_page_template("x.php")
+        &ScreenContext::post("page").with_page_template("x.tpl")
     ));
     assert!(!matches(&g, &ScreenContext::post("book")));
     assert!(!matches(
         &g,
-        &ScreenContext::post("book").with_page_template("y.php")
+        &ScreenContext::post("book").with_page_template("y.tpl")
     ));
 }
 

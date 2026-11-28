@@ -93,14 +93,14 @@ fn post_type_builder_keeps_wordpress_defaults_and_derives_labels() {
     assert_eq!(
         PostType::new("book")
             .labels("Books", "Book")
-            .show_under_menu("tools.php")
+            .show_under_menu("tools.tpl")
             .has_archive(true)
             .rewrite(Rewrite::Enabled(false))
             .build()
             .unwrap(),
         post_type_json(
             r#"{"slug": "book", "labels": {"name": "Books", "singular_name": "Book"},
-                "show_in_menu": "tools.php", "has_archive": true, "rewrite": false}"#
+                "show_in_menu": "tools.tpl", "has_archive": true, "rewrite": false}"#
         )
     );
 }
@@ -267,7 +267,7 @@ fn field_group_builder_equals_the_json_definition() {
         .and_location(
             LocationParam::PostTemplate,
             LocationOperator::IsNot,
-            "x.php",
+            "x.tpl",
         )
         .location(LocationParam::PostType, LocationOperator::Is, "page")
         .position(Position::Side)
@@ -311,7 +311,7 @@ fn field_group_builder_equals_the_json_definition() {
             ],
             "location": [
                 [{"param": "post_type", "operator": "==", "value": "event"},
-                 {"param": "post_template", "operator": "!=", "value": "x.php"}],
+                 {"param": "post_template", "operator": "!=", "value": "x.tpl"}],
                 [{"param": "post_type", "operator": "==", "value": "page"}]
             ],
             "position": "side",

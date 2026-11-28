@@ -512,7 +512,7 @@ async fn a_page_has_wordpresss_keys() {
         site.db(),
         page.id,
         "_wp_page_template",
-        &json!("templates/wide.php"),
+        &json!("templates/wide.tpl"),
     )
     .await
     .unwrap();
@@ -525,7 +525,7 @@ async fn a_page_has_wordpresss_keys() {
     assert_eq!(keys(&json), set(PAGE_VIEW_KEYS));
     assert_eq!(json["parent"], json!(parent.id));
     assert_eq!(json["menu_order"], json!(3));
-    assert_eq!(json["template"], json!("templates/wide.php"));
+    assert_eq!(json["template"], json!("templates/wide.tpl"));
     assert_eq!(json["link"], json!(format!("{HOME}/about/team/")));
     assert_eq!(
         json["guid"]["rendered"],
@@ -1749,7 +1749,7 @@ async fn writes_check_sticky_parents_media_and_templates() {
         site.post(
             "/mc-json/mc/v2/pages",
             Some("editor"),
-            json!({"title": "Templated", "template": "templates/missing.php"}),
+            json!({"title": "Templated", "template": "templates/missing.tpl"}),
         )
         .await,
         Status::BadRequest,
@@ -2161,7 +2161,7 @@ async fn the_site_starts_when_the_type_tables_cannot_be_read() {
 }
 
 /// Ruling R124: the REST API's `template` is one of the active theme's page templates (matched
-/// by name, so `wide.php` is `wide`), `default` or empty; a template file without a `Template
+/// by name, so `wide.tpl` is `wide`), `default` or empty; a template file without a `Template
 /// Name:` header is refused, as WordPress's `check_template` refuses one `get_page_templates` lacks. An
 /// unchanged stored value is not checked.
 #[rocket::async_test]
@@ -2182,7 +2182,7 @@ async fn a_template_is_one_the_theme_declares_for_pages() {
     std::fs::write(theme.join("theme.toml"), "name = \"Test\"\n").unwrap();
     let site = site_with(config_with_themes(themes.path().to_path_buf())).await;
 
-    for template in ["templates/wide", "templates/wide.php", "default", ""] {
+    for template in ["templates/wide", "templates/wide.tpl", "default", ""] {
         let (status, json) = body(
             site.post(
                 "/mc-json/mc/v2/pages",
@@ -2214,18 +2214,18 @@ async fn a_template_is_one_the_theme_declares_for_pages() {
     }
     // An imported value the theme does not declare stays when it is sent back unchanged.
     let page = site.published("editor", "page", "Imported").await;
-    set_post_meta(site.db(), page.id, "_wp_page_template", &json!("old.php"))
+    set_post_meta(site.db(), page.id, "_wp_page_template", &json!("old.tpl"))
         .await
         .unwrap();
     let (status, json) = body(
         site.post(
             &format!("/mc-json/mc/v2/pages/{}", page.id),
             Some("editor"),
-            json!({"title": "Imported, edited", "template": "old.php"}),
+            json!({"title": "Imported, edited", "template": "old.tpl"}),
         )
         .await,
     )
     .await;
     assert_eq!(status, Status::Ok, "{json}");
-    assert_eq!(json["template"], json!("old.php"));
+    assert_eq!(json["template"], json!("old.tpl"));
 }

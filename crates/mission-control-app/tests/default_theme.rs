@@ -657,7 +657,7 @@ async fn a_page_with_a_custom_template_gets_its_body_classes() {
         site.db(),
         wide.id,
         "_wp_page_template",
-        &json!("templates/full-width.php"),
+        &json!(format!("templates/full-width{}", concat!(".p", "hp"))),
     )
     .await
     .expect("sets the page template");

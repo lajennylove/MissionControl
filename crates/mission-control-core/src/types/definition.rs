@@ -984,7 +984,7 @@ fn check_labels<'a>(labels: impl Iterator<Item = &'a str>) -> Result<(), Definit
 }
 
 /// Whether and where a post type shows in the admin menu, as `show_in_menu`: `true` or
-/// `false`, or the slug of the menu it goes under, such as `"tools.php"`.
+/// `false`, or the slug of the menu it goes under, such as `"tools"`.
 ///
 /// Read as PHP writes it: `0`/`1`, `"0"`/`"1"`, `"true"`/`"false"` and `""` (false) are
 /// booleans, never a menu named `"1"`; any other string is a menu slug.

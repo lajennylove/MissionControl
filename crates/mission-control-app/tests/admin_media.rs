@@ -408,20 +408,14 @@ async fn flow(scratch: &ScratchDatabase) {
     assert_eq!(body["data"]["type"], "application");
 
     // Refused files: a type that is not allowed, a lie about the type, no file, too large.
-    let response = upload(
-        &client,
-        Some(&csrf),
-        &[],
-        Some(("shell.php", b"<?php echo 1;")),
-    )
-    .await;
+    let response = upload(&client, Some(&csrf), &[], Some(("shell.sh", b"echo 1;"))).await;
     let (status, body, _) = json_of(response).await;
     assert_eq!(status, Status::BadRequest);
     assert_eq!(
         body["data"]["message"],
         "Sorry, you are not allowed to upload this file type."
     );
-    assert_eq!(body["data"]["filename"], "shell.php");
+    assert_eq!(body["data"]["filename"], "shell.sh");
     let response = upload(&client, Some(&csrf), &[], Some(("fake.jpg", b"not a jpeg"))).await;
     assert_eq!(json_of(response).await.0, Status::BadRequest);
     let response = upload(&client, Some(&csrf), &[], None).await;

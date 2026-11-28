@@ -519,9 +519,9 @@ async fn refused_uploads_get_wordpresss_codes() {
     assert_error(
         site.upload_raw(
             Some("author"),
-            "shell.php",
-            "application/x-php",
-            b"<?php echo 1;".to_vec(),
+            "shell.sh",
+            "application/x-sh",
+            b"echo 1;".to_vec(),
             "",
         )
         .await,
@@ -868,7 +868,7 @@ async fn uploads_refuse_dot_files_and_paths_outside_the_folder() {
     let site = site().await;
     let folder = site.uploads.path().join("2026/11");
     std::fs::create_dir_all(&folder).unwrap();
-    for name in [".mc-tmp.1.2", ".htaccess", "notes.txt", "script.php"] {
+    for name in [".mc-tmp.1.2", ".htaccess", "notes.txt", "script.sh"] {
         std::fs::write(folder.join(name), b"secret").unwrap();
     }
     // A file the uploads folder holds by an allowed type is served as text, never sniffed.
@@ -880,7 +880,7 @@ async fn uploads_refuse_dot_files_and_paths_outside_the_folder() {
     for uri in [
         "/mc-content/uploads/2026/11/.mc-tmp.1.2",
         "/mc-content/uploads/2026/11/.htaccess",
-        "/mc-content/uploads/2026/11/script.php",
+        "/mc-content/uploads/2026/11/script.sh",
         "/mc-content/uploads/2026/11/missing.jpg",
         "/mc-content/uploads/../Cargo.toml",
         "/mc-content/uploads/2026/%2e%2e/11/notes.txt",

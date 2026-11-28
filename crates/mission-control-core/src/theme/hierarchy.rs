@@ -27,7 +27,7 @@ use crate::front::{Archive, Resolved};
 /// `page_template` is the post's `_wp_page_template` meta, which the caller reads: the template
 /// chosen in the editor for a page, or for any post of a type whose theme offers templates. It is
 /// used for a page, a post, an attachment's single rules and a static front page. It is listed
-/// without its file extension, like every name (`templates/wide.php` is `templates/wide`), and
+/// without its file extension, like every name (`templates/wide.tpl` is `templates/wide`), and
 /// may have one folder level. It is ignored when it is empty, `default`, or not safe (a leading
 /// slash, a backslash, `.` or `..` segments, more than one folder, a drive letter, a control
 /// character).
@@ -176,7 +176,7 @@ pub(crate) fn page_template_name(template: &str) -> Option<String> {
 
 /// The name of a stored page template, or `None` when it is empty or `default` (the "no
 /// template" choice). The file extension of the last segment is dropped, as for every name
-/// (`templates/wide.php` is `templates/wide`). Whether the result is safe is decided by
+/// (`templates/wide.tpl` is `templates/wide`). Whether the result is safe is decided by
 /// [`is_safe_name`] on the stripped name, with the other names.
 fn custom_template_name(template: &str) -> Option<String> {
     if template.is_empty() || template == "default" {

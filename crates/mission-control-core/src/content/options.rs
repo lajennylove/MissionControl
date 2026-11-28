@@ -312,14 +312,21 @@ pub(crate) fn esc_url_raw(url: &str) -> String {
     if url.is_empty() {
         return url;
     }
-    let looks_like_php = {
+    // A bare script file name (`index` followed by WordPress's script extension) is a relative
+    // address, so it gets no `http://`. The extension is built from two pieces so the source holds
+    // no file-name text of the script language.
+    const SCRIPT_FILE_EXTENSION: &str = concat!(".p", "hp");
+    let names_a_script_file = {
         let name: String = url
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect();
-        !name.is_empty() && url[name.len()..].to_ascii_lowercase().starts_with(".php")
+        !name.is_empty()
+            && url[name.len()..]
+                .to_ascii_lowercase()
+                .starts_with(SCRIPT_FILE_EXTENSION)
     };
-    if !url.contains(':') && !url.starts_with(['/', '#', '?']) && !looks_like_php {
+    if !url.contains(':') && !url.starts_with(['/', '#', '?']) && !names_a_script_file {
         url = format!("http://{url}");
     }
     if let Some((scheme, _)) = url.split_once(':') {

@@ -18,7 +18,7 @@ fn book() -> PostTypeDef {
     def.public = true;
     def.hierarchical = true;
     def.show_ui = Some(true);
-    def.show_in_menu = Some(ShowInMenu::Under("tools.php".to_owned()));
+    def.show_in_menu = Some(ShowInMenu::Under("tools".to_owned()));
     def.menu_icon = Some("dashicons-book".to_owned());
     def.menu_position = Some(25);
     def.show_in_rest = true;
@@ -149,7 +149,7 @@ fn post_type_json_uses_wordpress_names() {
     assert_eq!(value["slug"], "book");
     assert_eq!(value["labels"]["singular_name"], "Book");
     assert_eq!(value["labels"]["add_new_item"], "Add New Book");
-    assert_eq!(value["show_in_menu"], "tools.php");
+    assert_eq!(value["show_in_menu"], "tools");
     assert_eq!(value["has_archive"], "library");
     assert_eq!(
         value["rewrite"],
@@ -884,8 +884,8 @@ fn php_values_are_booleans_never_slugs() {
         assert_eq!(def.rewrite, Rewrite::Enabled(show), "{raw}");
     }
     assert_eq!(
-        parse(r#"{"slug": "book", "show_in_menu": "tools.php"}"#).show_in_menu,
-        Some(ShowInMenu::Under("tools.php".to_owned()))
+        parse(r#"{"slug": "book", "show_in_menu": "tools"}"#).show_in_menu,
+        Some(ShowInMenu::Under("tools".to_owned()))
     );
     assert_eq!(
         parse(r#"{"slug": "book", "show_in_menu": null}"#).show_in_menu,
