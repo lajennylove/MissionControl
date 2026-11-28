@@ -848,16 +848,32 @@ async fn a_single_shows_its_terms_in_a_custom_taxonomy() {
 #[rocket::async_test]
 async fn the_author_name_links_to_the_author_archive() {
     let site = Site::new().await;
+    // A shared server database keeps the users of earlier runs, and the archive resolves the
+    // lowest id with the name: this author gets a name no other run has.
+    let nicename = format!(
+        "e2e{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    raw::execute(
+        site.db(),
+        "UPDATE users SET name = ? WHERE id = ?",
+        &[nicename.clone().into(), site.author.into()],
+    )
+    .await
+    .unwrap();
     site.post("post", "Hello", "hello", 1).await;
     let client = site.client(Vec::new()).await;
 
     let (_, body) = get(&client, "/hello/").await;
     assert!(
-        main_of(&body).contains("<a href=\"/author/e2eadmin/\" target=\"_self\""),
+        main_of(&body).contains(&format!("<a href=\"/author/{nicename}/\" target=\"_self\"")),
         "{body}"
     );
     // The link goes to an archive that lists the author's posts.
-    let (status, body) = get(&client, "/author/e2eadmin/").await;
+    let (status, body) = get(&client, &format!("/author/{nicename}/")).await;
     assert_eq!(status, Status::Ok, "{body}");
     assert!(main_of(&body).contains("Hello"), "{body}");
     let (status, _) = get(&client, "/author/nobody/").await;
@@ -870,6 +886,16 @@ async fn the_author_name_links_to_the_author_archive() {
         main_of(&body).contains(&format!("<a href=\"/?author={}\"", site.author)),
         "{body}"
     );
+
+    // Only this test's own rows go: its posts, then its author.
+    for sql in [
+        "DELETE FROM posts WHERE author_id = ?",
+        "DELETE FROM users WHERE id = ?",
+    ] {
+        raw::execute(site.db(), sql, &[site.author.into()])
+            .await
+            .unwrap();
+    }
 }
 
 #[rocket::async_test]
