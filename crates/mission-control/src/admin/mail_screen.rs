@@ -1,15 +1,13 @@
-//! The Mail screens of the admin (MC-T49, phases c to f), at `/mc-admin/mail`:
+//! The Mail screen of the admin (MC-T49), drawn in the admin chrome: the Ignite resource
+//! `mail` (core's `admin::mail`) gives the page at `/mc-admin/mail`, and [`MailViews`] draws the
+//! Mail sections into it, before the page's first card. The views are chosen with `?view=`:
+//! the main page (settings, secrets, connections, test email, log), `connectivity`,
+//! `diagnostics`, `setup` (the step-by-step wizard), `tester` and `health`.
 //!
-//! - **The page** (`GET /mail`): the Mail settings form (non-secret values, saved as options, read by
-//!   the plugin through `config-get`), the secrets' presence by name (`.env`; never their values),
-//!   the Connect buttons for Gmail and Outlook, the test email, the connectivity check, the
-//!   diagnostics, the setup checklist, the mail tester and the health report, and the log.
-//! - **OAuth** (`GET /mail/oauth/<provider>/redirect` and `.../callback`): connects an account; the
-//!   refresh token is kept as an option and never shown.
-//!
-//! Every page needs `manage_options`, as the WordPress settings screens do. The page is a plain
-//! page, not Ignite's chrome (the panel renders its own screens from resources): a known gap.
+//! The POST routes (settings, test email, tester, OAuth) check the CSRF token and
+//! `manage_options`, and redirect back to a view. Nothing shows a secret or a token.
 
+use std::io::Cursor;
 use std::sync::Arc;
 
 use ignite_panel::{AdminUser, CsrfToken};
@@ -17,26 +15,32 @@ use mission_control_core::admin::managers::MANAGE_OPTIONS;
 use mission_control_core::content::{delete_option, get_option, set_option};
 use mission_control_core::hooks::Hooks;
 use mission_control_core::mail::{MailMessage, mc_send_mail};
+use mission_control_core::mail_auth::{self, Check, Verdict};
 use mission_control_core::mail_log::{self, Outcome};
 use mission_control_core::mail_oauth::{self, Provider};
 use mission_control_core::mail_settings;
-use mission_control_core::plugins::AuthMechanism;
-use mission_control_core::plugins::{SmtpConfig, SmtpEncryption, smtp_probe};
+use mission_control_core::plugins::{AuthMechanism, SmtpConfig, SmtpEncryption, smtp_probe};
 use orbit_orm::Database;
-use rocket::http::Status;
+use rocket::fairing::{Fairing, Info, Kind};
+use rocket::http::{ContentType, Method, Status};
+use rocket::request::Request;
 use rocket::response::Redirect;
 use rocket::response::content::RawHtml;
-use rocket::{Route, State};
+use rocket::{Response, Route, State};
 use serde_json::{Value, json};
 
 use super::media::{escape, token_matches};
 use super::{ADMIN_PATH, error_page};
 
-/// The Mail page's path (under the admin path).
+/// The Mail screen's path (the Ignite resource's slug under the admin path).
 const MAIL_PATH: &str = "/mail";
+/// The card Ignite draws its page in; the Mail sections go before it.
+const CARD: &str = "<section class=\"ig-card p-0\">";
+/// The option that keeps the last tester result, for its view.
+const TESTER_LAST: &str = "MAIL_TESTER_LAST";
 
-fn mail_url(notice: &str) -> String {
-    format!("{ADMIN_PATH}{MAIL_PATH}?{notice}")
+fn page_url(query: &str) -> String {
+    format!("{ADMIN_PATH}{MAIL_PATH}?{query}")
 }
 
 fn forbidden() -> (Status, RawHtml<String>) {
@@ -86,7 +90,7 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The fields of an urlencoded form body, in order.
+/// The fields of an urlencoded body or query, in order.
 fn form_fields(body: &str) -> Vec<(String, String)> {
     body.split('&')
         .filter(|p| !p.is_empty())
@@ -146,41 +150,6 @@ fn secret_set(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.trim().is_empty())
 }
 
-/// The page's HTML around `body`, with the notice at the top.
-fn page(title: &str, notice: Option<&str>, body: &str) -> RawHtml<String> {
-    let notice = notice
-        .map(|n| format!("<p class=\"notice\" role=\"status\">{}</p>", escape(n)))
-        .unwrap_or_default();
-    RawHtml(format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>{title}</title>
-<style>
-body{{font:16px/1.5 system-ui,sans-serif;margin:0;padding:16px;color:#1d1d1f;background:#fff}}
-main{{max-width:960px;margin:0 auto}}
-h1{{font-size:24px}} h2{{font-size:18px;margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:4px}}
-table{{border-collapse:collapse;width:100%;font-size:14px}} th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top}}
-label{{display:block;margin:8px 0 2px;font-weight:600}} input,select{{font:inherit;padding:6px;max-width:100%;width:360px}}
-button,.button{{font:inherit;padding:6px 12px;margin-top:8px;display:inline-block}}
-.notice{{background:#eef6ff;border:1px solid #9cc7f0;padding:8px 12px;border-radius:4px}}
-.bad{{color:#a40000}} .good{{color:#1a7f37}} .muted{{color:#666;font-size:14px}}
-@media (max-width:600px){{input,select{{width:100%}}}}
-</style>
-</head>
-<body>
-<main>
-{notice}
-{body}
-</main>
-</body>
-</html>"#
-    ))
-}
-
 const SECTION_NAMES: [(&str, &str); 17] = [
     (
         "MAIL_DKIM_SELECTOR",
@@ -207,7 +176,7 @@ const SECTION_NAMES: [(&str, &str); 17] = [
     ("OUTLOOK_REFRESH_TOKEN", "Outlook connection"),
 ];
 
-/// The settings the form shows as inputs (the two connection tokens are shown as status only).
+/// The settings the form shows as inputs (the connection tokens are shown as status only).
 const FORM_NAMES: [&str; 15] = [
     "MAIL_DKIM_SELECTOR",
     "MAIL_MAILER",
@@ -244,7 +213,7 @@ fn settings_form(token: &str, values: &[(String, String)]) -> String {
     for name in FORM_NAMES {
         let value = setting(values, name).unwrap_or("");
         html.push_str(&format!(
-            "<label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\">",
+            "<p><label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\"></p>",
             escape(label_of(name)),
             escape(value)
         ));
@@ -303,82 +272,599 @@ fn log_table(rows: &[mail_log::Row]) -> String {
     html
 }
 
-/// The notice the query string carries, in words for the owner.
-fn notice_text(notice: &str) -> Option<String> {
-    let fields = form_fields(notice);
-    let (key, value) = fields.first()?;
-    Some(match key.as_str() {
-        "saved" => "The mail settings are saved.".to_owned(),
-        "settings_error" => format!("The settings were not saved: {value}"),
-        "connected" => format!(
-            "{} is connected.",
-            if value == "outlook" {
-                "Outlook"
-            } else {
-                "Gmail"
-            }
-        ),
-        "oauth_error" => {
-            "The connection did not complete. Check the client id and secret, then connect again."
-                .to_owned()
-        }
-        "test_sent" => {
-            "The test email was accepted by the transport. Check the log below.".to_owned()
-        }
-        "test_failed" => format!("The test email was not sent: {value}"),
-        _ => return None,
+fn checks_table(checks: &[Check]) -> String {
+    if checks.is_empty() {
+        return "<p class=\"muted\">Set the From address to check its domain.</p>".to_owned();
+    }
+    let mut html = String::from("<table><tr><th>Check</th><th>Result</th><th>Detail</th></tr>");
+    for c in checks {
+        let (class, word) = match c.verdict {
+            Verdict::Pass => ("good", "pass"),
+            Verdict::Warn => ("muted", "warn"),
+            Verdict::Fail => ("bad", "fail"),
+        };
+        html.push_str(&format!(
+            "<tr><td>{}</td><td class=\"{class}\">{word}</td><td>{}</td></tr>",
+            escape(&c.name),
+            escape(&c.detail)
+        ));
+    }
+    html.push_str("</table>");
+    html
+}
+
+/// The DNS checks of the From domain, looked up from this server on a blocking thread.
+async fn domain_checks_for(db: &Database) -> Vec<Check> {
+    let values = settings_map(db).await;
+    let Some(domain) = setting(&values, "MAIL_FROM_ADDRESS")
+        .and_then(mail_auth::domain_of)
+        .map(str::to_owned)
+    else {
+        return Vec::new();
+    };
+    let selector = setting(&values, "MAIL_DKIM_SELECTOR")
+        .unwrap_or("default")
+        .to_owned();
+    tokio::task::spawn_blocking(move || mail_auth::domain_checks(&domain, &selector))
+        .await
+        .unwrap_or_default()
+}
+
+/// The SMTP settings the probe takes, from the saved values.
+fn smtp_config(values: &[(String, String)]) -> Result<SmtpConfig, String> {
+    let host = setting(values, "MAIL_HOST")
+        .ok_or("MAIL_HOST is not set")?
+        .to_owned();
+    let port = setting(values, "MAIL_PORT")
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(587);
+    let encryption = match setting(values, "MAIL_ENCRYPTION") {
+        Some("ssl") => SmtpEncryption::Tls,
+        Some("none" | "null") => SmtpEncryption::None,
+        _ => SmtpEncryption::StartTls,
+    };
+    Ok(SmtpConfig {
+        host,
+        port,
+        encryption,
+        username: None,
+        password: None,
+        auth: AuthMechanism::Plain,
     })
 }
 
-/// `GET /mc-admin/mail`: the Mail page.
-#[rocket::get("/mail?<notice>")]
-async fn page_view(
+/// The notice the query carries, in words for the owner.
+fn notice_text(query: &str) -> Option<String> {
+    for (key, value) in form_fields(query) {
+        let text = match key.as_str() {
+            "saved" => "The mail settings are saved.".to_owned(),
+            "settings_error" => format!("The settings were not saved: {value}"),
+            "connected" => format!(
+                "{} is connected.",
+                if value == "outlook" { "Outlook" } else { "Gmail" }
+            ),
+            "oauth_error" => "The connection did not complete. Check the client id and secret, then connect again.".to_owned(),
+            "test_sent" => "The test email was accepted by the transport. Check the log below.".to_owned(),
+            "test_failed" => format!("The test email was not sent: {value}"),
+            _ => continue,
+        };
+        return Some(text);
+    }
+    None
+}
+
+fn tabs(view: &str) -> String {
+    let items = [
+        ("", "Mail"),
+        ("setup", "Setup"),
+        ("connectivity", "Connectivity"),
+        ("diagnostics", "Diagnostics"),
+        ("tester", "Mail tester"),
+        ("health", "Health report"),
+    ];
+    let mut html = String::from("<nav class=\"mc-mail-tabs\">");
+    for (slug, label) in items {
+        let current = if slug == view {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        let href = if slug.is_empty() {
+            format!("{ADMIN_PATH}{MAIL_PATH}")
+        } else {
+            format!("{ADMIN_PATH}{MAIL_PATH}?view={slug}")
+        };
+        html.push_str(&format!("<a href=\"{href}\"{current}>{label}</a> "));
+    }
+    html.push_str("</nav>");
+    html
+}
+
+/// The Mail sections for `view`, with the notice (if any) and the form token.
+pub(crate) async fn fragment(
+    db: &Database,
+    view: &str,
+    step: Option<usize>,
+    notice: Option<&str>,
+    token: &str,
+) -> String {
+    let values = settings_map(db).await;
+    let body = match view {
+        "setup" => setup_section(db, &values, step, token).await,
+        "connectivity" => connectivity_section(&values).await,
+        "diagnostics" => diagnostics_section(db, &values).await,
+        "tester" => tester_section(db, token).await,
+        "health" => health_section(db, &values).await,
+        _ => main_section(db, &values, token).await,
+    };
+    let notice = notice
+        .and_then(notice_text)
+        .map(|n| format!("<p class=\"notice\" role=\"status\">{}</p>", escape(&n)))
+        .unwrap_or_default();
+    format!(
+        "<div class=\"mc-mail\"><h1>Mail</h1>{}{notice}{body}</div>",
+        tabs(view)
+    )
+}
+
+async fn main_section(db: &Database, values: &[(String, String)], token: &str) -> String {
+    let mailer = setting(values, "MAIL_MAILER");
+    let rows = mail_log::recent(db, 100).await.unwrap_or_default();
+    let gmail = setting(values, "GMAIL_REFRESH_TOKEN").is_some();
+    let outlook = setting(values, "OUTLOOK_REFRESH_TOKEN").is_some();
+    let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    format!(
+        "<h2>Settings</h2>{settings}\
+         <h2>Secrets</h2>{secrets}\
+         <h2>Connections</h2>\
+         <p>Gmail: {g} <a href=\"{base}/oauth/gmail/redirect\">Connect Gmail</a></p>\
+         <p>Outlook: {o} <a href=\"{base}/oauth/outlook/redirect\">Connect Outlook</a></p>\
+         <h2>Test email</h2>\
+         <form method=\"post\" action=\"{base}/test\"><input type=\"hidden\" name=\"_token\" value=\"{csrf}\">\
+         <p><label for=\"to\">Send a test email to</label><input id=\"to\" name=\"to\" type=\"email\" required></p>\
+         <p><button type=\"submit\">Send the test email</button></p></form>\
+         <h2>Log</h2>{log}",
+        settings = settings_form(token, values),
+        secrets = secrets_table(mailer),
+        g = if gmail {
+            "<span class=\"good\">connected</span>"
+        } else {
+            "<span class=\"bad\">not connected</span>"
+        },
+        o = if outlook {
+            "<span class=\"good\">connected</span>"
+        } else {
+            "<span class=\"bad\">not connected</span>"
+        },
+        csrf = escape(token),
+        log = log_table(&rows),
+    )
+}
+
+/// The wizard's steps. Each step saves its own settings and moves on; step 6 is done.
+const WIZARD_STEPS: [&str; 5] = [
+    "Choose a mailer",
+    "Sender address",
+    "Transport",
+    "Secrets and connection",
+    "Send a test email",
+];
+
+/// The settings a step saves (step 3 depends on the mailer).
+fn step_fields(step: usize, mailer: Option<&str>) -> Vec<&'static str> {
+    match step {
+        1 => vec!["MAIL_MAILER"],
+        2 => vec!["MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_DKIM_SELECTOR"],
+        3 => match mailer {
+            Some("smtp") => vec![
+                "MAIL_HOST",
+                "MAIL_PORT",
+                "MAIL_ENCRYPTION",
+                "MAIL_USERNAME",
+                "MAIL_AUTH",
+            ],
+            Some("mailgun") => vec!["MAILGUN_DOMAIN", "MAILGUN_ENDPOINT"],
+            Some("sendgrid") => vec!["SENDGRID_REGION"],
+            Some("sparkpost") => vec!["SPARKPOST_REGION"],
+            Some("gmail") => vec!["GMAIL_CLIENT_ID"],
+            Some("outlook") => vec!["OUTLOOK_CLIENT_ID"],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+async fn setup_section(
+    db: &Database,
+    values: &[(String, String)],
+    step: Option<usize>,
+    token: &str,
+) -> String {
+    let mailer = setting(values, "MAIL_MAILER");
+    let secrets_ok = mailer
+        .map(mail_settings::secrets_of)
+        .unwrap_or(&[])
+        .iter()
+        .all(|n| secret_set(n));
+    let connected = match mailer {
+        Some("gmail") => setting(values, "GMAIL_REFRESH_TOKEN").is_some(),
+        Some("outlook") => setting(values, "OUTLOOK_REFRESH_TOKEN").is_some(),
+        _ => true,
+    };
+    let sent = mail_log::recent(db, 100)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|r| r.status == "sent");
+    // The step to show: the one asked for, else the first not done.
+    let done = [
+        mailer.is_some(),
+        setting(values, "MAIL_FROM_ADDRESS").is_some(),
+        setting(values, "MAIL_HOST").is_some() || mailer != Some("smtp") && mailer.is_some(),
+        secrets_ok && connected,
+        sent,
+    ];
+    let first_open = done
+        .iter()
+        .position(|d| !d)
+        .map(|i| i + 1)
+        .unwrap_or(WIZARD_STEPS.len() + 1);
+    let current = step.unwrap_or(first_open).clamp(1, WIZARD_STEPS.len() + 1);
+    let mut nav = String::from("<ol class=\"mc-wizard\">");
+    for (i, title) in WIZARD_STEPS.iter().enumerate() {
+        let n = i + 1;
+        let mark = if done[i] { "[done]" } else { "[to do]" };
+        let style = if n == current {
+            " aria-current=\"step\""
+        } else {
+            ""
+        };
+        nav.push_str(&format!(
+            "<li{style}><a href=\"{ADMIN_PATH}{MAIL_PATH}?view=setup&amp;step={n}\">{mark} {}</a></li>",
+            escape(title)
+        ));
+    }
+    nav.push_str("</ol>");
+    let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    let body = if current > WIZARD_STEPS.len() {
+        format!(
+            "<p class=\"good\">Mail is set up: a test email has been sent. <a href=\"{base}\">Open the Mail page</a>.</p>"
+        )
+    } else {
+        let mut form = format!(
+            "<h2>Step {current} of {}: {}</h2><form method=\"post\" action=\"{base}/wizard\">\
+             <input type=\"hidden\" name=\"_token\" value=\"{}\"><input type=\"hidden\" name=\"step\" value=\"{current}\">",
+            WIZARD_STEPS.len(),
+            escape(WIZARD_STEPS[current - 1]),
+            escape(token)
+        );
+        match current {
+            1 => {
+                form.push_str("<p><label for=\"MAIL_MAILER\">Mailer</label><select id=\"MAIL_MAILER\" name=\"MAIL_MAILER\">");
+                for m in mail_settings::MAILERS {
+                    let sel = if Some(m) == mailer { " selected" } else { "" };
+                    form.push_str(&format!("<option value=\"{m}\"{sel}>{m}</option>"));
+                }
+                form.push_str("</select></p>");
+            }
+            2 => {
+                for name in step_fields(2, mailer) {
+                    let value = setting(values, name).unwrap_or("");
+                    form.push_str(&format!(
+                        "<p><label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\"></p>",
+                        escape(label_of(name)),
+                        escape(value)
+                    ));
+                }
+            }
+            3 => {
+                let fields = step_fields(3, mailer);
+                if fields.is_empty() {
+                    form.push_str(
+                        "<p class=\"muted\">This mailer needs no transport settings.</p>",
+                    );
+                }
+                for name in fields {
+                    let value = setting(values, name).unwrap_or("");
+                    form.push_str(&format!(
+                        "<p><label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\"></p>",
+                        escape(label_of(name)),
+                        escape(value)
+                    ));
+                }
+            }
+            4 => {
+                form.push_str(&secrets_table(mailer));
+                if matches!(mailer, Some("gmail" | "outlook")) {
+                    let slug = mailer.unwrap_or("gmail");
+                    form.push_str(&format!(
+                        "<p><a href=\"{base}/oauth/{slug}/redirect\">Connect {slug}</a></p>"
+                    ));
+                }
+                form.push_str("<p class=\"muted\">Put any missing secret in the .env file, then reload this step.</p>");
+            }
+            _ => {
+                form.push_str(&format!(
+                    "<p class=\"muted\">Send the test email from the Mail page to finish the set-up.</p>\
+                     <p><a href=\"{base}\">Open the Mail page</a></p>"
+                ));
+            }
+        }
+        if current <= 4 {
+            let back = if current > 1 {
+                format!(
+                    "<a href=\"{base}?view=setup&amp;step={}\">Back</a> ",
+                    current - 1
+                )
+            } else {
+                String::new()
+            };
+            form.push_str(&format!(
+                "<p>{back}<button type=\"submit\">Save and continue</button></p>"
+            ));
+        }
+        form.push_str("</form>");
+        form
+    };
+    format!("<h2>Setup</h2>{nav}{body}")
+}
+
+async fn connectivity_section(values: &[(String, String)]) -> String {
+    let mailer = setting(values, "MAIL_MAILER").unwrap_or("");
+    if mailer != "smtp" {
+        return format!(
+            "<h2>Connectivity</h2><p>The check says hello to an SMTP server. The mailer is <code>{}</code>; \
+             send the test email from the Mail page to check an API transport.</p>",
+            escape(if mailer.is_empty() { "not set" } else { mailer })
+        );
+    }
+    let config = match smtp_config(values) {
+        Ok(c) => c,
+        Err(why) => return format!("<h2>Connectivity</h2><p class=\"bad\">{}</p>", escape(&why)),
+    };
+    let result = tokio::task::spawn_blocking(move || smtp_probe(&config))
+        .await
+        .unwrap_or_else(|_| Err("the check could not run".to_owned()));
+    match result {
+        Ok(probe) => format!(
+            "<h2>Connectivity</h2><p class=\"good\">The server answered.</p><ul>\
+             <li>Greeting: <code>{}</code></li><li>Encrypted: {}</li><li>STARTTLS offered: {}</li>\
+             <li>AUTH mechanisms: {}</li></ul><p class=\"muted\">No login was attempted and no mail was sent.</p>",
+            escape(&probe.greeting),
+            if probe.encrypted { "yes" } else { "no" },
+            if probe.starttls_offered { "yes" } else { "no" },
+            escape(&probe.auth.join(", ")),
+        ),
+        Err(why) => format!(
+            "<h2>Connectivity</h2><p class=\"bad\">The check failed: {}</p>",
+            escape(&why)
+        ),
+    }
+}
+
+async fn diagnostics_section(db: &Database, values: &[(String, String)]) -> String {
+    let mut checks: Vec<(bool, String)> = Vec::new();
+    let mailer = setting(values, "MAIL_MAILER");
+    checks.push((
+        mailer.is_some_and(|m| mail_settings::MAILERS.contains(&m)),
+        "A mailer is named (MAIL_MAILER).".into(),
+    ));
+    let from_ok = setting(values, "MAIL_FROM_ADDRESS")
+        .is_some_and(|a| mail_settings::validate("MAIL_FROM_ADDRESS", a).is_ok());
+    checks.push((
+        from_ok,
+        "The From address is set and valid (MAIL_FROM_ADDRESS).".into(),
+    ));
+    for name in mailer.map(mail_settings::secrets_of).unwrap_or(&[]) {
+        checks.push((
+            secret_set(name),
+            format!("The secret {name} is set in .env."),
+        ));
+    }
+    if mailer == Some("gmail") {
+        checks.push((
+            setting(values, "GMAIL_REFRESH_TOKEN").is_some(),
+            "Gmail is connected.".into(),
+        ));
+    }
+    if mailer == Some("outlook") {
+        checks.push((
+            setting(values, "OUTLOOK_REFRESH_TOKEN").is_some(),
+            "Outlook is connected.".into(),
+        ));
+    }
+    let rows = mail_log::recent(db, 50).await.unwrap_or_default();
+    let failures = rows.iter().filter(|r| r.status == "failed").count();
+    checks.push((
+        failures == 0,
+        format!("No failed mail in the last 50 attempts ({failures} failed)."),
+    ));
+    let mut list = String::from("<table><tr><th>Check</th><th>Result</th></tr>");
+    for (ok, text) in &checks {
+        list.push_str(&format!(
+            "<tr><td>{}</td><td class=\"{}\">{}</td></tr>",
+            escape(text),
+            if *ok { "good" } else { "bad" },
+            if *ok { "pass" } else { "fail" }
+        ));
+    }
+    list.push_str("</table><p class=\"muted\">The mail is tested for real by the test email on the Mail page.</p>");
+    format!("<h2>Diagnostics</h2>{list}")
+}
+
+async fn tester_section(db: &Database, token: &str) -> String {
+    let last = get_option(db, TESTER_LAST).await.ok().flatten();
+    let result = match last {
+        Some(value) => {
+            let score = value.get("score").and_then(Value::as_u64).unwrap_or(0);
+            let sent = value
+                .get("sent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let checks: Vec<Check> = value
+                .get("checks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|c| Check {
+                    name: c
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    verdict: match c.get("verdict").and_then(Value::as_str) {
+                        Some("pass") => Verdict::Pass,
+                        Some("warn") => Verdict::Warn,
+                        _ => Verdict::Fail,
+                    },
+                    detail: c
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                })
+                .collect();
+            format!(
+                "<p>{}</p><p>Score: <strong>{score} / 100</strong> (from the local checks; no external service).</p>{}",
+                escape(&sent),
+                checks_table(&checks)
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        "<h2>Mail tester</h2><p>The test email is sent to the address you give. The score comes from the local checks: \
+         SPF, DKIM and DMARC of the From domain, and the message's own headers and body.</p>\
+         <form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/tester\"><input type=\"hidden\" name=\"_token\" value=\"{}\">\
+         <p><label for=\"to\">Address to send the test to</label><input id=\"to\" name=\"to\" type=\"email\" required></p>\
+         <p><button type=\"submit\">Send and score</button></p></form>{result}",
+        escape(token)
+    )
+}
+
+async fn health_section(db: &Database, _values: &[(String, String)]) -> String {
+    let rows = mail_log::recent(db, 500).await.unwrap_or_default();
+    let sent = rows
+        .iter()
+        .filter(|r| r.status == Outcome::Sent.as_str())
+        .count();
+    let failed = rows.len() - sent;
+    let last_failure = rows
+        .iter()
+        .find(|r| r.status == Outcome::Failed.as_str())
+        .and_then(|r| r.error.clone())
+        .unwrap_or_else(|| "none".to_owned());
+    let checks = domain_checks_for(db).await;
+    format!(
+        "<h2>Health report</h2><h3>Sending domain</h3>{checks}\
+         <h3>Mail log</h3><table><tr><th>Sent (last {n} attempts)</th><td>{sent}</td></tr>\
+         <tr><th>Failed</th><td>{failed}</td></tr><tr><th>Last failure</th><td>{last}</td></tr></table>\
+         <p class=\"muted\">SPF, DKIM and DMARC are looked up from this server's own DNS; no external service is used.</p>",
+        checks = checks_table(&checks),
+        n = rows.len(),
+        last = escape(&last_failure),
+    )
+}
+
+/// Draws the Mail sections into the Mail page, before Ignite's first card.
+pub(crate) struct MailViews;
+
+#[rocket::async_trait]
+impl Fairing for MailViews {
+    fn info(&self) -> Info {
+        Info {
+            name: "Mission Control mail screen",
+            kind: Kind::Response,
+        }
+    }
+
+    async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
+        let path = request.uri().path();
+        let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+        if request.method() != Method::Get
+            || response.status() != Status::Ok
+            || !(path.as_str() == base || path.as_str() == format!("{base}/"))
+            || response.content_type() != Some(ContentType::HTML)
+        {
+            return;
+        }
+        let Some(db) = request.rocket().state::<Arc<Database>>() else {
+            return;
+        };
+        let (Some(user), Some(token)) = (
+            request.guard::<AdminUser>().await.succeeded(),
+            request.guard::<CsrfToken>().await.succeeded(),
+        ) else {
+            return;
+        };
+        if !user.can(MANAGE_OPTIONS) {
+            return;
+        }
+        let query = request
+            .uri()
+            .query()
+            .map(|q| q.as_str().to_owned())
+            .unwrap_or_default();
+        let view = form_fields(&query)
+            .into_iter()
+            .find(|(k, _)| k == "view")
+            .map(|(_, v)| v)
+            .unwrap_or_default();
+        let step = form_fields(&query)
+            .into_iter()
+            .find(|(k, _)| k == "step")
+            .and_then(|(_, v)| v.parse::<usize>().ok());
+        let block = fragment(db, &view, step, Some(&query), token.value()).await;
+        let Ok(html) = response.body_mut().to_string().await else {
+            return;
+        };
+        let html = match html.find(CARD) {
+            Some(at) => format!("{}{block}{}", &html[..at], &html[at..]),
+            None => html,
+        };
+        response.set_sized_body(html.len(), Cursor::new(html));
+    }
+}
+
+/// `POST /mc-admin/mail/wizard`: saves one step's settings, then goes to the next step.
+#[rocket::post("/mail/wizard", data = "<body>")]
+async fn wizard_step(
     user: AdminUser,
     token: CsrfToken,
     db: &State<Arc<Database>>,
-    notice: Option<&str>,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
+    body: String,
+) -> Result<Redirect, (Status, RawHtml<String>)> {
+    let fields = form_fields(&body);
+    if !token_matches(&token, field(&fields, "_token")) {
+        return Err(expired());
+    }
     if !user.can(MANAGE_OPTIONS) {
         return Err(forbidden());
     }
+    let step = field(&fields, "step")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1);
     let values = settings_map(db).await;
-    let mailer = setting(&values, "MAIL_MAILER");
-    let rows = mail_log::recent(db, 100).await.unwrap_or_default();
-    let notice = notice.and_then(notice_text);
-    let gmail_connected = setting(&values, "GMAIL_REFRESH_TOKEN").is_some();
-    let outlook_connected = setting(&values, "OUTLOOK_REFRESH_TOKEN").is_some();
-    let base = format!("{ADMIN_PATH}{MAIL_PATH}");
-    let body = format!(
-        "<h1>Mail</h1>\
-         <p><a href=\"{base}/setup\">Setup checklist</a> · <a href=\"{base}/diagnostics\">Diagnostics</a> · \
-         <a href=\"{base}/connectivity\">Connectivity</a> · <a href=\"{base}/tester\">Mail tester</a> · \
-         <a href=\"{base}/health\">Health report</a></p>\
-         <h2>Settings</h2>{settings}\
-         <h2>Secrets</h2>{secrets}\
-         <h2>Connections</h2>\
-         <p>Gmail: {gmail} <a class=\"button\" href=\"{base}/oauth/gmail/redirect\">Connect Gmail</a></p>\
-         <p>Outlook: {outlook} <a class=\"button\" href=\"{base}/oauth/outlook/redirect\">Connect Outlook</a></p>\
-         <h2>Test email</h2>\
-         <form method=\"post\" action=\"{base}/test\"><input type=\"hidden\" name=\"_token\" value=\"{csrf}\">\
-         <label for=\"to\">Send a test email to</label><input id=\"to\" name=\"to\" type=\"email\" required>\
-         <p><button type=\"submit\">Send the test email</button></p></form>\
-         <h2>Log</h2>{log}",
-        settings = settings_form(token.value(), &values),
-        secrets = secrets_table(mailer),
-        gmail = if gmail_connected {
-            "<span class=\"good\">connected</span>"
-        } else {
-            "<span class=\"bad\">not connected</span>"
-        },
-        outlook = if outlook_connected {
-            "<span class=\"good\">connected</span>"
-        } else {
-            "<span class=\"bad\">not connected</span>"
-        },
-        csrf = escape(token.value()),
-        log = log_table(&rows),
-    );
-    Ok(page("Mail", notice.as_deref(), &body))
+    let mailer_now = field(&fields, "MAIL_MAILER")
+        .map(str::to_owned)
+        .or_else(|| setting(&values, "MAIL_MAILER").map(str::to_owned));
+    let saved: Vec<(String, String)> = step_fields(step, mailer_now.as_deref())
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                field(&fields, name).unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    Ok(match mail_settings::save(db, &saved).await {
+        Ok(()) => Redirect::to(page_url(&format!("view=setup&step={}", step + 1))),
+        Err(why) => Redirect::to(page_url(&format!(
+            "view=setup&step={step}&settings_error={}",
+            rocket::http::RawStr::new(&why).percent_encode()
+        ))),
+    })
 }
 
 /// `POST /mc-admin/mail/settings`: saves the non-secret settings (each one checked).
@@ -405,13 +891,13 @@ async fn save_settings(
             )
         })
         .collect();
-    match mail_settings::save(db, &values).await {
-        Ok(()) => Ok(Redirect::to(mail_url("saved=1"))),
-        Err(why) => Ok(Redirect::to(mail_url(&format!(
+    Ok(match mail_settings::save(db, &values).await {
+        Ok(()) => Redirect::to(page_url("saved=1")),
+        Err(why) => Redirect::to(page_url(&format!(
             "settings_error={}",
             rocket::http::RawStr::new(&why).percent_encode()
-        )))),
-    }
+        ))),
+    })
 }
 
 /// `POST /mc-admin/mail/test`: sends a test email through the transport (logged either way).
@@ -436,198 +922,17 @@ async fn send_test(
         "Mail test from Mission Control",
         "This is a test email from Mission Control. If you can read it, the mail transport works.",
     );
-    let outcome = mc_send_mail(db, hooks, message).await;
-    Ok(match outcome {
-        Ok(_) => Redirect::to(mail_url("test_sent=1")),
-        Err(why) => Redirect::to(mail_url(&format!(
+    Ok(match mc_send_mail(db, hooks, message).await {
+        Ok(_) => Redirect::to(page_url("test_sent=1")),
+        Err(why) => Redirect::to(page_url(&format!(
             "test_failed={}",
             rocket::http::RawStr::new(&why.to_string()).percent_encode()
         ))),
     })
 }
 
-/// The SMTP settings as the probe takes them, from the saved values.
-fn smtp_config(values: &[(String, String)]) -> Result<SmtpConfig, String> {
-    let host = setting(values, "MAIL_HOST")
-        .ok_or("MAIL_HOST is not set")?
-        .to_owned();
-    let port = setting(values, "MAIL_PORT")
-        .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or(587);
-    let encryption = match setting(values, "MAIL_ENCRYPTION") {
-        Some("ssl") => SmtpEncryption::Tls,
-        Some("none" | "null") => SmtpEncryption::None,
-        _ => SmtpEncryption::StartTls,
-    };
-    Ok(SmtpConfig {
-        host,
-        port,
-        encryption,
-        username: None,
-        password: None,
-        auth: AuthMechanism::Plain,
-    })
-}
-
-/// `GET /mc-admin/mail/connectivity`: says hello to the SMTP server (no login, nothing sent).
-#[rocket::get("/mail/connectivity")]
-async fn connectivity(
-    user: AdminUser,
-    db: &State<Arc<Database>>,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
-    if !user.can(MANAGE_OPTIONS) {
-        return Err(forbidden());
-    }
-    let values = settings_map(db).await;
-    let mailer = setting(&values, "MAIL_MAILER").unwrap_or("");
-    let body = if mailer != "smtp" {
-        format!(
-            "<h1>Connectivity</h1><p>The connectivity check says hello to an SMTP server. The mailer is <code>{}</code>; \
-             send the test email from the Mail page to check an API transport.</p><p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
-            escape(if mailer.is_empty() { "not set" } else { mailer })
-        )
-    } else {
-        let config = smtp_config(&values).map_err(|why| unavailable(&why))?;
-        let result = tokio::task::spawn_blocking(move || smtp_probe(&config))
-            .await
-            .map_err(|_| unavailable("The check could not run."))?;
-        match result {
-            Ok(probe) => format!(
-                "<h1>Connectivity</h1><p class=\"good\">The server answered.</p><ul>\
-                 <li>Greeting: <code>{}</code></li><li>Encrypted: {}</li><li>STARTTLS offered: {}</li>\
-                 <li>AUTH mechanisms: {}</li></ul><p class=\"muted\">No login was attempted and no mail was sent.</p>\
-                 <p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
-                escape(&probe.greeting),
-                if probe.encrypted { "yes" } else { "no" },
-                if probe.starttls_offered { "yes" } else { "no" },
-                escape(&probe.auth.join(", ")),
-            ),
-            Err(why) => format!(
-                "<h1>Connectivity</h1><p class=\"bad\">The check failed: {}</p><p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
-                escape(&why)
-            ),
-        }
-    };
-    Ok(page("Connectivity", None, &body))
-}
-
-/// `GET /mc-admin/mail/diagnostics`: a checklist of what the site needs to send mail.
-#[rocket::get("/mail/diagnostics")]
-async fn diagnostics(
-    user: AdminUser,
-    db: &State<Arc<Database>>,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
-    if !user.can(MANAGE_OPTIONS) {
-        return Err(forbidden());
-    }
-    let values = settings_map(db).await;
-    let mut checks: Vec<(bool, String)> = Vec::new();
-    let mailer = setting(&values, "MAIL_MAILER");
-    checks.push((
-        mailer.is_some_and(|m| mail_settings::MAILERS.contains(&m)),
-        "A mailer is named (MAIL_MAILER).".into(),
-    ));
-    let from_ok = setting(&values, "MAIL_FROM_ADDRESS")
-        .is_some_and(|a| mail_settings::validate("MAIL_FROM_ADDRESS", a).is_ok());
-    checks.push((
-        from_ok,
-        "The From address is set and valid (MAIL_FROM_ADDRESS).".into(),
-    ));
-    for name in mailer.map(mail_settings::secrets_of).unwrap_or(&[]) {
-        checks.push((
-            secret_set(name),
-            format!("The secret {name} is set in .env."),
-        ));
-    }
-    if mailer == Some("gmail") {
-        checks.push((
-            setting(&values, "GMAIL_REFRESH_TOKEN").is_some(),
-            "Gmail is connected.".into(),
-        ));
-    }
-    if mailer == Some("outlook") {
-        checks.push((
-            setting(&values, "OUTLOOK_REFRESH_TOKEN").is_some(),
-            "Outlook is connected.".into(),
-        ));
-    }
-    let rows = mail_log::recent(db, 50).await.unwrap_or_default();
-    let recent_failures = rows.iter().filter(|r| r.status == "failed").count();
-    checks.push((
-        recent_failures == 0,
-        format!("No failed mail in the last 50 attempts ({recent_failures} failed)."),
-    ));
-    let mut list = String::from("<table><tr><th>Check</th><th>Result</th></tr>");
-    for (ok, text) in &checks {
-        list.push_str(&format!(
-            "<tr><td>{}</td><td class=\"{}\">{}</td></tr>",
-            escape(text),
-            if *ok { "good" } else { "bad" },
-            if *ok { "pass" } else { "fail" }
-        ));
-    }
-    list.push_str("</table><p class=\"muted\">The mail is tested for real by the test email on the Mail page.</p>");
-    let body = format!(
-        "<h1>Diagnostics</h1>{list}<p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>"
-    );
-    Ok(page("Diagnostics", None, &body))
-}
-
-/// `GET /mc-admin/mail/setup`: the setup checklist, step by step.
-#[rocket::get("/mail/setup")]
-async fn setup(
-    user: AdminUser,
-    db: &State<Arc<Database>>,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
-    if !user.can(MANAGE_OPTIONS) {
-        return Err(forbidden());
-    }
-    let values = settings_map(db).await;
-    let mailer = setting(&values, "MAIL_MAILER");
-    let secrets_ok = mailer
-        .map(mail_settings::secrets_of)
-        .unwrap_or(&[])
-        .iter()
-        .all(|n| secret_set(n));
-    let connected = match mailer {
-        Some("gmail") => setting(&values, "GMAIL_REFRESH_TOKEN").is_some(),
-        Some("outlook") => setting(&values, "OUTLOOK_REFRESH_TOKEN").is_some(),
-        _ => true,
-    };
-    let sent = mail_log::recent(db, 100)
-        .await
-        .unwrap_or_default()
-        .iter()
-        .any(|r| r.status == "sent");
-    let steps = [
-        ("Choose a mailer", mailer.is_some()),
-        (
-            "Save the sender address",
-            setting(&values, "MAIL_FROM_ADDRESS").is_some(),
-        ),
-        ("Put the secrets in .env", secrets_ok),
-        ("Connect the account (Gmail and Outlook only)", connected),
-        ("Send a test email", sent),
-    ];
-    let mut list = String::from("<ol>");
-    for (text, done) in steps {
-        list.push_str(&format!(
-            "<li class=\"{}\">{} {}</li>",
-            if done { "good" } else { "bad" },
-            if done { "[done]" } else { "[to do]" },
-            escape(text)
-        ));
-    }
-    list.push_str("</ol>");
-    let body = format!(
-        "<h1>Mail setup</h1>{list}<p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Open the Mail page</a> to change any step.</p>"
-    );
-    Ok(page("Mail setup", None, &body))
-}
-
-/// `POST /mc-admin/mail/tester`: sends the test email to the address given, and scores the
-/// sender from the local checks (SPF, DKIM, DMARC of the From domain, and the message's own
-/// headers and body). No external service scores it.
+/// `POST /mc-admin/mail/tester`: sends the test email to the address given, scores the sender
+/// from the local checks, and keeps the result for the tester view.
 #[rocket::post("/mail/tester", data = "<body>")]
 async fn score_test(
     user: AdminUser,
@@ -635,7 +940,7 @@ async fn score_test(
     db: &State<Arc<Database>>,
     hooks: &State<Arc<Hooks>>,
     body: String,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
+) -> Result<Redirect, (Status, RawHtml<String>)> {
     let fields = form_fields(&body);
     if !token_matches(&token, field(&fields, "_token")) {
         return Err(expired());
@@ -649,140 +954,39 @@ async fn score_test(
         .to_owned();
     let to = field(&fields, "to").unwrap_or("").trim().to_owned();
     let subject = "Mail tester from Mission Control".to_owned();
-    let text = "This is a test email from Mission Control, sent to be scored.".to_owned();
-    let html = "<p>This is a test email from Mission Control, sent to be scored.</p>".to_owned();
     let message = MailMessage {
         from: (!from.is_empty()).then(|| from.clone()),
         to: vec![to],
         subject: subject.clone(),
-        text: Some(text),
-        html: Some(html),
+        text: Some("This is a test email from Mission Control, sent to be scored.".to_owned()),
+        html: Some(
+            "<p>This is a test email from Mission Control, sent to be scored.</p>".to_owned(),
+        ),
         ..MailMessage::default()
     };
-    let sent = mc_send_mail(db, hooks, message).await;
-    let mut checks = mission_control_core::mail_auth::message_checks(
-        mission_control_core::mail_auth::domain_of(&from),
-        &subject,
-        true,
-        true,
-    );
+    let sent = match mc_send_mail(db, hooks, message).await {
+        Ok(id) => format!("The transport accepted the test email ({id})."),
+        Err(why) => format!("The test email was not sent: {why}"),
+    };
+    let mut checks = mail_auth::message_checks(mail_auth::domain_of(&from), &subject, true, true);
     checks.extend(domain_checks_for(db).await);
-    let score = mission_control_core::mail_auth::score(&checks);
-    let sent_line = match sent {
-        Ok(id) => format!(
-            "<p class=\"good\">The transport accepted the test email ({}).</p>",
-            escape(&id)
-        ),
-        Err(why) => format!(
-            "<p class=\"bad\">The test email was not sent: {}</p>",
-            escape(&why.to_string())
-        ),
-    };
-    let html = format!(
-        "<h1>Mail tester</h1>{sent_line}<p>Score: <strong>{score} / 100</strong> (from the local checks; no external service).</p>{table}\
-         <p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
-        table = checks_table(&checks),
-    );
-    Ok(page("Mail tester", None, &html))
+    let score = mail_auth::score(&checks);
+    let stored = json!({
+        "sent": sent,
+        "score": score,
+        "checks": checks.iter().map(|c| json!({
+            "name": c.name,
+            "verdict": match c.verdict { Verdict::Pass => "pass", Verdict::Warn => "warn", Verdict::Fail => "fail" },
+            "detail": c.detail,
+        })).collect::<Vec<_>>(),
+    });
+    set_option(db, TESTER_LAST, &stored)
+        .await
+        .map_err(|_| unavailable("The tester result could not be saved."))?;
+    Ok(Redirect::to(page_url("view=tester")))
 }
 
-/// `GET /mc-admin/mail/tester`: sends a test email to an address the admin gives (such as a
-/// checker service's address), and shows the result. The checker's score is the checker's.
-#[rocket::get("/mail/tester")]
-async fn tester(
-    user: AdminUser,
-    token: CsrfToken,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
-    if !user.can(MANAGE_OPTIONS) {
-        return Err(forbidden());
-    }
-    let body = format!(
-        "<h1>Mail tester</h1><p>Send the test to an address a mail checker gives you (for example, an address from a \
-         deliverability checker). The checker then scores the message; this site shows only whether the transport accepted it.</p>\
-         <form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/tester\"><input type=\"hidden\" name=\"_token\" value=\"{}\">\
-         <label for=\"to\">Checker address</label><input id=\"to\" name=\"to\" type=\"email\" required>\
-         <p><button type=\"submit\">Send the test</button></p></form>",
-        escape(token.value())
-    );
-    Ok(page("Mail tester", None, &body))
-}
-
-/// The rows of the health report and the checks of the sending domain, run from this server.
-async fn domain_checks_for(db: &Database) -> Vec<mission_control_core::mail_auth::Check> {
-    let values = settings_map(db).await;
-    let Some(domain) = setting(&values, "MAIL_FROM_ADDRESS")
-        .and_then(mission_control_core::mail_auth::domain_of)
-        .map(str::to_owned)
-    else {
-        return Vec::new();
-    };
-    let selector = setting(&values, "MAIL_DKIM_SELECTOR")
-        .unwrap_or("default")
-        .to_owned();
-    tokio::task::spawn_blocking(move || {
-        mission_control_core::mail_auth::domain_checks(&domain, &selector)
-    })
-    .await
-    .unwrap_or_default()
-}
-
-fn checks_table(checks: &[mission_control_core::mail_auth::Check]) -> String {
-    if checks.is_empty() {
-        return "<p class=\"muted\">Set the From address to check its domain.</p>".to_owned();
-    }
-    let mut html = String::from("<table><tr><th>Check</th><th>Result</th><th>Detail</th></tr>");
-    for c in checks {
-        let (class, word) = match c.verdict {
-            mission_control_core::mail_auth::Verdict::Pass => ("good", "pass"),
-            mission_control_core::mail_auth::Verdict::Warn => ("muted", "warn"),
-            mission_control_core::mail_auth::Verdict::Fail => ("bad", "fail"),
-        };
-        html.push_str(&format!(
-            "<tr><td>{}</td><td class=\"{class}\">{word}</td><td>{}</td></tr>",
-            escape(&c.name),
-            escape(&c.detail)
-        ));
-    }
-    html.push_str("</table>");
-    html
-}
-
-/// `GET /mc-admin/mail/health`: the sending domain's SPF, DKIM and DMARC (from this server's DNS),
-/// and the sent and failed counts of the log.
-#[rocket::get("/mail/health")]
-async fn health(
-    user: AdminUser,
-    db: &State<Arc<Database>>,
-) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
-    if !user.can(MANAGE_OPTIONS) {
-        return Err(forbidden());
-    }
-    let rows = mail_log::recent(db, 500).await.unwrap_or_default();
-    let sent = rows
-        .iter()
-        .filter(|r| r.status == Outcome::Sent.as_str())
-        .count();
-    let failed = rows.len() - sent;
-    let last_failure = rows
-        .iter()
-        .find(|r| r.status == Outcome::Failed.as_str())
-        .and_then(|r| r.error.clone())
-        .unwrap_or_else(|| "none".to_owned());
-    let checks = domain_checks_for(db).await;
-    let body = format!(
-        "<h1>Health report</h1><h2>Sending domain</h2>{checks}\
-         <h2>Mail log</h2><table><tr><th>Sent (last {n} attempts)</th><td>{sent}</td></tr>\
-         <tr><th>Failed</th><td>{failed}</td></tr><tr><th>Last failure</th><td>{last}</td></tr></table>\
-         <p class=\"muted\">SPF, DKIM and DMARC are looked up from this server's own DNS; no external service is used.</p>\
-         <p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
-        checks = checks_table(&checks),
-        n = rows.len(),
-        last = escape(&last_failure),
-    );
-    Ok(page("Health report", None, &body))
-}
-
-/// The OAuth redirect: sends the admin to the provider.
+/// `GET /mc-admin/mail/oauth/<provider>/redirect`: sends the admin to the provider.
 #[rocket::get("/mail/oauth/<provider>/redirect")]
 async fn redirect(
     user: AdminUser,
@@ -817,7 +1021,8 @@ async fn redirect(
     )))
 }
 
-/// The OAuth callback: checks the state (used once), exchanges the code, keeps the refresh token.
+/// `GET /mc-admin/mail/oauth/<provider>/callback`: checks the state (used once), exchanges the
+/// code, and keeps the refresh token sealed with the site secret.
 #[rocket::get("/mail/oauth/<provider>/callback?<code>&<state>&<error>")]
 async fn callback(
     user: AdminUser,
@@ -832,7 +1037,7 @@ async fn callback(
         return Err(forbidden());
     }
     if error.is_some() {
-        return Ok(Redirect::to(mail_url(&format!(
+        return Ok(Redirect::to(page_url(&format!(
             "oauth_error={}",
             provider.slug
         ))));
@@ -867,6 +1072,10 @@ async fn callback(
                 provider.client_secret_env, provider.label
             ))
         })?;
+    let secret = std::env::var("IGNITE_SECRET_KEY")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| unavailable("The site secret (IGNITE_SECRET_KEY) is not set."))?;
     let site = site_url(db)
         .await
         .ok_or_else(|| unavailable("The site address is not set."))?;
@@ -880,24 +1089,19 @@ async fn callback(
     .map_err(|_| unavailable("The connection could not be completed."))?;
     match refresh {
         Ok(token) => {
-            // The refresh token is stored encrypted, with the site's secret (IGNITE_SECRET_KEY).
-            let secret = std::env::var("IGNITE_SECRET_KEY")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| unavailable("The site secret (IGNITE_SECRET_KEY) is not set."))?;
             let sealed = mission_control_core::secrets::seal(&secret, &token)
                 .map_err(|_| unavailable("The connection could not be saved."))?;
             set_option(db, provider.refresh_option, &json!(sealed))
                 .await
                 .map_err(|_| unavailable("The connection could not be saved."))?;
-            Ok(Redirect::to(mail_url(&format!(
+            Ok(Redirect::to(page_url(&format!(
                 "connected={}",
                 provider.slug
             ))))
         }
         Err(why) => {
             log::warn!("mail connection for {} failed: {why}", provider.slug);
-            Ok(Redirect::to(mail_url(&format!(
+            Ok(Redirect::to(page_url(&format!(
                 "oauth_error={}",
                 provider.slug
             ))))
@@ -905,18 +1109,13 @@ async fn callback(
     }
 }
 
-/// The routes of the Mail screens.
+/// The routes of the Mail screens (the page itself is the Ignite resource's).
 pub(crate) fn routes() -> Vec<Route> {
     rocket::routes![
-        page_view,
         save_settings,
+        wizard_step,
         send_test,
-        connectivity,
-        diagnostics,
-        setup,
-        tester,
         score_test,
-        health,
         redirect,
         callback
     ]

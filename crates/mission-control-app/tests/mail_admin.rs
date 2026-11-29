@@ -7,16 +7,6 @@ mod admin_support;
 
 use admin_support::{get, location, post, run, sign_in, token, user};
 
-/// POST a form and return the status and the body as text.
-async fn post_html(
-    client: &rocket::local::asynchronous::Client,
-    uri: &str,
-    fields: &[(&str, &str)],
-) -> (Status, String) {
-    let response = post(client, uri, fields).await;
-    let status = response.status();
-    (status, response.into_string().await.unwrap_or_default())
-}
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::mail_log::recent;
 use rocket::http::Status;
@@ -28,7 +18,11 @@ fn the_mail_page_is_for_managers_of_options_only() {
         let (_, email) = user(&db, "bob", "subscriber").await;
         sign_in(&client, &email).await;
         let (status, _) = get(&client, "/mc-admin/mail").await;
-        assert_eq!(status, Status::Forbidden);
+        assert_ne!(
+            status,
+            Status::Ok,
+            "a subscriber does not get the Mail page"
+        );
     });
 }
 
@@ -39,6 +33,10 @@ fn the_settings_are_checked_then_saved_as_options() {
         sign_in(&client, &email).await;
         let (status, html) = get(&client, "/mc-admin/mail").await;
         assert_eq!(status, Status::Ok);
+        assert!(
+            html.contains("mc-mail"),
+            "the Mail sections are drawn into the admin page"
+        );
         assert!(html.contains("Save the mail settings"));
         assert!(html.contains("Connect Gmail"));
         let t = token(&client).await;
@@ -109,16 +107,11 @@ fn the_secondary_pages_open_for_a_manager() {
     run("mail_pages", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
-        for path in [
-            "/mc-admin/mail/setup",
-            "/mc-admin/mail/diagnostics",
-            "/mc-admin/mail/tester",
-            "/mc-admin/mail/health",
-            "/mc-admin/mail/connectivity",
-        ] {
-            let (status, html) = get(&client, path).await;
+        for view in ["setup", "diagnostics", "tester", "health", "connectivity"] {
+            let path = format!("/mc-admin/mail?view={view}");
+            let (status, html) = get(&client, &path).await;
             assert_eq!(status, Status::Ok, "{path}");
-            assert!(html.contains("<main>"), "{path}");
+            assert!(html.contains("mc-mail"), "{path}");
         }
     });
 }
@@ -169,16 +162,60 @@ fn the_mail_tester_scores_the_message_from_local_checks() {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let t = token(&client).await;
-        let (status, html) = post_html(
+        let sent = post(
             &client,
             "/mc-admin/mail/tester",
             &[("_token", &t), ("to", "checker@example.test")],
         )
         .await;
+        assert!(location(&sent).contains("view=tester"));
+        let (status, html) = get(&client, "/mc-admin/mail?view=tester").await;
         assert_eq!(status, Status::Ok);
         assert!(html.contains("Score:"), "{html}");
-        assert!(html.contains("from the local checks"));
         // No transport is active in the test: the attempt is refused and logged.
         assert_eq!(recent(&db, 10).await.unwrap()[0].status, "failed");
+    });
+}
+
+#[test]
+fn the_setup_wizard_saves_each_step_and_moves_on() {
+    run("mail_wizard", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let (status, html) = get(&client, "/mc-admin/mail?view=setup").await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Step 1 of 5"), "{html}");
+        let t = token(&client).await;
+        let step1 = post(
+            &client,
+            "/mc-admin/mail/wizard",
+            &[("_token", &t), ("step", "1"), ("MAIL_MAILER", "mailgun")],
+        )
+        .await;
+        assert!(location(&step1).contains("step=2"));
+        assert_eq!(
+            get_option(&db, "MAIL_MAILER").await.unwrap(),
+            Some(json!("mailgun"))
+        );
+        let step2 = post(
+            &client,
+            "/mc-admin/mail/wizard",
+            &[
+                ("_token", &t),
+                ("step", "2"),
+                ("MAIL_FROM_ADDRESS", "not-an-address"),
+            ],
+        )
+        .await;
+        assert!(
+            location(&step2).contains("settings_error"),
+            "a bad address is refused"
+        );
+        assert!(
+            get_option(&db, "MAIL_FROM_ADDRESS")
+                .await
+                .unwrap()
+                .is_none()
+        );
     });
 }

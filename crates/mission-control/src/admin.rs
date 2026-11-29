@@ -516,6 +516,15 @@ pub(crate) async fn mount_panel(
     slugs.extend(manager_screens.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(appearance.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(plugins_screen.map(str::to_owned));
+    // The Mail screen (MC-T49): an Ignite resource under Settings; its sections are drawn into it.
+    let mail_screen = match mission_control_core::admin::mail::register_mail_resource() {
+        Ok(slug) => Some(slug),
+        Err(e) => {
+            log::error!("The Mail screen is not served by this app: {e}");
+            None
+        }
+    };
+    slugs.extend(mail_screen.map(str::to_owned));
     slugs.extend(term_screens.registered());
     if menus {
         slugs.push(NAV_MENUS.to_owned());
@@ -532,6 +541,7 @@ pub(crate) async fn mount_panel(
         .attach(menus::MenuBuilderViews)
         .attach(theme_browser::ThemeBrowserViews)
         .attach(plugins_screen::PluginsViews)
+        .attach(mail_screen::MailViews)
         .attach(forms::FormViews)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
