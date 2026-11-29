@@ -630,6 +630,7 @@ impl RuntimeData for McUsersData {
             let row = UsersData.create(db, input.clone()).await?;
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
+            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_register(id).await;
             Self::with_profile(db, row).await
         })
@@ -640,6 +641,7 @@ impl RuntimeData for McUsersData {
             Self::roles_input(db, &mut input, Some(id)).await?;
             let row = UsersData.update(db, id, input.clone()).await?;
             Self::save_profile(db, id, &input).await?;
+            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_update(id).await;
             Self::with_profile(db, row).await
         })
@@ -703,6 +705,7 @@ impl RuntimeData for McUsersData {
             };
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
+            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_register(id).await;
             Ok(Ok(Self::with_profile(db, row).await?))
         })
@@ -733,6 +736,7 @@ impl RuntimeData for McUsersData {
                 Err(refused) => return Ok(Err(refused)),
             };
             Self::save_profile(db, id, &input).await?;
+            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_update(id).await;
             Ok(Ok(Self::with_profile(db, row).await?))
         })

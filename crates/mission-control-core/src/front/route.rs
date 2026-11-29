@@ -55,8 +55,9 @@ use serde_json::Value;
 use super::feed::FeedFormat;
 use crate::content::{
     MetaError, PermalinkContext, PermalinkStructure, Post, PostStatus, Segment, Tag, Taxonomy,
-    Term, get_option, get_post_meta_values, make_slug, permalink,
+    Term, get_option, get_post_meta_values, permalink,
 };
+use crate::users::nicename::{nicenames, user_by_nicename};
 
 /// The most posts a list page shows, whatever `posts_per_page` says (Ruling R136); the
 /// Reading Settings screen accepts at most this many.
@@ -385,17 +386,13 @@ pub fn author_link(structure: &PermalinkStructure, id: i64, nicename: &str) -> O
     Some(link)
 }
 
-/// The user whose nicename is `nicename` (the name through `make_slug`, Ruling R59).
+/// The user whose nicename is `nicename`: unique, stored and suffixed as WordPress does
+/// (`users::nicename`).
 async fn author_by_nicename(db: &Database, nicename: &str) -> Result<Option<i64>, Error> {
     if nicename.is_empty() {
         return Ok(None);
     }
-    let users: Vec<(i64, String)> =
-        raw::fetch_all(db, "SELECT id, name FROM users ORDER BY id", &[]).await?;
-    Ok(users
-        .into_iter()
-        .find(|(_, name)| make_slug(name) == nicename)
-        .map(|(id, _)| id))
+    user_by_nicename(db, nicename).await
 }
 
 /// Resolves the request for `path` (the URL path from the site's root, still percent-encoded)
@@ -1588,8 +1585,7 @@ impl Router<'_> {
             return Ok(self.list(Archive::Tag(tag), count, paged, true));
         }
         let author = match &vars.author_name {
-            // The nicename is the user's name through `make_slug` (Ruling R59), until the
-            // profile layer (Task 8.1) stores one. The lowest id wins when two names collide.
+            // The nicename is stored and unique (`users::nicename`); a duplicate name gets -2, -3.
             Some(nicename) => match author_by_nicename(self.db, nicename).await? {
                 Some(id) => Some(id),
                 None => return Ok(Resolved::NotFound),
@@ -1640,13 +1636,12 @@ impl Router<'_> {
         }
     }
 
-    /// The path of user `id`'s author archive, from the nicename (the user's name through
-    /// `make_slug`).
+    /// The path of user `id`'s author archive, from the user's stored nicename.
     async fn author_path(&self, id: i64) -> Result<Option<String>, Error> {
-        let name: Option<(String,)> =
-            raw::fetch_optional(self.db, "SELECT name FROM users WHERE id = ?", &[id.into()])
-                .await?;
-        Ok(name.and_then(|(name,)| author_link(self.structure, id, &make_slug(&name))))
+        let names = nicenames(self.db).await?;
+        Ok(names
+            .get(&id)
+            .and_then(|nicename| author_link(self.structure, id, nicename)))
     }
 
     /// The custom taxonomy and term path the request names, when the taxonomy is known: the

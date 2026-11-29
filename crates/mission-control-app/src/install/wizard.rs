@@ -1470,6 +1470,9 @@ async fn create_administrator(db: &Database, admin: &Administrator) -> Result<bo
             return Err(failed());
         }
     };
+    if let Err(e) = mission_control_core::users::nicename::sync_nicenames(db).await {
+        log::error!("The installer could not set the administrator's author nicename: {e}");
+    }
     if let Err(e) = authz::assign_role(db, &admin.email, ADMINISTRATOR).await {
         log::error!("The installer could not give the administrator its role: {e}");
         if let Err(e) = users::delete_user(db, user.id).await {
