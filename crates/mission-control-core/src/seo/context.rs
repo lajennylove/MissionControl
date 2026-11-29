@@ -43,6 +43,11 @@ pub struct SchemaContext {
     pub is_term: bool,
     /// Whether the page is the site's front page.
     pub is_front_page: bool,
+    /// The separator of the titles (`%%sep%%`), from SEO > Titles and metas.
+    pub separator: String,
+    /// The name of the post's primary category (`_seopress_robots_primary_cat`), or empty: it
+    /// is the first of `%%category%%` then.
+    pub primary_category: String,
     /// The business's locations (Local SEO): for each, the values of a LocalBusiness schema, by
     /// the schema editor's field names. Read when a LocalBusiness schema or the front page needs
     /// them.
@@ -63,6 +68,27 @@ impl SchemaContext {
             "post_author" => self.author.clone(),
             "post_category" => self.categories.join(", "),
             "post_tag" => self.tags.join(", "),
+            // The names of the SEO title templates (SEOPress's `%%title%%`, `%%sep%%` ...).
+            "title" => self.title.clone(),
+            "sitename" => self.site_name.clone(),
+            "sitedesc" => self.site_description.clone(),
+            "sep" => self.separator.clone(),
+            "excerpt" => self.description.clone(),
+            "date" => self.date.clone(),
+            "category" => {
+                if self.primary_category.is_empty() {
+                    self.categories.join(", ")
+                } else {
+                    self.primary_category.clone()
+                }
+            }
+            "tag" => self.tags.join(", "),
+            "term_title" => self.title.clone(),
+            "term_description" => self.description.clone(),
+            "currentyear" => chrono::Utc::now().format("%Y").to_string(),
+            "currentmonth" => chrono::Utc::now().format("%B").to_string(),
+            "currentday" => chrono::Utc::now().format("%-d").to_string(),
+            "currentdate" => chrono::Utc::now().format("%B %-d, %Y").to_string(),
             "post_thumbnail_url" => self.image.clone(),
             "sitetitle" => self.site_name.clone(),
             "tagline" => self.site_description.clone(),
