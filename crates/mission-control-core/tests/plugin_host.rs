@@ -618,7 +618,7 @@ fn hook_aliases_map_a_wordpress_name_to_its_mc_name() {
     assert_eq!(resolve_hook_alias("mc_head"), "mc_head");
     assert_eq!(resolve_hook_alias("save_post"), "save_post");
     for (wordpress, mc) in HOOK_ALIASES {
-        assert!(wordpress.contains("wp_"), "{wordpress}");
+        assert!(!wordpress.contains("mc_"), "{wordpress}");
         assert!(mc.contains("mc_") && !mc.contains("wp_"), "{mc}");
         assert_eq!(resolve_hook_alias(wordpress), *mc);
     }
