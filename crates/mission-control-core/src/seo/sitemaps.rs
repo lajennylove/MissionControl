@@ -35,7 +35,7 @@ use regex::Regex;
 use serde_json::{Value as Json, json};
 
 use crate::content::{
-    MetaError, PermalinkStructure, Post, Taxonomy, Term, get_option, get_post_meta, set_option,
+    MetaError, PermalinkStructure, Post, Taxonomy, Term, get_option, set_option,
 };
 use crate::front::{ArchiveRules, Query, local, post_links, term_links_with};
 use crate::text::{escape_html, strip_all_tags};

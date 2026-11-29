@@ -11,6 +11,7 @@
     @include('partials.featured-image')
     @include('partials.written-by')
     @include('partials.post-content')
+    @include('partials.post-fields')
     @include('partials.post-terms')
     @include('partials.post-navigation')
   </article>

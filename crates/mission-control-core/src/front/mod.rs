@@ -11,6 +11,7 @@
 //! ```
 
 mod feed;
+mod post_fields;
 mod helpers;
 mod render;
 mod route;
