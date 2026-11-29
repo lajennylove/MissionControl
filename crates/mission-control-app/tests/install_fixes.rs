@@ -126,7 +126,9 @@ async fn install(dir: &Path, title: &str) -> (String, Config) {
         Ok(Mode::Normal(config)) => config,
         other => panic!("the new .env starts normal mode, got {other:?}"),
     };
-    config.themes_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
+    // The install folder is the working directory, so the themes are its `themes/` folder, as
+    // the installer leaves them (not the repository's).
+    config.themes_dir = dir.join("themes");
     config.plugins_dir = dir.join("plugins");
     config.uploads_dir = dir.join("uploads");
     (page, config)
@@ -296,4 +298,45 @@ async fn the_favicon_redirects_to_the_site_icon() {
         response.headers().get_one("Location"),
         Some("/mc-content/uploads/2026/11/icon-150x150.png")
     );
+}
+
+#[rocket::async_test]
+async fn a_fresh_install_leaves_its_default_themes_and_serves_the_front_end() {
+    // A fresh install folder has no `themes/` folder: the installer copies the bundled themes
+    // into it, so the front end (the default theme, `twentytwentysix`) loads on the first start.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!dir.path().join("themes").exists());
+    let (page, config) = install(dir.path(), "Fresh Site").await;
+    assert!(page.contains("Success!"), "{page}");
+    for slug in ["twentytwentysix", "default"] {
+        assert!(
+            dir.path()
+                .join("themes")
+                .join(slug)
+                .join("theme.toml")
+                .is_file(),
+            "the installer copied the {slug} theme"
+        );
+    }
+    let client = installed_app(config).await;
+    let (status, body) = get(&client, "/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body.contains("<html"), "{body}");
+}
+
+#[rocket::async_test]
+async fn a_theme_without_a_manifest_stops_start_up_with_an_error() {
+    // The start-up error is returned, not a panic: Rocket fails to ignite and the binary
+    // reports it.
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut config) = install(dir.path(), "Broken Theme Site").await;
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(themes.path().join("twentytwentysix")).unwrap();
+    config.themes_dir = themes.path().to_path_buf();
+    // Displaying Rocket's error marks it handled; an unhandled one panics when dropped.
+    let error = match Client::tracked(rocket_with_options(config, AppOptions::default())).await {
+        Ok(_) => panic!("a theme with no theme.toml must stop the app at start"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("fairing"), "{error}");
 }

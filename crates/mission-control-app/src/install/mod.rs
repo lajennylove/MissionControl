@@ -2,4 +2,5 @@
 //! migrations its finish runs.
 
 pub mod run;
+pub mod themes;
 pub mod wizard;
