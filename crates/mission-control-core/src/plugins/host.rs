@@ -182,7 +182,7 @@ use wasmtime::component::{Component, Linker, LinkerInstance, TypedFunc};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, StoreContextMut, Trap};
 
 use super::content::{self, ContentError};
-use super::manifest::{HOST_API_VERSION, Manifest, Permission};
+use super::manifest::{HOST_API_VERSION, HostPattern, Manifest, Permission};
 use crate::hooks::{Hooks, Owner};
 use crate::types::{FieldGroupDef, Origin, PostTypeDef, Registry, TaxonomyDef};
 use crate::users::UserCaps;
@@ -196,19 +196,22 @@ mod bindings {
 }
 
 use bindings::mission_control::plugin::{
-    content_read, content_write, hooks as wit_hooks, logging, types as wit_types,
+    content_read, content_write, env as wit_env, hooks as wit_hooks, http as wit_http, logging,
+    types as wit_types,
 };
 
 /// The WIT package of the plugin API, without its version ([`HOST_API_VERSION`]).
 pub const PACKAGE: &str = "mission-control:plugin";
 
 /// The interfaces a plugin may import, with the permission each needs; `None` is always linked.
-pub const INTERFACES: [(&str, Option<Permission>); 5] = [
+pub const INTERFACES: [(&str, Option<Permission>); 7] = [
     ("logging", None),
     ("hooks", Some(Permission::Hooks)),
     ("content-read", Some(Permission::ReadContent)),
     ("content-write", Some(Permission::WriteContent)),
     ("types", Some(Permission::RegisterTypes)),
+    ("http", Some(Permission::Http)),
+    ("env", Some(Permission::Env)),
 ];
 
 /// The interface a plugin exports to ship database tables (world `plugin-with-migrations`),
@@ -889,6 +892,8 @@ impl PluginHost {
             runtime: self.runtime.clone(),
             plugin: Weak::new(),
             registry: self.registry.clone(),
+            hosts: manifest.hosts.clone(),
+            env: manifest.env.clone(),
             limits: self.limits,
             limiter: Limiter::new(self.limits),
             log: LogBudget::default(),
@@ -1044,6 +1049,12 @@ impl PluginHost {
         if manifest.allows(Permission::RegisterTypes) {
             define("types", define_types)?;
         }
+        if manifest.allows(Permission::Http) {
+            define("http", define_http)?;
+        }
+        if manifest.allows(Permission::Env) {
+            define("env", define_env)?;
+        }
         Ok(linker)
     }
 }
@@ -1178,6 +1189,28 @@ fn define_types(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result
         )?;
     }
     Ok(())
+}
+
+/// The `http` interface's import, charged.
+fn define_http(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result<()> {
+    imports.func_wrap(
+        "http-request",
+        |mut store: StoreContextMut<'_, HostState>, (req,): (wit_http::Request,)| {
+            charge(&mut store)?;
+            Ok((wit_http::Host::http_request(store.data_mut(), req),))
+        },
+    )
+}
+
+/// The `env` interface's import, charged.
+fn define_env(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result<()> {
+    imports.func_wrap(
+        "env-get",
+        |mut store: StoreContextMut<'_, HostState>, (name,): (String,)| {
+            charge(&mut store)?;
+            Ok((wit_env::Host::env_get(store.data_mut(), name),))
+        },
+    )
 }
 
 /// For an import named `mission-control:plugin/<interface>@<version>`, with an interface of
@@ -1900,6 +1933,10 @@ struct HostState {
     plugin: Weak<Plugin>,
     /// Where the `types` imports register.
     registry: Option<Arc<Registry>>,
+    /// The hosts the manifest lets the plugin send requests to.
+    hosts: Vec<HostPattern>,
+    /// The environment variables the manifest lets the plugin read.
+    env: Vec<String>,
     /// The host's limits.
     limits: PluginLimits,
     /// The store's limits on memories, tables and instances.
@@ -2160,6 +2197,123 @@ impl wit_types::Host for HostState {
 
     fn register_field_group(&mut self, json: String) -> Result<(), String> {
         self.register(TypeKind::FieldGroup, &json)
+    }
+}
+
+/// The most bytes of request body a plugin may send.
+pub const MAX_HTTP_REQUEST_BYTES: usize = 1024 * 1024;
+
+/// The most bytes of response body a plugin is given; a larger answer is an error.
+pub const MAX_HTTP_RESPONSE_BYTES: usize = MAX_JSON_BYTES;
+
+/// The most request headers a plugin may send.
+pub const MAX_HTTP_HEADERS: usize = 64;
+
+/// How long a plugin's request may take.
+pub const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Checks the target of a plugin's request: `https`, no user or password, and a host and port
+/// that one of `hosts` (the manifest's) allows. The URL is returned parsed.
+pub fn check_http_target(url: &str, hosts: &[HostPattern]) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(url).map_err(|_| "the URL is not valid".to_owned())?;
+    if url.scheme() != "https" {
+        return Err("only https URLs are allowed".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("a URL with a user name or password is not allowed".to_owned());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "the URL has no host".to_owned())?;
+    if !hosts
+        .iter()
+        .any(|pattern| pattern.matches(host, url.port()))
+    {
+        return Err(format!(
+            "the host `{}` is not in the `hosts` of the plugin's manifest",
+            shown(host)
+        ));
+    }
+    Ok(url)
+}
+
+impl wit_http::Host for HostState {
+    fn http_request(&mut self, req: wit_http::Request) -> Result<wit_http::Response, String> {
+        let url = check_http_target(&req.url, &self.hosts)?;
+        let method = match req.method.to_ascii_uppercase().as_str() {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "PUT" => reqwest::Method::PUT,
+            "PATCH" => reqwest::Method::PATCH,
+            "DELETE" => reqwest::Method::DELETE,
+            _ => return Err("the method must be GET, POST, PUT, PATCH or DELETE".to_owned()),
+        };
+        if req.headers.len() > MAX_HTTP_HEADERS {
+            return Err(format!("at most {MAX_HTTP_HEADERS} headers are allowed"));
+        }
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in &req.headers {
+            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| "a header name is not valid".to_owned())?;
+            if matches!(
+                name.as_str(),
+                "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade"
+            ) {
+                return Err(format!("the header `{name}` is set by the site"));
+            }
+            let value = reqwest::header::HeaderValue::from_str(value)
+                .map_err(|_| "a header value is not valid".to_owned())?;
+            headers.append(name, value);
+        }
+        let body = req.body.unwrap_or_default();
+        if body.len() > MAX_HTTP_REQUEST_BYTES {
+            return Err(format!(
+                "the request body is over {MAX_HTTP_REQUEST_BYTES} bytes"
+            ));
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(HTTP_TIMEOUT)
+            // A redirect could leave the listed hosts: the plugin gets the 3xx and decides.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "the HTTP client could not start".to_owned())?;
+        let response = client
+            .request(method, url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .map_err(|e| shown(&format!("the request failed: {}", e.without_url())))?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(n, v)| Some((n.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+            .collect();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(response, MAX_HTTP_RESPONSE_BYTES as u64 + 1),
+            &mut bytes,
+        )
+        .map_err(|_| "the response could not be read".to_owned())?;
+        if bytes.len() > MAX_HTTP_RESPONSE_BYTES {
+            return Err(format!(
+                "the response is over {MAX_HTTP_RESPONSE_BYTES} bytes"
+            ));
+        }
+        Ok(wit_http::Response {
+            status,
+            headers,
+            body: bytes,
+        })
+    }
+}
+
+impl wit_env::Host for HostState {
+    fn env_get(&mut self, name: String) -> Option<String> {
+        if !self.env.contains(&name) {
+            return None;
+        }
+        std::env::var(&name).ok()
     }
 }
 

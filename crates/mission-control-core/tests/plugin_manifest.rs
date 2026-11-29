@@ -48,8 +48,10 @@ plugin_uri = "https://acme.example/forms"
 author = "Acme"
 author_uri = "https://acme.example"
 permissions = ["hooks", "read-content", "write-content", "migrations", "register-types",
-               "admin-pages", "rest-routes", "shortcodes", "http", "data-files"]
+               "admin-pages", "rest-routes", "shortcodes", "http", "data-files", "env"]
 hosts = ["api.acme.example", "Hooks.Acme.Example:8443", "*.cdn.acme.example"]
+env = ["ACME_API_KEY", "ACME_REGION"]
+settings_url = "/mc-admin/acme-settings"
 "#;
     let m = parse(text).expect("a full manifest parses");
     assert_eq!(m.slug, "acme-forms");
@@ -68,6 +70,8 @@ hosts = ["api.acme.example", "Hooks.Acme.Example:8443", "*.cdn.acme.example"]
     assert_eq!(m.plugin_uri.as_deref(), Some("https://acme.example/forms"));
     assert_eq!(m.author.as_deref(), Some("Acme"));
     assert_eq!(m.author_uri.as_deref(), Some("https://acme.example"));
+    assert_eq!(m.env, ["ACME_API_KEY", "ACME_REGION"]);
+    assert_eq!(m.settings_url.as_deref(), Some("/mc-admin/acme-settings"));
     assert_eq!(m.permissions, Permission::ALL.to_vec());
     for permission in Permission::ALL {
         assert!(m.allows(permission));
@@ -184,7 +188,8 @@ fn permission_names_are_stable() {
             "rest-routes",
             "shortcodes",
             "http",
-            "data-files"
+            "data-files",
+            "env"
         ]
     );
     for permission in Permission::ALL {
@@ -736,4 +741,54 @@ fn invalid_toml_is_refused_without_echoing_values() {
         "{error:?}"
     );
     assert!(!message.contains("secret-value"), "{message}");
+}
+
+#[test]
+fn env_names_follow_the_env_permission() {
+    let ok = parse(&manifest("permissions = [\"env\"]\nenv = [\"ACME_KEY\"]")).unwrap();
+    assert_eq!(ok.env, ["ACME_KEY"]);
+    assert_eq!(
+        parse(&manifest("env = [\"ACME_KEY\"]")).unwrap_err(),
+        ManifestError::EnvWithoutPermission
+    );
+    assert_eq!(
+        parse(&manifest("permissions = [\"env\"]")).unwrap_err(),
+        ManifestError::EnvPermissionWithoutNames
+    );
+    for bad in ["acme_key", "1KEY", "A-B", "", "A B"] {
+        let text = manifest(&format!("permissions = [\"env\"]\nenv = [\"{bad}\"]"));
+        assert!(
+            matches!(parse(&text), Err(ManifestError::InvalidEnv { .. })),
+            "{bad}"
+        );
+    }
+    let twice = manifest("permissions = [\"env\"]\nenv = [\"A\", \"A\"]");
+    assert!(matches!(
+        parse(&twice),
+        Err(ManifestError::InvalidEnv { .. })
+    ));
+}
+
+#[test]
+fn settings_url_stays_in_the_admin() {
+    for good in ["/mc-admin/acme", "/mc-admin/acme?tab=2"] {
+        let m = parse(&manifest(&format!("settings_url = \"{good}\""))).unwrap();
+        assert_eq!(m.settings_url.as_deref(), Some(good));
+    }
+    for bad in [
+        "https://evil.example/",
+        "//evil.example",
+        "/mc-admin//evil.example",
+        "javascript:alert(1)",
+        "/other",
+        "/mc-admin/../x",
+    ] {
+        assert!(
+            matches!(
+                parse(&manifest(&format!("settings_url = \"{bad}\""))),
+                Err(ManifestError::InvalidUri { .. })
+            ),
+            "{bad}"
+        );
+    }
 }
