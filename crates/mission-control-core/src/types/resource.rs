@@ -1393,7 +1393,7 @@ fn row_ids(value: &Value) -> Vec<i64> {
 /// true/false as a boolean, a date as `Ymd` (ACF's `date_picker` format), a media, post, user
 /// or term id as a number, and the structured kinds (link, relationship, gallery, repeater,
 /// group, flexible content) as their JSON. A cleared value is `null`.
-fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
+pub(crate) fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
     let Value::String(text) = value else {
         // Null, a number (number, decimal) or a boolean (checkbox): stored as it is.
         return value.clone();
@@ -1657,6 +1657,15 @@ impl PostTypeData {
                 // none.
                 let value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 values.entry(key).or_insert(value);
+            }
+        }
+        // A repeater's count row is read back as its rows, one object per row.
+        for custom in &self.custom {
+            if matches!(custom.def.kind, FieldKindDef::Repeater(_)) {
+                let rows = super::field_storage::load_field(db, id, &custom.def, "")
+                    .await
+                    .map_err(meta_error)?;
+                values.insert(custom.def.name.clone(), rows.unwrap_or(Value::Null));
             }
         }
         Ok(values)
@@ -2524,12 +2533,7 @@ impl PostTypeData {
             let Some(value) = input.get(&custom.field) else {
                 continue;
             };
-            let name = &custom.def.name;
-            let stored = crate::seo::meta::stored_value(name, meta_value(&custom.def.kind, value));
-            set_post_meta(db, post.id, name, &stored)
-                .await
-                .map_err(meta_error)?;
-            set_post_meta(db, post.id, &format!("_{name}"), &json!(custom.def.key))
+            super::field_storage::save_field(db, post.id, &custom.def, "", value)
                 .await
                 .map_err(meta_error)?;
         }

@@ -9,6 +9,7 @@
 pub mod code;
 pub mod definition;
 pub mod field_value;
+pub(crate) mod field_storage;
 pub mod location;
 pub mod registry;
 pub mod resource;

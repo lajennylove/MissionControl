@@ -35,7 +35,8 @@ use std::fmt;
 use orbit_orm::{Database, Error};
 use serde::de::DeserializeOwned;
 
-use super::definition::FieldDef;
+use super::definition::{FieldDef, FieldKindDef};
+use super::field_storage::load_field;
 use super::registry::Registry;
 use crate::content::{MetaError, Post, get_post_meta};
 
@@ -141,9 +142,17 @@ pub async fn get_field<T: DeserializeOwned>(
     post: impl FieldOwner,
     name: &str,
 ) -> Result<Option<T>, FieldError> {
-    let value = match get_post_meta(db, post.post_id(), name).await? {
+    let def = resolve_field(registry, name);
+    let stored = match &def {
+        // A repeater's rows are read from its sub-field values (see `field_storage`).
+        Some(def) if matches!(def.kind, FieldKindDef::Repeater(_)) => {
+            load_field(db, post.post_id(), def, "").await?
+        }
+        _ => get_post_meta(db, post.post_id(), name).await?,
+    };
+    let value = match stored {
         Some(value) => value,
-        None => match resolve_field(registry, name).and_then(|f| f.typed_default()) {
+        None => match def.and_then(|f| f.typed_default()) {
             Some(default) => default,
             None => return Ok(None),
         },
