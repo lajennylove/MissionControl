@@ -46,6 +46,17 @@ impl Address {
     }
 }
 
+/// A file sent with the message: its name, media type, and bytes in base64 (as the core sends them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// The file name.
+    pub name: String,
+    /// The media type.
+    pub content_type: String,
+    /// The bytes, base64.
+    pub data: String,
+}
+
 /// A message, read from the transport's JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -67,6 +78,8 @@ pub struct Message {
     pub html: Option<String>,
     /// The other headers, `(name, value)`; Reply-To is not among them.
     pub headers: Vec<(String, String)>,
+    /// The attachments, in order.
+    pub attachments: Vec<Attachment>,
 }
 
 fn strings(value: Option<&Value>) -> Vec<String> {
@@ -142,6 +155,23 @@ impl Message {
                 headers.push((name, value));
             }
         }
+        let mut attachments = Vec::new();
+        for item in value
+            .get("attachments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let field = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+            match (field("name"), field("content_type"), field("data")) {
+                (Some(name), Some(content_type), Some(data)) => attachments.push(Attachment {
+                    name,
+                    content_type,
+                    data,
+                }),
+                _ => return Err("an attachment is not valid".to_owned()),
+            }
+        }
         Ok(Self {
             from,
             to,
@@ -152,6 +182,7 @@ impl Message {
             text: text_part,
             html: html_part,
             headers,
+            attachments,
         })
     }
 

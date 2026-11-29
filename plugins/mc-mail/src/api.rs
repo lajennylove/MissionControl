@@ -42,7 +42,7 @@ pub fn json_post(url: &str, mut headers: Vec<(String, String)>, body: &Value) ->
         method: "POST",
         url: url.to_owned(),
         headers,
-        body: body.to_string(),
+        body: body.to_string().into_bytes(),
         timeout_ms: TIMEOUT_MS,
     }
 }
@@ -66,7 +66,7 @@ pub fn form_post(
         method: "POST",
         url: url.to_owned(),
         headers,
-        body,
+        body: body.into_bytes(),
         timeout_ms: TIMEOUT_MS,
     }
 }
@@ -102,6 +102,78 @@ pub fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// The bytes of standard base64 (padded or not); `None` when the text is not base64.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// A `POST` with a multipart form body: text fields, then files (`attachment` parts, each with
+/// its file name and media type). The boundary is fixed; a field that holds it is refused by the
+/// caller, which checks [`multipart_collides`].
+pub fn multipart_post(
+    url: &str,
+    mut headers: Vec<(String, String)>,
+    fields: &[(String, String)],
+    files: &[(String, String, Vec<u8>)],
+) -> HttpRequest {
+    let boundary = MULTIPART_BOUNDARY;
+    let mut body: Vec<u8> = Vec::new();
+    for (name, value) in fields {
+        body.extend(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend(value.as_bytes());
+        body.extend(b"\r\n");
+    }
+    for (file_name, content_type, bytes) in files {
+        let quoted = file_name.replace('\\', "\\\\").replace('"', "\\\"");
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"{quoted}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes());
+        body.extend(bytes);
+        body.extend(b"\r\n");
+    }
+    body.extend(format!("--{boundary}--\r\n").as_bytes());
+    headers.push((
+        "Content-Type".into(),
+        format!("multipart/form-data; boundary={boundary}"),
+    ));
+    HttpRequest {
+        method: "POST",
+        url: url.to_owned(),
+        headers,
+        body,
+        timeout_ms: TIMEOUT_MS,
+    }
+}
+
+/// The boundary of [`multipart_post`].
+pub const MULTIPART_BOUNDARY: &str = "mc-mail-boundary-49-7f3a9c21d0";
+
+/// Whether any of `texts` contains the multipart boundary, which would end the body early.
+pub fn multipart_collides(texts: &[&str]) -> bool {
+    texts.iter().any(|t| t.contains(MULTIPART_BOUNDARY))
 }
 
 /// The value of an `Authorization: Basic` header.

@@ -76,6 +76,15 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !headers.is_empty() {
         content["headers"] = headers_object(&headers);
     }
+    if !message.attachments.is_empty() {
+        content["attachments"] = Value::Array(
+            message
+                .attachments
+                .iter()
+                .map(|a| json!({"type": a.content_type, "name": a.name, "data": a.data}))
+                .collect(),
+        );
+    }
     json_post(
         &format!("https://{}/api/v1/transmissions", config.host),
         vec![("Authorization".into(), config.api_key.clone())],
@@ -134,7 +143,7 @@ mod tests {
             request.url,
             "https://api.sparkpost.com/api/v1/transmissions"
         );
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["recipients"].as_array().unwrap().len(), 3);
         assert_eq!(
             body["recipients"][0]["address"]["header_to"],

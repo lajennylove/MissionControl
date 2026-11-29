@@ -56,6 +56,16 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !message.headers.is_empty() {
         content.insert("Headers".into(), headers_object(&message.headers));
     }
+    if !message.attachments.is_empty() {
+        let files: Vec<Value> = message
+            .attachments
+            .iter()
+            .map(
+                |a| json!({"BinaryContent": a.data, "Name": a.name, "ContentType": a.content_type}),
+            )
+            .collect();
+        content.insert("Attachments".into(), Value::Array(files));
+    }
     let body = json!({
         "Recipients": {
             "To": displays(&message.to),
@@ -121,7 +131,7 @@ mod tests {
                 .headers
                 .contains(&("X-ElasticEmail-ApiKey".to_owned(), "key-test-49".to_owned()))
         );
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["Recipients"]["To"][0], "ada@example.test");
         assert_eq!(body["Recipients"]["CC"][0], "cc@example.test");
         assert_eq!(body["Content"]["ReplyTo"], "help@example.test");

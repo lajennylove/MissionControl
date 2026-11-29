@@ -62,6 +62,17 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !message.headers.is_empty() {
         body["headers"] = Value::Array(headers_list(&message.headers));
     }
+    if !message.attachments.is_empty() {
+        body["attachments"] = Value::Array(
+            message
+                .attachments
+                .iter()
+                .map(
+                    |a| json!({"content": a.data, "filename": a.name, "disposition": "attachment"}),
+                )
+                .collect(),
+        );
+    }
     json_post(
         ENDPOINT,
         vec![("Authorization".into(), format!("Bearer {}", config.api_key))],
@@ -118,7 +129,7 @@ mod tests {
                 .headers
                 .contains(&("Authorization".to_owned(), "Bearer mlsn-test-49".to_owned()))
         );
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["from"]["name"], "Mission Control");
         assert_eq!(body["to"][0]["email"], "ada@example.test");
         assert_eq!(body["cc"][0]["email"], "c@example.test");

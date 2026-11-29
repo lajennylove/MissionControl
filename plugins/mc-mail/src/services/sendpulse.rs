@@ -97,6 +97,14 @@ pub fn build(message: &Message, token: &str) -> HttpRequest {
     if let Some(html) = &message.html {
         email["html"] = json!(base64(html.as_bytes()));
     }
+    if !message.attachments.is_empty() {
+        let files: serde_json::Map<String, Value> = message
+            .attachments
+            .iter()
+            .map(|a| (a.name.clone(), json!(a.data)))
+            .collect();
+        email["attachments"] = Value::Object(files);
+    }
     json_post(
         SEND_URL,
         vec![("Authorization".into(), format!("Bearer {token}"))],
@@ -146,7 +154,7 @@ mod tests {
             client_id: "sp-id-49".into(),
             client_secret: "sp-secret-49".into(),
         };
-        let body: Value = serde_json::from_str(&token_request(&config).body).unwrap();
+        let body: Value = serde_json::from_slice(&token_request(&config).body).unwrap();
         assert_eq!(body["grant_type"], "client_credentials");
         assert_eq!(body["client_id"], "sp-id-49");
     }
@@ -164,7 +172,7 @@ mod tests {
                 .headers
                 .contains(&("Authorization".into(), "Bearer tok-49".into()))
         );
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["email"]["html"], base64(b"<p>x</p>"));
         assert_eq!(body["email"]["to"][0]["email"], "ada@example.test");
     }

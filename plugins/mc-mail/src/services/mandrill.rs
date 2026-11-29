@@ -73,6 +73,18 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !headers.is_empty() {
         inner.insert("headers".into(), headers_object(&headers));
     }
+    if !message.attachments.is_empty() {
+        inner.insert(
+            "attachments".into(),
+            Value::Array(
+                message
+                    .attachments
+                    .iter()
+                    .map(|a| json!({"type": a.content_type, "name": a.name, "content": a.data}))
+                    .collect(),
+            ),
+        );
+    }
     json_post(
         ENDPOINT,
         Vec::new(),
@@ -136,7 +148,7 @@ mod tests {
         let config = Config {
             api_key: "mand-key-49".into(),
         };
-        let body: Value = serde_json::from_str(&build(&message, &config).body).unwrap();
+        let body: Value = serde_json::from_slice(&build(&message, &config).body).unwrap();
         assert_eq!(body["key"], "mand-key-49");
         assert_eq!(body["message"]["from_name"], "Mission Control");
         assert_eq!(body["message"]["to"][0]["type"], "to");

@@ -69,6 +69,17 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
                 .collect(),
         );
     }
+    if !message.attachments.is_empty() {
+        body["attachments"] = Value::Array(
+            message
+                .attachments
+                .iter()
+                .map(
+                    |a| json!({"filename": a.name, "fileblob": a.data, "mimetype": a.content_type}),
+                )
+                .collect(),
+        );
+    }
     json_post(
         ENDPOINT,
         vec![("X-Smtp2go-Api-Key".into(), config.api_key.clone())],
@@ -124,7 +135,7 @@ mod tests {
         let config = Config {
             api_key: "api-49".into(),
         };
-        let body: Value = serde_json::from_str(&build(&message, &config).body).unwrap();
+        let body: Value = serde_json::from_slice(&build(&message, &config).body).unwrap();
         assert_eq!(body["custom_headers"][0]["header"], "Reply-To");
         assert_eq!(body["custom_headers"][0]["value"], "help@example.test");
         assert_eq!(body["sender"], "noreply@example.test");

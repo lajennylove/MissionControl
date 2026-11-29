@@ -74,6 +74,9 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !message.headers.is_empty() {
         body["headers"] = headers_object(&message.headers);
     }
+    if !message.attachments.is_empty() {
+        body["attachments"] = Value::Array(message.attachments.iter().map(|a| json!({"content": a.data, "filename": a.name, "type": a.content_type, "disposition": "attachment"})).collect());
+    }
     json_post(
         &format!("https://{}/v3/mail/send", config.host),
         vec![("Authorization".into(), format!("Bearer {}", config.api_key))],
@@ -133,7 +136,7 @@ mod tests {
         .unwrap();
         let request = build(&message, &config("eu"));
         assert_eq!(request.url, "https://api.eu.sendgrid.com/v3/mail/send");
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["content"][0]["type"], "text/plain");
         assert_eq!(body["content"][1]["type"], "text/html");
         assert_eq!(body["reply_to"]["email"], "help@example.test");

@@ -71,6 +71,15 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
                 .collect(),
         );
     }
+    if !message.attachments.is_empty() {
+        body["Attachments"] = Value::Array(
+            message
+                .attachments
+                .iter()
+                .map(|a| json!({"Name": a.name, "Content": a.data, "ContentType": a.content_type}))
+                .collect(),
+        );
+    }
     json_post(
         ENDPOINT,
         vec![("X-Postmark-Server-Token".into(), config.token.clone())],
@@ -130,7 +139,7 @@ mod tests {
             request.headers[0],
             ("X-Postmark-Server-Token".into(), "pm-token-49".into())
         );
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["To"], "a@x.test,b@x.test");
         assert_eq!(body["ReplyTo"], "h@x.test");
         assert_eq!(body["Headers"][0]["Name"], "X-Tag");

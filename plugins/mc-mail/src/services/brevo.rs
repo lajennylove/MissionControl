@@ -62,6 +62,15 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !message.headers.is_empty() {
         body["headers"] = headers_object(&message.headers);
     }
+    if !message.attachments.is_empty() {
+        body["attachment"] = Value::Array(
+            message
+                .attachments
+                .iter()
+                .map(|a| json!({"content": a.data, "name": a.name}))
+                .collect(),
+        );
+    }
     json_post(
         ENDPOINT,
         vec![("api-key".into(), config.api_key.clone())],
@@ -114,7 +123,7 @@ mod tests {
         };
         let request = build(&message, &config);
         assert_eq!(request.headers[0], ("api-key".into(), "xkeysib-49".into()));
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["sender"]["name"], "Mission Control");
         assert_eq!(body["textContent"], "t");
     }

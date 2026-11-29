@@ -79,6 +79,9 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !message.headers.is_empty() {
         item["Headers"] = headers_object(&message.headers);
     }
+    if !message.attachments.is_empty() {
+        item["Attachments"] = Value::Array(message.attachments.iter().map(|a| json!({"ContentType": a.content_type, "Filename": a.name, "Base64Content": a.data})).collect());
+    }
     json_post(
         ENDPOINT,
         vec![(
@@ -145,7 +148,7 @@ mod tests {
         };
         let request = build(&message, &config);
         assert_eq!(request.url, ENDPOINT);
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         let item = &body["Messages"][0];
         assert_eq!(item["From"]["Email"], "noreply@example.test");
         assert_eq!(item["To"][0]["Email"], "ada@example.test");

@@ -12,8 +12,8 @@ pub struct HttpRequest {
     pub url: String,
     /// The headers, in order.
     pub headers: Vec<(String, String)>,
-    /// The body (empty for none).
-    pub body: String,
+    /// The body (empty for none), as bytes: a multipart body may carry binary attachments.
+    pub body: Vec<u8>,
     /// The timeout, in milliseconds.
     pub timeout_ms: u32,
 }
@@ -27,6 +27,13 @@ pub struct HttpResponse {
     pub headers: Vec<(String, String)>,
     /// The body, as text (lossy).
     pub body: String,
+}
+
+impl HttpRequest {
+    /// The body as text (lossy), for reading a request in a test or a log.
+    pub fn body_text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
 }
 
 impl HttpResponse {

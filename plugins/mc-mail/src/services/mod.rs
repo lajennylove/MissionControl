@@ -91,3 +91,81 @@ pub fn headers_list(headers: &[(String, String)]) -> Vec<Value> {
         .map(|(name, value)| json!({"name": name, "value": value}))
         .collect()
 }
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// The attachment is `ATTACH` in base64 (`QVRUQUNI`); Mailgun sends the bytes, not the text.
+    const MESSAGE: &str = r#"{"from":"noreply@example.test","to":["ada@example.test"],"subject":"Report","text":"see attached","attachments":[{"name":"notes.txt","content_type":"text/plain","data":"QVRUQUNI"}]}"#;
+
+    fn env(name: &str) -> Option<String> {
+        match name {
+            "MAILGUN_DOMAIN" => Some("mg.example.test".into()),
+            "MAILGUN_ENDPOINT" | "SENDGRID_REGION" | "SPARKPOST_REGION" | "MAIL_FROM_ADDRESS" => {
+                None
+            }
+            _ => Some("key-test-49".into()),
+        }
+    }
+
+    #[test]
+    fn every_api_transport_and_emailit_send_the_attachment() {
+        let names = [
+            "elasticemail",
+            "mailgun",
+            "mailersend",
+            "mailjet",
+            "mandrill",
+            "postmark",
+            "resend",
+            "sendgrid",
+            "sendpulse",
+            "brevo",
+            "smtp2go",
+            "sparkpost",
+        ];
+        for name in names {
+            let mailer = Mailer::from_name(name).unwrap();
+            let seen: RefCell<Vec<HttpRequest>> = RefCell::new(Vec::new());
+            let http = |req: HttpRequest| {
+                // SendPulse asks for a token first; the other providers answer with `{}`.
+                let body = if req.url.contains("oauth") {
+                    r#"{"access_token":"tok-49"}"#
+                } else {
+                    "{}"
+                };
+                seen.borrow_mut().push(req);
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("X-Message-Id".into(), "x".into())],
+                    body: body.into(),
+                })
+            };
+            let _ = send(mailer, MESSAGE, &env, &http);
+            let carried = seen.borrow().iter().any(|req| {
+                let text = req.body_text();
+                text.contains("notes.txt") && (text.contains("QVRUQUNI") || text.contains("ATTACH"))
+            });
+            assert!(carried, "{name} does not send the attachment");
+        }
+    }
+
+    #[test]
+    fn emailit_sends_the_attachment_too() {
+        let seen: RefCell<Vec<HttpRequest>> = RefCell::new(Vec::new());
+        let http = |req: HttpRequest| {
+            seen.borrow_mut().push(req);
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: r#"{"id":"em-49","status":"accepted"}"#.into(),
+            })
+        };
+        let _ = crate::emailit::send_message(MESSAGE, &env, &http);
+        let text = seen.borrow()[0].body_text();
+        assert!(text.contains("\"filename\":\"notes.txt\""), "{text}");
+        assert!(text.contains("QVRUQUNI"));
+    }
+}

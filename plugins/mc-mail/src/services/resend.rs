@@ -1,7 +1,7 @@
 //! Resend's email API (MC-T49): `POST https://api.resend.com/emails`, bearer key. Settings follow
 //! Laravel: `RESEND_KEY`.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{displays, headers_object};
 use crate::api::{call, check_status, id_text, json_post, required};
@@ -62,6 +62,15 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     if !message.headers.is_empty() {
         body["headers"] = headers_object(&message.headers);
     }
+    if !message.attachments.is_empty() {
+        body["attachments"] = Value::Array(
+            message
+                .attachments
+                .iter()
+                .map(|a| json!({"filename": a.name, "content": a.data}))
+                .collect(),
+        );
+    }
     json_post(
         ENDPOINT,
         vec![("Authorization".into(), format!("Bearer {}", config.api_key))],
@@ -119,7 +128,7 @@ mod tests {
                 .headers
                 .contains(&("Authorization".into(), "Bearer re_key_49".into()))
         );
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["from"], "Mission Control <noreply@example.test>");
         assert_eq!(body["to"][0], "ada@example.test");
         assert_eq!(body["bcc"][0], "h@example.test");

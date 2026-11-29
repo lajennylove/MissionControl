@@ -4,7 +4,10 @@
 //! are not sent: the core's message has none.
 
 use super::displays;
-use crate::api::{basic_auth, call, check_status, env_value, form_post, id_text, required};
+use crate::api::{
+    base64_decode, basic_auth, call, check_status, env_value, form_post, id_text, multipart_post,
+    required,
+};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::message::Message;
 
@@ -75,11 +78,22 @@ pub fn build(message: &Message, config: &Config) -> HttpRequest {
     for (name, value) in &message.headers {
         add(&format!("h:{name}"), vec![value.clone()]);
     }
-    form_post(
-        &url,
-        vec![("Authorization".into(), basic_auth("api", &config.api_key))],
-        &fields,
-    )
+    let headers = vec![("Authorization".into(), basic_auth("api", &config.api_key))];
+    if message.attachments.is_empty() {
+        return form_post(&url, headers, &fields);
+    }
+    let files: Vec<(String, String, Vec<u8>)> = message
+        .attachments
+        .iter()
+        .map(|a| {
+            (
+                a.name.clone(),
+                a.content_type.clone(),
+                base64_decode(&a.data).unwrap_or_default(),
+            )
+        })
+        .collect();
+    multipart_post(&url, headers, &fields, &files)
 }
 
 /// The message id from the answer (`id`).
@@ -137,11 +151,19 @@ mod tests {
                 .headers
                 .contains(&("Authorization".to_owned(), basic_auth("api", "key-test-49")))
         );
-        assert!(request.body.contains("to=ada%40example.test"));
-        assert!(request.body.contains("to=Bob%20%3Cbob%40example.test%3E"));
-        assert!(request.body.contains("bcc=hidden%40example.test"));
-        assert!(request.body.contains("h%3AReply-To=help%40example.test"));
-        assert!(request.body.contains("text=Hello%20%26%20welcome"));
+        assert!(request.body_text().contains("to=ada%40example.test"));
+        assert!(
+            request
+                .body_text()
+                .contains("to=Bob%20%3Cbob%40example.test%3E")
+        );
+        assert!(request.body_text().contains("bcc=hidden%40example.test"));
+        assert!(
+            request
+                .body_text()
+                .contains("h%3AReply-To=help%40example.test")
+        );
+        assert!(request.body_text().contains("text=Hello%20%26%20welcome"));
     }
 
     #[test]

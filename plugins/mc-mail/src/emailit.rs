@@ -104,6 +104,15 @@ pub fn request_body(message: &Value) -> Result<Value, String> {
     if !headers.is_empty() {
         body.insert("headers".into(), Value::Object(headers));
     }
+    if let Some(list) = message.get("attachments").and_then(Value::as_array)
+        && !list.is_empty()
+    {
+        let files: Vec<Value> = list
+            .iter()
+            .map(|a| json!({"filename": a["name"], "content_type": a["content_type"], "content": a["data"]}))
+            .collect();
+        body.insert("attachments".into(), Value::Array(files));
+    }
     Ok(Value::Object(body))
 }
 
@@ -181,7 +190,7 @@ pub fn send_message(
             ("Authorization".into(), format!("Bearer {key}")),
             ("Content-Type".into(), "application/json".into()),
         ],
-        body: body.to_string(),
+        body: body.to_string().into_bytes(),
         timeout_ms: TIMEOUT_MS,
     };
     // The transport's own error text is not passed on as is: it could carry the request.
@@ -260,7 +269,7 @@ mod tests {
                 .contains(&("Content-Type".into(), "application/json".into()))
         );
         assert_eq!(r.timeout_ms, 10_000);
-        let body: Value = serde_json::from_str(&r.body).unwrap();
+        let body: Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!(
             body,
             json!({

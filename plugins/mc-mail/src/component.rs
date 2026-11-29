@@ -21,7 +21,7 @@ fn to_wit_request(req: HttpRequest) -> http::Request {
         method: req.method.to_owned(),
         url: req.url,
         headers: req.headers,
-        body: Some(req.body.into_bytes()),
+        body: Some(req.body),
     }
 }
 
