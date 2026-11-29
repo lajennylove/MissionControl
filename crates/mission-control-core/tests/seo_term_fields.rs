@@ -8,8 +8,10 @@ use mission_control_core::seo::terms;
 use mission_control_testing::{create_users_table, database};
 use serde_json::{Map, Value, json};
 
+/// SEOPress saves an Open Graph title with `sanitize_text_field`: the tags and their content go,
+/// quotes and character references stay, a `%` that is not an octet stays.
 #[tokio::test]
-async fn a_term_og_title_is_stored_as_typed() {
+async fn a_term_og_title_is_cleaned_as_seopress_cleans_it() {
     let test = database().await;
     let db = test.db();
     create_users_table(db).await;
@@ -21,12 +23,12 @@ async fn a_term_og_title_is_stored_as_typed() {
         ("field_mc_seo_title".to_owned(), json!("")),
         (
             "field_mc_seo_og_title".to_owned(),
-            json!("Term <OG> & \"T\""),
+            json!("Term <OG> & \"T\" &amp; 100%  <b>bold</b>"),
         ),
     ]
     .into_iter()
     .collect();
     terms::save(db, news.term_id, &row).await.unwrap();
     let stored = get_term_meta(db, news.term_id, FB_TITLE).await.unwrap();
-    assert_eq!(stored, Some(json!("Term <OG> & \"T\"")));
+    assert_eq!(stored, Some(json!("Term & \"T\" &amp; 100% bold")));
 }

@@ -310,10 +310,11 @@ async fn the_robots_meta_tag_follows_blog_public() {
     site.option("blog_public", json!(1)).await;
     let (_, post) = get(&client, "/rockets/").await;
     assert_eq!(robots(&post), default);
+    // Search results are noindex by SEOPress's default (SEO > Titles and metas).
     let (_, search) = get(&client, "/?s=rockets").await;
     assert_eq!(
         robots(&search),
-        "<meta name='robots' content='noindex, follow, max-image-preview:large' />"
+        "<meta name='robots' content='follow, noindex' />"
     );
     // In the head, before the theme's styles.
     assert!(post.find("<meta name='robots'").unwrap() < post.find("</head>").unwrap());

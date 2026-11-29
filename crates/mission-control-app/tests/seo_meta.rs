@@ -15,7 +15,7 @@ use mission_control_core::content::{
     NewTerm, Taxonomy, Term, get_option, get_post_meta, get_term_meta, set_post_meta, set_term_meta,
 };
 use mission_control_core::seo::meta::{
-    CANONICAL, DESCRIPTION, FB_DESC, FB_IMG, FB_TITLE, PRIMARY_CAT, ROBOTS_ARCHIVE, ROBOTS_FOLLOW,
+    CANONICAL, DESCRIPTION, FB_DESC, FB_IMG, FB_TITLE, OPTION, PRIMARY_CAT, ROBOTS_FOLLOW,
     ROBOTS_IMAGEINDEX, ROBOTS_INDEX, ROBOTS_SNIPPET, TITLE, TWITTER_DESC, TWITTER_IMG,
     TWITTER_TITLE,
 };
@@ -227,21 +227,84 @@ async fn every_robots_directive_prints_in_seopress_order() {
     for key in [
         ROBOTS_INDEX,
         ROBOTS_FOLLOW,
-        ROBOTS_ARCHIVE,
         ROBOTS_SNIPPET,
         ROBOTS_IMAGEINDEX,
     ] {
         meta(&site, post.id, key, json!(true)).await;
     }
+    // A noarchive saved by an older version is not a directive SEOPress sends.
+    meta(&site, post.id, "_seopress_robots_archive", json!(true)).await;
     let client = site.client(Vec::new()).await;
     let (_, body) = get(&client, "/all-set/").await;
     let head = head_of(&body);
     assert_eq!(head.matches("name='robots'").count(), 1, "{head}");
     assert!(
         head.contains(
-            "<meta name='robots' content='noindex, nofollow, noimageindex, nosnippet, noarchive' />"
+            "<meta name='robots' content='noindex, nofollow, noimageindex, nosnippet' />"
         ),
         "{head}"
+    );
+    assert!(!head.contains("noarchive"), "{head}");
+}
+
+/// SEO > Titles and metas: the search results' noindex (SEOPress's
+/// `seopress_titles_archives_search_title_noindex`), on by default as SEOPress's install sets it.
+/// Off, a search result has SEOPress's default robots.
+#[rocket::async_test]
+async fn search_results_follow_the_noindex_setting() {
+    let site = Site::new().await;
+    let client = site.client(Vec::new()).await;
+    let default = "<meta name='robots' content='follow, noindex' />";
+    let (_, body) = get(&client, "/?s=rockets").await;
+    assert!(head_of(&body).contains(default), "{}", head_of(&body));
+
+    site.option(OPTION, json!({"search_noindex": false})).await;
+    let (_, body) = get(&client, "/?s=rockets").await;
+    let head = head_of(&body);
+    assert!(
+        head.contains(
+            "<meta name='robots' content='index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1' />"
+        ),
+        "{head}"
+    );
+
+    site.option(OPTION, json!({"search_noindex": true})).await;
+    let (_, body) = get(&client, "/?s=rockets").await;
+    assert!(head_of(&body).contains(default), "{}", head_of(&body));
+}
+
+/// SEO > Titles and metas: the X / Twitter card's image size (SEOPress: `default` is `summary`,
+/// `large` is `summary_large_image`); `summary` when the option is not set.
+#[rocket::async_test]
+async fn the_twitter_card_follows_the_image_size_setting() {
+    let site = Site::new().await;
+    site.post("post", "Plain", "plain", 8).await;
+    let client = site.client(Vec::new()).await;
+    let card = |body: &str| {
+        let head = head_of(body);
+        let start = head.find("<meta name=\"twitter:card\"").expect("a card");
+        head[start..start + head[start..].find('>').unwrap() + 1].to_owned()
+    };
+    let (_, body) = get(&client, "/plain/").await;
+    assert_eq!(
+        card(&body),
+        "<meta name=\"twitter:card\" content=\"summary\">"
+    );
+
+    site.option(OPTION, json!({"twitter_card_size": "large"}))
+        .await;
+    let (_, body) = get(&client, "/plain/").await;
+    assert_eq!(
+        card(&body),
+        "<meta name=\"twitter:card\" content=\"summary_large_image\">"
+    );
+
+    site.option(OPTION, json!({"twitter_card_size": "default"}))
+        .await;
+    let (_, body) = get(&client, "/plain/").await;
+    assert_eq!(
+        card(&body),
+        "<meta name=\"twitter:card\" content=\"summary\">"
     );
 }
 
@@ -576,7 +639,6 @@ fn the_fields_save_and_reload_in_both_admin_themes() {
             "canonical",
             "noindex",
             "nofollow",
-            "noarchive",
             "nosnippet",
             "noimageindex",
             "og_title",
@@ -631,7 +693,7 @@ fn the_fields_save_and_reload_in_both_admin_themes() {
                 ("field_mc_seo_description", "Saved description"),
                 ("field_mc_seo_canonical", "https://example.test/canon/"),
                 ("field_mc_seo_noindex", "1"),
-                ("field_mc_seo_og_title", "Saved OG title"),
+                ("field_mc_seo_og_title", "Saved <b>OG</b> title"),
                 ("field_mc_seo_og_image", "https://example.test/og.png"),
                 ("field_mc_seo_twitter_description", "Saved tweet"),
             ],

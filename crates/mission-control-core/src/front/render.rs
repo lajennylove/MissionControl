@@ -1212,8 +1212,10 @@ impl Frontend {
             }
             None => {
                 let kind = match resolved {
-                    Resolved::NotFound | Resolved::Search { .. } => Kind::Bare,
-                    Resolved::Redirect { .. } | Resolved::Feed { .. } => Kind::Bare,
+                    Resolved::Search { .. } => Kind::Search,
+                    Resolved::NotFound | Resolved::Redirect { .. } | Resolved::Feed { .. } => {
+                        Kind::Bare
+                    }
                     _ => Kind::Archive,
                 };
                 let path = format!("/{}", page.path.trim_start_matches('/'));

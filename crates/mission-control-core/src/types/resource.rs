@@ -2525,7 +2525,8 @@ impl PostTypeData {
                 continue;
             };
             let name = &custom.def.name;
-            set_post_meta(db, post.id, name, &meta_value(&custom.def.kind, value))
+            let stored = crate::seo::meta::stored_value(name, meta_value(&custom.def.kind, value));
+            set_post_meta(db, post.id, name, &stored)
                 .await
                 .map_err(meta_error)?;
             set_post_meta(db, post.id, &format!("_{name}"), &json!(custom.def.key))
