@@ -6,6 +6,17 @@
 mod admin_support;
 
 use admin_support::{get, location, post, run, sign_in, token, user};
+
+/// POST a form and return the status and the body as text.
+async fn post_html(
+    client: &rocket::local::asynchronous::Client,
+    uri: &str,
+    fields: &[(&str, &str)],
+) -> (Status, String) {
+    let response = post(client, uri, fields).await;
+    let status = response.status();
+    (status, response.into_string().await.unwrap_or_default())
+}
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::mail_log::recent;
 use rocket::http::Status;
@@ -149,5 +160,25 @@ fn connecting_gmail_needs_a_client_id_then_sends_the_admin_to_google() {
         )
         .await;
         assert_eq!(status, Status::InternalServerError);
+    });
+}
+
+#[test]
+fn the_mail_tester_scores_the_message_from_local_checks() {
+    run("mail_tester", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        let (status, html) = post_html(
+            &client,
+            "/mc-admin/mail/tester",
+            &[("_token", &t), ("to", "checker@example.test")],
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Score:"), "{html}");
+        assert!(html.contains("from the local checks"));
+        // No transport is active in the test: the attempt is refused and logged.
+        assert_eq!(recent(&db, 10).await.unwrap()[0].status, "failed");
     });
 }

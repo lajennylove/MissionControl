@@ -29,7 +29,8 @@ pub const MAILERS: [&str; 16] = [
 ];
 
 /// The settings the screen saves, in the order it shows them. Every name is a non-secret option.
-pub const SETTINGS: [&str; 16] = [
+pub const SETTINGS: [&str; 17] = [
+    "MAIL_DKIM_SELECTOR",
     "MAIL_MAILER",
     "MAIL_FROM_ADDRESS",
     "MAIL_FROM_NAME",
@@ -117,6 +118,19 @@ pub fn validate(name: &str, value: &str) -> Result<(), String> {
                 Ok(())
             } else {
                 Err(format!("{name} must be a host name"))
+            }
+        }
+        "MAIL_DKIM_SELECTOR" => {
+            if value.len() <= 63
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{name} must be a DKIM selector (letters, digits, - and _)"
+                ))
             }
         }
         "MAIL_FROM_NAME"

@@ -181,7 +181,11 @@ button,.button{{font:inherit;padding:6px 12px;margin-top:8px;display:inline-bloc
     ))
 }
 
-const SECTION_NAMES: [(&str, &str); 16] = [
+const SECTION_NAMES: [(&str, &str); 17] = [
+    (
+        "MAIL_DKIM_SELECTOR",
+        "DKIM selector (for the health report and the tester)",
+    ),
     ("MAIL_MAILER", "Mailer (MAIL_MAILER)"),
     ("MAIL_FROM_ADDRESS", "From address"),
     ("MAIL_FROM_NAME", "From name"),
@@ -204,7 +208,8 @@ const SECTION_NAMES: [(&str, &str); 16] = [
 ];
 
 /// The settings the form shows as inputs (the two connection tokens are shown as status only).
-const FORM_NAMES: [&str; 14] = [
+const FORM_NAMES: [&str; 15] = [
+    "MAIL_DKIM_SELECTOR",
     "MAIL_MAILER",
     "MAIL_FROM_ADDRESS",
     "MAIL_FROM_NAME",
@@ -620,6 +625,67 @@ async fn setup(
     Ok(page("Mail setup", None, &body))
 }
 
+/// `POST /mc-admin/mail/tester`: sends the test email to the address given, and scores the
+/// sender from the local checks (SPF, DKIM, DMARC of the From domain, and the message's own
+/// headers and body). No external service scores it.
+#[rocket::post("/mail/tester", data = "<body>")]
+async fn score_test(
+    user: AdminUser,
+    token: CsrfToken,
+    db: &State<Arc<Database>>,
+    hooks: &State<Arc<Hooks>>,
+    body: String,
+) -> Result<RawHtml<String>, (Status, RawHtml<String>)> {
+    let fields = form_fields(&body);
+    if !token_matches(&token, field(&fields, "_token")) {
+        return Err(expired());
+    }
+    if !user.can(MANAGE_OPTIONS) {
+        return Err(forbidden());
+    }
+    let values = settings_map(db).await;
+    let from = setting(&values, "MAIL_FROM_ADDRESS")
+        .unwrap_or("")
+        .to_owned();
+    let to = field(&fields, "to").unwrap_or("").trim().to_owned();
+    let subject = "Mail tester from Mission Control".to_owned();
+    let text = "This is a test email from Mission Control, sent to be scored.".to_owned();
+    let html = "<p>This is a test email from Mission Control, sent to be scored.</p>".to_owned();
+    let message = MailMessage {
+        from: (!from.is_empty()).then(|| from.clone()),
+        to: vec![to],
+        subject: subject.clone(),
+        text: Some(text),
+        html: Some(html),
+        ..MailMessage::default()
+    };
+    let sent = mc_send_mail(db, hooks, message).await;
+    let mut checks = mission_control_core::mail_auth::message_checks(
+        mission_control_core::mail_auth::domain_of(&from),
+        &subject,
+        true,
+        true,
+    );
+    checks.extend(domain_checks_for(db).await);
+    let score = mission_control_core::mail_auth::score(&checks);
+    let sent_line = match sent {
+        Ok(id) => format!(
+            "<p class=\"good\">The transport accepted the test email ({}).</p>",
+            escape(&id)
+        ),
+        Err(why) => format!(
+            "<p class=\"bad\">The test email was not sent: {}</p>",
+            escape(&why.to_string())
+        ),
+    };
+    let html = format!(
+        "<h1>Mail tester</h1>{sent_line}<p>Score: <strong>{score} / 100</strong> (from the local checks; no external service).</p>{table}\
+         <p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
+        table = checks_table(&checks),
+    );
+    Ok(page("Mail tester", None, &html))
+}
+
 /// `GET /mc-admin/mail/tester`: sends a test email to an address the admin gives (such as a
 /// checker service's address), and shows the result. The checker's score is the checker's.
 #[rocket::get("/mail/tester")]
@@ -633,7 +699,7 @@ async fn tester(
     let body = format!(
         "<h1>Mail tester</h1><p>Send the test to an address a mail checker gives you (for example, an address from a \
          deliverability checker). The checker then scores the message; this site shows only whether the transport accepted it.</p>\
-         <form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/test\"><input type=\"hidden\" name=\"_token\" value=\"{}\">\
+         <form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/tester\"><input type=\"hidden\" name=\"_token\" value=\"{}\">\
          <label for=\"to\">Checker address</label><input id=\"to\" name=\"to\" type=\"email\" required>\
          <p><button type=\"submit\">Send the test</button></p></form>",
         escape(token.value())
@@ -641,7 +707,48 @@ async fn tester(
     Ok(page("Mail tester", None, &body))
 }
 
-/// `GET /mc-admin/mail/health`: the sent and failed counts of the log, and the last failure.
+/// The rows of the health report and the checks of the sending domain, run from this server.
+async fn domain_checks_for(db: &Database) -> Vec<mission_control_core::mail_auth::Check> {
+    let values = settings_map(db).await;
+    let Some(domain) = setting(&values, "MAIL_FROM_ADDRESS")
+        .and_then(mission_control_core::mail_auth::domain_of)
+        .map(str::to_owned)
+    else {
+        return Vec::new();
+    };
+    let selector = setting(&values, "MAIL_DKIM_SELECTOR")
+        .unwrap_or("default")
+        .to_owned();
+    tokio::task::spawn_blocking(move || {
+        mission_control_core::mail_auth::domain_checks(&domain, &selector)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn checks_table(checks: &[mission_control_core::mail_auth::Check]) -> String {
+    if checks.is_empty() {
+        return "<p class=\"muted\">Set the From address to check its domain.</p>".to_owned();
+    }
+    let mut html = String::from("<table><tr><th>Check</th><th>Result</th><th>Detail</th></tr>");
+    for c in checks {
+        let (class, word) = match c.verdict {
+            mission_control_core::mail_auth::Verdict::Pass => ("good", "pass"),
+            mission_control_core::mail_auth::Verdict::Warn => ("muted", "warn"),
+            mission_control_core::mail_auth::Verdict::Fail => ("bad", "fail"),
+        };
+        html.push_str(&format!(
+            "<tr><td>{}</td><td class=\"{class}\">{word}</td><td>{}</td></tr>",
+            escape(&c.name),
+            escape(&c.detail)
+        ));
+    }
+    html.push_str("</table>");
+    html
+}
+
+/// `GET /mc-admin/mail/health`: the sending domain's SPF, DKIM and DMARC (from this server's DNS),
+/// and the sent and failed counts of the log.
 #[rocket::get("/mail/health")]
 async fn health(
     user: AdminUser,
@@ -661,11 +768,14 @@ async fn health(
         .find(|r| r.status == Outcome::Failed.as_str())
         .and_then(|r| r.error.clone())
         .unwrap_or_else(|| "none".to_owned());
+    let checks = domain_checks_for(db).await;
     let body = format!(
-        "<h1>Health report</h1><table><tr><th>Sent (last {n} attempts)</th><td>{sent}</td></tr>\
+        "<h1>Health report</h1><h2>Sending domain</h2>{checks}\
+         <h2>Mail log</h2><table><tr><th>Sent (last {n} attempts)</th><td>{sent}</td></tr>\
          <tr><th>Failed</th><td>{failed}</td></tr><tr><th>Last failure</th><td>{last}</td></tr></table>\
-         <p class=\"muted\">Counts come from the mail log. The DNS records (SPF, DKIM, DMARC) are not checked here.</p>\
+         <p class=\"muted\">SPF, DKIM and DMARC are looked up from this server's own DNS; no external service is used.</p>\
          <p><a href=\"{ADMIN_PATH}{MAIL_PATH}\">Back to Mail</a></p>",
+        checks = checks_table(&checks),
         n = rows.len(),
         last = escape(&last_failure),
     );
@@ -805,6 +915,7 @@ pub(crate) fn routes() -> Vec<Route> {
         diagnostics,
         setup,
         tester,
+        score_test,
         health,
         redirect,
         callback
