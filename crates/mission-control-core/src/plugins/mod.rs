@@ -30,11 +30,11 @@ mod migrations;
 
 pub use content::{MAX_META_KEY_BYTES, MAX_POST_FIELD_BYTES};
 pub use host::{
-    DENIED_HOOK_PREFIXES, DENIED_HOOKS, HostError, INTERFACES, MAX_COMPONENT_BYTES,
+    DENIED_HOOK_PREFIXES, DENIED_HOOKS, HOOK_ALIASES, HostError, INTERFACES, MAX_COMPONENT_BYTES,
     MAX_HOOK_NAME_BYTES, MAX_JSON_BYTES, MAX_LOG_MESSAGE_CHARS, MAX_NESTED_PLUGIN_CALLS,
     MAX_PLUGIN_MESSAGE_CHARS, MAX_SUBSCRIPTIONS, MAX_TYPE_DEFINITIONS, MAX_WASM_STACK_BYTES,
     MIGRATIONS_INTERFACE, PACKAGE, Plugin, PluginHost, PluginLimits, is_denied_hook,
-    with_current_user,
+    resolve_hook_alias, with_current_user,
 };
 pub use lifecycle::{
     ACTIVE_PLUGINS_OPTION, Deleted, InstallError, InstallLimits, LifecycleError,

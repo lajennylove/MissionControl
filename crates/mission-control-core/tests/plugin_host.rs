@@ -13,8 +13,8 @@ use mission_control_core::content::{
 use mission_control_core::hooks::{Action, Filter, Hooks, Owner};
 use mission_control_core::migrations::migrator;
 use mission_control_core::plugins::{
-    DENIED_HOOK_PREFIXES, DENIED_HOOKS, HostError, Manifest, Permission, Plugin, PluginHost,
-    is_denied_hook, with_current_user,
+    DENIED_HOOK_PREFIXES, DENIED_HOOKS, HOOK_ALIASES, HostError, Manifest, Permission, Plugin,
+    PluginHost, is_denied_hook, resolve_hook_alias, with_current_user,
 };
 use mission_control_core::users::{ADMINISTRATOR, AUTHOR, SUBSCRIBER, UserCaps};
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
@@ -610,6 +610,22 @@ fn every_denied_hook_is_refused() {
     ] {
         assert!(!is_denied_hook(name), "{name}");
     }
+}
+
+#[test]
+fn hook_aliases_map_a_wordpress_name_to_its_mc_name() {
+    assert_eq!(resolve_hook_alias("wp_head"), "mc_head");
+    assert_eq!(resolve_hook_alias("mc_head"), "mc_head");
+    assert_eq!(resolve_hook_alias("save_post"), "save_post");
+    for (wordpress, mc) in HOOK_ALIASES {
+        assert!(wordpress.contains("wp_"), "{wordpress}");
+        assert!(mc.contains("mc_") && !mc.contains("wp_"), "{mc}");
+        assert_eq!(resolve_hook_alias(wordpress), *mc);
+    }
+    // An alias of a denied hook is denied under both names.
+    assert!(is_denied_hook("wp_login") && is_denied_hook("mc_login"));
+    assert!(is_denied_hook("wp_mail") && is_denied_hook("pre_wp_mail"));
+    assert!(!is_denied_hook("wp_head"));
 }
 
 #[tokio::test]
