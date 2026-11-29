@@ -193,7 +193,13 @@ async fn every_attempt_is_logged_sent_or_failed() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "failed");
     assert_eq!(rows[0].recipients, "ann@example.test");
-    assert!(rows[0].error.as_deref().unwrap_or("").contains("No mail transport"));
+    assert!(
+        rows[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("No mail transport")
+    );
     // A transport that answers with an id: the attempt is logged as sent with that id.
     let hooks = Hooks::new();
     hooks.add_filter(MAIL_TRANSPORT, DEFAULT_PRIORITY, Owner::Core, |mut t| {

@@ -381,6 +381,81 @@ fn reply_text(lines: &[String]) -> String {
     joined.chars().take(MAX_REPLY_CHARS).collect()
 }
 
+/// What a connectivity check found on an SMTP server: its greeting, whether the connection is
+/// encrypted, whether STARTTLS is offered, and the AUTH mechanisms it lists (MC-T49, phase d).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// The greeting's text, shortened.
+    pub greeting: String,
+    /// Whether the connection is encrypted at the end of the check.
+    pub encrypted: bool,
+    /// Whether the server offers STARTTLS.
+    pub starttls_offered: bool,
+    /// The AUTH mechanisms the server lists, as it names them.
+    pub auth: Vec<String>,
+}
+
+/// Connects to the server of `config`, says hello, upgrades to TLS when the encryption asks for
+/// it, and quits. Nothing is sent and nobody logs in: this only shows what the server answers.
+///
+/// # Errors
+///
+/// The server cannot be reached, does not greet with `220`, does not offer STARTTLS when the
+/// encryption needs it, or the TLS handshake fails.
+pub fn probe(config: &Config) -> Result<Probe, String> {
+    probe_with_roots(config, &[])
+}
+
+/// [`probe`], with `extra_roots` trusted as well (tests only; see [`send_with_roots`]).
+///
+/// # Errors
+///
+/// As [`probe`].
+#[doc(hidden)]
+pub fn probe_with_roots(
+    config: &Config,
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<Probe, String> {
+    let tls = client_config(extra_roots);
+    let mut session = Session::connect(config, &tls)?;
+    let greeting = session.read_reply()?;
+    session.expect(&greeting, &[220], "the greeting")?;
+    let mut ehlo = session.command_expect(&format!("EHLO {EHLO_NAME}"), &[250], "EHLO")?;
+    let starttls_offered = offers(&ehlo, "STARTTLS");
+    let mut encrypted = config.encryption == Encryption::Tls;
+    if config.encryption == Encryption::StartTls {
+        if !starttls_offered {
+            return Err("the server does not offer STARTTLS".to_owned());
+        }
+        session.command_expect("STARTTLS", &[220], "STARTTLS")?;
+        session.upgrade(&config.host, &tls)?;
+        ehlo =
+            session.command_expect(&format!("EHLO {EHLO_NAME}"), &[250], "EHLO after STARTTLS")?;
+        encrypted = true;
+    }
+    let auth = auth_mechanisms(&ehlo);
+    let _ = session.command("QUIT");
+    Ok(Probe {
+        greeting: reply_text(&greeting),
+        encrypted,
+        starttls_offered,
+        auth,
+    })
+}
+
+/// The AUTH mechanisms of an EHLO reply, as the server names them.
+fn auth_mechanisms(ehlo: &[String]) -> Vec<String> {
+    ehlo.iter()
+        .skip(1)
+        .filter_map(|line| line.get(4..))
+        .filter_map(|rest| {
+            rest.strip_prefix("AUTH ")
+                .or_else(|| rest.strip_prefix("auth "))
+        })
+        .flat_map(|list| list.split_whitespace().map(str::to_owned))
+        .collect()
+}
+
 /// The TLS client configuration: the web's root certificates, and `extra` on top of them. The
 /// configuration with no extra roots is built once and shared.
 fn client_config(extra: &[CertificateDer<'static>]) -> Arc<ClientConfig> {

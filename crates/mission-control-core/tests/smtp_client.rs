@@ -11,7 +11,9 @@ use std::thread;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mission_control_core::plugins::AuthMechanism;
-use mission_control_core::plugins::{SmtpConfig, SmtpEncryption, smtp_send, smtp_send_with_roots};
+use mission_control_core::plugins::{
+    SmtpConfig, SmtpEncryption, smtp_probe, smtp_probe_with_roots, smtp_send, smtp_send_with_roots,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -414,4 +416,47 @@ fn starttls_to_a_server_that_does_not_offer_it_is_refused_before_login() {
     .expect_err("the server does not offer STARTTLS");
     assert!(error.contains("STARTTLS"), "{error}");
     assert!(!error.contains("s3cret-49"));
+}
+
+#[test]
+fn the_probe_reports_starttls_and_auth_without_logging_in() {
+    let (port, seen) = fake_server_mode(Mode::StartTls, "PLAIN LOGIN", "s3cret-49");
+    let probe = smtp_probe_with_roots(&tls_config(port, SmtpEncryption::StartTls), &[test_ca()])
+        .expect("the probe reaches the server");
+    assert!(probe.encrypted && probe.starttls_offered);
+    assert_eq!(probe.auth, ["PLAIN", "LOGIN"]);
+    assert!(
+        probe.greeting.contains("fake.example"),
+        "{}",
+        probe.greeting
+    );
+    let seen = seen.recv().unwrap();
+    assert!(seen.commands.iter().any(|c| c == "STARTTLS"));
+    assert!(
+        !seen.commands.iter().any(|c| c.starts_with("AUTH")),
+        "no login in a probe"
+    );
+    assert!(!seen.data.contains("MAIL FROM"), "nothing is sent");
+}
+
+#[test]
+fn the_probe_of_an_implicit_tls_server_is_encrypted_from_the_start() {
+    let (port, _seen) = fake_server_mode(Mode::Implicit, "PLAIN", "s3cret-49");
+    let probe = smtp_probe_with_roots(&tls_config(port, SmtpEncryption::Tls), &[test_ca()])
+        .expect("the probe reaches the server");
+    assert!(probe.encrypted);
+    assert!(!probe.starttls_offered);
+}
+
+#[test]
+fn the_probe_of_a_plain_server_is_not_encrypted() {
+    let (port, _seen) = fake_server_mode(Mode::Plain, "PLAIN", "s3cret-49");
+    let probe = smtp_probe(&config(
+        port,
+        mission_control_core::plugins::AuthMechanism::Plain,
+        None,
+    ))
+    .expect("the probe reaches the server");
+    assert!(!probe.encrypted);
+    assert_eq!(probe.auth, ["PLAIN"]);
 }

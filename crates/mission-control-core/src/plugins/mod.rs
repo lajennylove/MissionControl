@@ -53,7 +53,8 @@ pub use migrations::{
 };
 
 pub use smtp::{
-    AuthMechanism, Config as SmtpConfig, Encryption as SmtpEncryption, send as smtp_send,
+    AuthMechanism, Config as SmtpConfig, Encryption as SmtpEncryption, Probe as SmtpProbe,
+    probe as smtp_probe, probe_with_roots as smtp_probe_with_roots, send as smtp_send,
     send_with_roots as smtp_send_with_roots,
 };
 

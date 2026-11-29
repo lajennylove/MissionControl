@@ -1,0 +1,216 @@
+//! The Mail settings the admin saves (MC-T49, phase f): the non-secret `MAIL_*` values (and the
+//! API and OAuth names that are not secret), stored as options and read by the plugin through
+//! `config-get`. A secret is never stored here: API keys, the SMTP password and the OAuth client
+//! secret come from the `.env` file, and their presence is shown by name only.
+
+use orbit_orm::Database;
+use serde_json::Value;
+
+use crate::content::{MetaError, delete_option, get_option, set_option};
+
+/// The mailers `MAIL_MAILER` may name, as the plugin reads them.
+pub const MAILERS: [&str; 16] = [
+    "smtp",
+    "emailit",
+    "elasticemail",
+    "mailgun",
+    "mailersend",
+    "mailjet",
+    "mandrill",
+    "postmark",
+    "resend",
+    "sendgrid",
+    "sendpulse",
+    "brevo",
+    "smtp2go",
+    "sparkpost",
+    "gmail",
+    "outlook",
+];
+
+/// The settings the screen saves, in the order it shows them. Every name is a non-secret option.
+pub const SETTINGS: [&str; 16] = [
+    "MAIL_MAILER",
+    "MAIL_FROM_ADDRESS",
+    "MAIL_FROM_NAME",
+    "MAIL_HOST",
+    "MAIL_PORT",
+    "MAIL_ENCRYPTION",
+    "MAIL_USERNAME",
+    "MAIL_AUTH",
+    "MAILGUN_DOMAIN",
+    "MAILGUN_ENDPOINT",
+    "SENDGRID_REGION",
+    "SPARKPOST_REGION",
+    "GMAIL_CLIENT_ID",
+    "OUTLOOK_CLIENT_ID",
+    "GMAIL_REFRESH_TOKEN",
+    "OUTLOOK_REFRESH_TOKEN",
+];
+
+/// The secrets each mailer reads from the environment (`.env`): their names only are ever shown.
+pub fn secrets_of(mailer: &str) -> &'static [&'static str] {
+    match mailer {
+        "smtp" => &["MAIL_PASSWORD"],
+        "emailit" => &["EMAILIT_API_KEY"],
+        "elasticemail" => &["ELASTICEMAIL_API_KEY"],
+        "mailgun" => &["MAILGUN_SECRET"],
+        "mailersend" => &["MAILERSEND_API_KEY"],
+        "mailjet" => &["MAILJET_API_KEY", "MAILJET_SECRET_KEY"],
+        "mandrill" => &["MANDRILL_SECRET"],
+        "postmark" => &["POSTMARK_TOKEN"],
+        "resend" => &["RESEND_KEY"],
+        "sendgrid" => &["SENDGRID_API_KEY"],
+        "sendpulse" => &["SENDPULSE_API_KEY", "SENDPULSE_SECRET_KEY"],
+        "brevo" => &["BREVO_API_KEY"],
+        "smtp2go" => &["SMTP2GO_API_KEY"],
+        "sparkpost" => &["SPARKPOST_API_KEY"],
+        "gmail" => &["GMAIL_CLIENT_SECRET"],
+        "outlook" => &["OUTLOOK_CLIENT_SECRET"],
+        _ => &[],
+    }
+}
+
+/// Checks one setting's value (trimmed; empty is allowed for every setting: it removes it).
+///
+/// # Errors
+///
+/// The name is not a setting, or the value is not one that setting takes; the message says which.
+pub fn validate(name: &str, value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    let one_of = |allowed: &[&str]| -> Result<(), String> {
+        if allowed.contains(&value) {
+            Ok(())
+        } else {
+            Err(format!("{name} must be {}", allowed.join(", ")))
+        }
+    };
+    let host = |v: &str| {
+        !v.is_empty()
+            && v.len() <= 253
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+    };
+    let no_control = |v: &str| !v.chars().any(char::is_control);
+    match name {
+        "MAIL_MAILER" => one_of(&MAILERS),
+        "MAIL_ENCRYPTION" => one_of(&["none", "null", "tls", "ssl"]),
+        "MAIL_AUTH" => one_of(&["plain", "login"]),
+        "SENDGRID_REGION" | "SPARKPOST_REGION" => one_of(&["us", "eu"]),
+        "MAILGUN_ENDPOINT" => one_of(&["api.mailgun.net", "api.eu.mailgun.net"]),
+        "MAIL_FROM_ADDRESS" => {
+            if value.contains('@') && !value.contains(char::is_whitespace) && value.len() <= 254 {
+                Ok(())
+            } else {
+                Err(format!("{name} must be an email address"))
+            }
+        }
+        "MAIL_PORT" => match value.parse::<u16>() {
+            Ok(port) if port > 0 => Ok(()),
+            _ => Err(format!("{name} must be a port number from 1 to 65535")),
+        },
+        "MAIL_HOST" | "MAILGUN_DOMAIN" => {
+            if host(value) {
+                Ok(())
+            } else {
+                Err(format!("{name} must be a host name"))
+            }
+        }
+        "MAIL_FROM_NAME"
+        | "MAIL_USERNAME"
+        | "GMAIL_CLIENT_ID"
+        | "OUTLOOK_CLIENT_ID"
+        | "GMAIL_REFRESH_TOKEN"
+        | "OUTLOOK_REFRESH_TOKEN" => {
+            if no_control(value) && value.len() <= 500 {
+                Ok(())
+            } else {
+                Err(format!("{name} is not valid"))
+            }
+        }
+        _ => Err(format!("{name} is not a Mail setting")),
+    }
+}
+
+/// The saved value of each setting, as text: only the names with a value are returned.
+///
+/// # Errors
+///
+/// The database could not be read.
+pub async fn load(db: &Database) -> Result<Vec<(String, String)>, MetaError> {
+    let mut out = Vec::new();
+    for name in SETTINGS {
+        if let Some(Value::String(value)) = get_option(db, name).await? {
+            out.push((name.to_owned(), value));
+        }
+    }
+    Ok(out)
+}
+
+/// Saves the given values. Each value is checked; an empty value removes the setting. Nothing is
+/// saved when any value is refused.
+///
+/// # Errors
+///
+/// A value is not valid (the message names it), or the database refused a write.
+pub async fn save(db: &Database, values: &[(String, String)]) -> Result<(), String> {
+    for (name, value) in values {
+        validate(name, value)?;
+    }
+    for (name, value) in values {
+        let value = value.trim();
+        let result = if value.is_empty() {
+            delete_option(db, name).await.map(|_| ())
+        } else {
+            set_option(db, name, &Value::String(value.to_owned())).await
+        };
+        result.map_err(|_| format!("{name} could not be saved"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_values_are_checked_by_name() {
+        assert!(validate("MAIL_MAILER", "smtp").is_ok());
+        assert!(
+            validate("MAIL_MAILER", "carrier-pigeon")
+                .unwrap_err()
+                .contains("MAIL_MAILER")
+        );
+        assert!(validate("MAIL_ENCRYPTION", "tls").is_ok());
+        assert!(validate("MAIL_ENCRYPTION", "starttls").is_err());
+        assert!(validate("MAIL_PORT", "587").is_ok());
+        assert!(validate("MAIL_PORT", "0").is_err());
+        assert!(validate("MAIL_PORT", "smtp").is_err());
+        assert!(validate("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs").is_ok());
+        assert!(validate("MAIL_FROM_ADDRESS", "not an address").is_err());
+        assert!(validate("MAIL_HOST", "smtp.example.test").is_ok());
+        assert!(validate("MAIL_HOST", "smtp example").is_err());
+        assert!(validate("MAIL_FROM_NAME", "Rocket\nBcc: x").is_err());
+        assert!(
+            validate("MAIL_PASSWORD", "x").is_err(),
+            "a secret is never a setting"
+        );
+    }
+
+    #[test]
+    fn an_empty_value_is_allowed_for_every_setting() {
+        assert!(validate("MAIL_PORT", "").is_ok());
+        assert!(validate("MAIL_MAILER", "   ").is_ok());
+    }
+
+    #[test]
+    fn every_mailer_names_its_secrets() {
+        for mailer in MAILERS {
+            assert!(!secrets_of(mailer).is_empty(), "{mailer} names no secret");
+        }
+        assert!(secrets_of("nothing").is_empty());
+    }
+}

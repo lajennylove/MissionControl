@@ -10,6 +10,7 @@ pub mod hooks;
 pub mod mail;
 pub mod mail_log;
 pub mod mail_oauth;
+pub mod mail_settings;
 pub mod media;
 pub mod migrations;
 pub mod plugins;
