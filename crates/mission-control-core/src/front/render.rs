@@ -466,6 +466,9 @@ impl Frontend {
         let archive = self.archive_view(resolved).await?;
         // `wp_robots` runs first in `wp_head` (priority 1), before the styles; the structured
         // data (JSON-LD) comes last.
+        // PLACEHOLDER (MC-T17h): the JSON-LD joins the head here, in the `head` text, until
+        // `mc_head()` exists. Then `seo::front::head_tags` becomes an `mc_head` callback and
+        // this call goes.
         let structured = self
             .structured_data(options, resolved, post.as_ref(), rules)
             .await?;
@@ -819,7 +822,10 @@ impl Frontend {
         } else {
             return Ok(String::new());
         };
-        Ok(crate::seo::front::head_tags(&self.db, &subject, &ctx).await?)
+        Ok(
+            crate::seo::front::head_tags(&self.db, self.registry.as_deref(), &subject, &ctx)
+                .await?,
+        )
     }
 
     /// The heading and description of an archive, or empty ones.

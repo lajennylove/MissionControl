@@ -16,6 +16,7 @@
 //! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
 //!   schema.
 
+pub mod auto;
 pub mod context;
 pub mod front;
 pub mod preview;

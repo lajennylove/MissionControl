@@ -44,7 +44,7 @@ use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use mission_control_core::admin::{CATEGORY_SCREEN, SettingsScreen};
+use mission_control_core::admin::{CATEGORY_SCREEN, SeoScreen, SettingsScreen};
 use mission_control_core::content::{Post, PostStatus, Taxonomy, Term, is_email};
 use mission_control_core::types::PostTypeResources;
 use orbit_orm::{Database, Error, Model};
@@ -194,8 +194,13 @@ impl Fairing for FormViews {
         };
         // Every form's date and time takes any minute (see `with_second_steps`).
         let mut html = with_second_steps(&html);
-        if let (FormPage::Edit(_, id), Some(screen)) = (&page, SettingsScreen::from_slug(slug)) {
-            let html = with_screen_title(&html, screen, *id);
+        if let (FormPage::Edit(_, id), Some(title)) = (
+            &page,
+            SettingsScreen::from_slug(slug)
+                .map(|screen| screen.title())
+                .or_else(|| SeoScreen::from_slug(slug).map(SeoScreen::title)),
+        ) {
+            let html = with_screen_title(&html, title, *id);
             response.set_sized_body(html.len(), Cursor::new(html));
             return;
         }
@@ -269,8 +274,8 @@ impl Fairing for FormViews {
 
 /// `html`, a settings screen's form, with its own name as its heading and title: Ignite's
 /// "Edit General Settings #1" is "General Settings", as WordPress's settings screens are named.
-fn with_screen_title(html: &str, screen: SettingsScreen, id: i64) -> String {
-    html.replace(&format!("Edit {} #{id}", screen.title()), screen.title())
+fn with_screen_title(html: &str, title: &str, id: i64) -> String {
+    html.replace(&format!("Edit {title} #{id}"), title)
 }
 
 /// The slug of the list a path shows (`/mc-admin/<slug>`), if it is one.
@@ -700,7 +705,7 @@ mod tests {
         let html = "<title>\n  Edit Reading Settings #1\n &lsaquo; Site</title>\
                     <h1 class=\"mb-6\">Edit Reading Settings #1</h1>";
         assert_eq!(
-            with_screen_title(html, SettingsScreen::Reading, 1),
+            with_screen_title(html, SettingsScreen::Reading.title(), 1),
             "<title>\n  Reading Settings\n &lsaquo; Site</title>\
              <h1 class=\"mb-6\">Reading Settings</h1>"
         );

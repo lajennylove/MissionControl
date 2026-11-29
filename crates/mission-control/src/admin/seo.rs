@@ -125,6 +125,7 @@ async fn schema_preview(
         }
         Target::Post {
             id: form.post,
+            post_type: slug.to_owned(),
             title: form.title.clone(),
         }
     } else if let (Some(taxonomy), Some(term_id)) = (form.taxonomy.as_deref(), form.term) {
@@ -146,7 +147,7 @@ async fn schema_preview(
     let rows = SchemaRow::from_value(&Value::String(schemas_value(
         form.schemas_form.as_deref().unwrap_or_default(),
     )));
-    match preview(db, &target, &rows).await {
+    match preview(db, Some(registry), &target, &rows).await {
         Ok(schemas) => Ok(RawJson(json!({"schemas": schemas}).to_string())),
         Err(e) => {
             log::error!("Could not preview the schemas ({SCHEMAS_META}): {e}");

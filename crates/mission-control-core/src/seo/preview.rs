@@ -4,11 +4,14 @@
 use orbit_orm::{Database, Error, Model};
 use serde_json::Value;
 
+use super::auto;
 use super::context::SchemaContext;
+use super::front::Subject;
 use super::schema::{SchemaRow, build_schemas};
 use crate::content::{Post, Taxonomy};
 use crate::front::{Options, featured_image, local, post_links, term_links};
 use crate::text::decode_entities;
+use crate::types::Registry;
 use crate::users::profile::display_names;
 
 /// What the preview is for.
@@ -18,6 +21,8 @@ pub enum Target {
     Post {
         /// The post's id, when it is saved.
         id: Option<i64>,
+        /// The post's type.
+        post_type: String,
         /// The title as the form holds it now, when it is given.
         title: Option<String>,
     },
@@ -38,6 +43,7 @@ pub enum Target {
 /// Fails with the database's error.
 pub async fn preview(
     db: &Database,
+    registry: Option<&Registry>,
     target: &Target,
     rows: &[SchemaRow],
 ) -> Result<Vec<Value>, Error> {
@@ -56,7 +62,7 @@ pub async fn preview(
         ..SchemaContext::default()
     };
     match target {
-        Target::Post { id, title } => {
+        Target::Post { id, title, .. } => {
             if let Some(post) = match id {
                 Some(id) => Post::query().find(db, *id).await?,
                 None => None,
@@ -127,5 +133,22 @@ pub async fn preview(
             ctx.is_term = true;
         }
     }
-    Ok(build_schemas(rows, &ctx))
+    // The automatic schemas of the page too, as the front end adds them.
+    let subject = match target {
+        Target::Post {
+            id: Some(id),
+            post_type,
+            ..
+        } => Subject::Post {
+            id: *id,
+            post_type: post_type.clone(),
+        },
+        Target::Term { term_id, taxonomy } => Subject::Term {
+            term_id: *term_id,
+            taxonomy: taxonomy.clone(),
+        },
+        Target::Post { .. } => Subject::Other,
+    };
+    let automatic = auto::rows_for(db, registry, &subject).await?;
+    Ok(build_schemas(&auto::merge(rows.to_vec(), automatic), &ctx))
 }

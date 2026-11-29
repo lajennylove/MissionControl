@@ -3,9 +3,11 @@
 use orbit_orm::{Database, Error};
 use serde_json::Value;
 
+use super::auto;
 use super::context::SchemaContext;
 use super::schema::{SCHEMAS_META, SchemaRow, build_schemas, script_tags};
 use crate::content::{MetaError, get_post_meta, get_term_meta};
+use crate::types::Registry;
 
 /// What the schemas are for: the post or term of the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,18 +50,21 @@ pub async fn stored_rows(db: &Database, subject: &Subject) -> Result<Vec<SchemaR
     Ok(value.map(|v| SchemaRow::from_value(&v)).unwrap_or_default())
 }
 
-/// The JSON-LD of the page: the schemas of `subject`, built for `ctx`.
+/// The JSON-LD of the page: the schemas of `subject` and the automatic ones ([`auto`]), built
+/// for `ctx`.
 ///
 /// # Errors
 ///
 /// Fails with the database's error.
 pub async fn json_ld(
     db: &Database,
+    registry: Option<&Registry>,
     subject: &Subject,
     ctx: &SchemaContext,
 ) -> Result<Vec<Value>, Error> {
-    let rows = stored_rows(db, subject).await?;
-    Ok(build_schemas(&rows, ctx))
+    let manual = stored_rows(db, subject).await?;
+    let automatic = auto::rows_for(db, registry, subject).await?;
+    Ok(build_schemas(&auto::merge(manual, automatic), ctx))
 }
 
 /// The JSON-LD tags for the head of the page ([`json_ld`], written by
@@ -70,8 +75,9 @@ pub async fn json_ld(
 /// Fails with the database's error.
 pub async fn head_tags(
     db: &Database,
+    registry: Option<&Registry>,
     subject: &Subject,
     ctx: &SchemaContext,
 ) -> Result<String, Error> {
-    Ok(script_tags(&json_ld(db, subject, ctx).await?))
+    Ok(script_tags(&json_ld(db, registry, subject, ctx).await?))
 }
