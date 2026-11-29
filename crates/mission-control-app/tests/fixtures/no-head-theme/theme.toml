@@ -1,0 +1,3 @@
+# A test theme whose layout leaves out mc_head() and mc_footer().
+name = "No head"
+version = "1.0.0"

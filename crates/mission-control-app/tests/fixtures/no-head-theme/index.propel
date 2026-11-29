@@ -1,0 +1,4 @@
+@extends('layouts.app')
+@section('content')
+<main>no head</main>
+@endsection
