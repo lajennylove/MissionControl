@@ -338,6 +338,9 @@ impl Frontend {
             theme_json: json,
         };
         frontend.register_head();
+        for violation in crate::theme::check_contract(&frontend.theme) {
+            log::warn!("{violation}");
+        }
         frontend
     }
 

@@ -11,6 +11,7 @@
 //! let html = propel_runtime::render(&theme.loader(), &found.view, &context)?;
 //! ```
 
+mod contract;
 mod global_styles;
 mod hierarchy;
 mod loader;
@@ -19,6 +20,7 @@ mod menus;
 mod request;
 mod widgets;
 
+pub use contract::{ContractViolation, check_contract};
 pub use global_styles::{
     MAX_THEME_JSON_BYTES, THEME_JSON, font_faces, global_stylesheet, theme_json,
 };
