@@ -22,7 +22,10 @@ use mission_control_core::hooks::Hooks;
 use mission_control_core::migrations::migrator;
 use mission_control_core::theme::load_theme;
 use mission_control_core::types::code::{PostType, Taxonomy as CodeTaxonomy};
-use mission_control_core::types::{Definition, Rewrite, RewriteRules};
+use mission_control_core::types::{
+    Definition, FieldDef, FieldGroupDef, FieldKindDef, LocationOperator, LocationParam,
+    LocationRule, Origin, Registry, Rewrite, RewriteRules, update_field,
+};
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
 use orbit_orm::{Database, raw};
 use rocket::http::Status;
@@ -998,4 +1001,115 @@ async fn a_page_shows_its_featured_image_between_the_title_and_the_content() {
     // A page without one shows no figure.
     let (_, body) = get(&client, "/plain-page/").await;
     assert!(!main_of(&body).contains("<figure"), "{body}");
+}
+
+// MC-T09: the ACF values of the Book single, as the twentytwentysix theme prints them.
+
+/// The "Book details" group the Book single prints: a text, a select, a date, a true/false, an
+/// image and a repeater of two sub-fields (decision Q4: the names are placeholders until the owner
+/// gives the real ones; `publisher` and `format` are the names the field-group tests use).
+fn book_details_group() -> FieldGroupDef {
+    let choices = vec![
+        ("hardcover".to_owned(), "Hardcover".to_owned()),
+        ("paperback".to_owned(), "Paperback".to_owned()),
+    ];
+    let chapters = FieldDef::new(
+        "field_chapters",
+        "chapters",
+        "Chapters",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![
+        FieldDef::new("field_chapter_title", "title", "Title", FieldKindDef::Text),
+        FieldDef::new("field_chapter_pages", "pages", "Pages", FieldKindDef::Number),
+    ]);
+    FieldGroupDef {
+        origin: Origin::Code,
+        fields: vec![
+            FieldDef::new("field_publisher", "publisher", "Publisher", FieldKindDef::Text),
+            FieldDef::new("field_format", "format", "Format", FieldKindDef::Select(choices)),
+            FieldDef::new("field_published", "published", "Published", FieldKindDef::Date),
+            FieldDef::new("field_in_stock", "in_stock", "In stock", FieldKindDef::Checkbox),
+            FieldDef::new("field_cover", "cover", "Cover", FieldKindDef::Image),
+            chapters,
+        ],
+        location: vec![vec![LocationRule {
+            param: LocationParam::PostType,
+            operator: LocationOperator::Is,
+            value: "book".into(),
+        }]],
+        ..FieldGroupDef::new("group_book_details", "Book details")
+    }
+}
+
+/// The Book definitions with the "Book details" group.
+fn book_with_details_definitions() -> Vec<Definition> {
+    let mut definitions = book_definitions();
+    definitions.push(book_details_group().into());
+    definitions
+}
+
+#[rocket::async_test]
+async fn a_book_single_prints_the_acf_values_it_has() {
+    let site = Site::new().await;
+    let book = site.post("book", "Dune", "dune", 3).await;
+    let registry = Registry::default();
+    registry.register(book_details_group()).unwrap();
+    update_field(site.db(), &registry, book.id, "publisher", json!("Penguin"))
+        .await
+        .unwrap();
+    update_field(site.db(), &registry, book.id, "format", json!("hardcover"))
+        .await
+        .unwrap();
+    update_field(site.db(), &registry, book.id, "published", json!("20261115"))
+        .await
+        .unwrap();
+    update_field(site.db(), &registry, book.id, "in_stock", json!(true))
+        .await
+        .unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        book.id,
+        "chapters",
+        json!([{"title": "Arrakis", "pages": 40}, {"title": "Spice", "pages": 52}]),
+    )
+    .await
+    .unwrap();
+    let client = site.client(book_with_details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/dune/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    // The content comes first, then the ACF values in the order the template names them.
+    let content = main.find("Body of Dune.").expect(main);
+    let publisher = main.find("Penguin").expect(main);
+    assert!(content < publisher, "{main}");
+    for expected in [
+        "Hardcover",
+        "15/11/2026",
+        "In stock",
+        "Arrakis",
+        "40",
+        "Spice",
+        "52",
+    ] {
+        assert!(main.contains(expected), "{expected} is missing: {main}");
+    }
+    assert!(main.find("Arrakis").unwrap() < main.find("Spice").unwrap(), "{main}");
+}
+
+#[rocket::async_test]
+async fn a_book_with_no_acf_values_prints_none_of_them() {
+    let site = Site::new().await;
+    site.post("book", "Quiet", "quiet-book", 4).await;
+    let client = site.client(book_with_details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/quiet-book/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    assert!(main.contains("Body of Quiet."), "{main}");
+    assert!(!main.contains("book-fields"), "{main}");
+    assert!(!main.contains("book-chapters"), "{main}");
+    assert!(!main.contains("Publisher"), "{main}");
 }
