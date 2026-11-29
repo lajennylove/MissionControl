@@ -418,3 +418,20 @@ async fn a_missing_active_theme_falls_back_to_the_default_and_is_saved_as_it() {
     );
     db.close().await;
 }
+
+#[rocket::async_test]
+async fn a_fresh_install_activates_no_bundled_plugin() {
+    // Bundled plugins are copied in inactive, as WordPress ships them: no plugin is active on
+    // a fresh install (the `active_plugins` option is unset or empty).
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Plugin Site").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    let active = get_option(&db, mission_control_core::plugins::ACTIVE_PLUGINS_OPTION)
+        .await
+        .unwrap();
+    db.close().await;
+    assert!(
+        active.is_none() || active == Some(json!([])),
+        "no plugin is active after the install: {active:?}"
+    );
+}

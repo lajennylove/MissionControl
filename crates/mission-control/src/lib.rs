@@ -385,7 +385,10 @@ async fn keep_saved_theme_usable(db: &Database, theme: &mission_control_core::th
     )
     .await
     {
-        log::error!("The site's theme could not be saved as `{}`: {e}", theme.slug());
+        log::error!(
+            "The site's theme could not be saved as `{}`: {e}",
+            theme.slug()
+        );
     }
 }
 
