@@ -12,6 +12,8 @@ use crate::content::{
     get_option, now, save_revision, set_option, set_post_meta,
 };
 use crate::content::{PUBLISH_FUTURE_POST, terms_by_term_id};
+use crate::hooks::names::MC_SAVE_POST;
+use crate::hooks::payloads::SavePost;
 use crate::rest::meta::{MetaObject, MetaUpdate};
 use crate::rest::params::{Params, Reader, as_integer};
 use crate::rest::shared::{Context, Fields, Site, database_error, id_of};
@@ -629,6 +631,17 @@ pub(super) async fn create(
         .await?
         .apply(ctl.db)
         .await?;
+    // `save_post` (`wp-includes/post.php:5286`), with `$update` false for a new post.
+    ctl.hooks
+        .mc_do_action(
+            MC_SAVE_POST,
+            SavePost {
+                post_id: post.id,
+                post_type: post.post_type.clone(),
+                update: false,
+            },
+        )
+        .await;
     let response = respond(ctl, &site, post.id, 201).await?;
     let location = site.rest_url(&format!("mc/v2/{}/{}", ctl.post_type.rest_base, post.id));
     Ok(response.with_header("Location", location))
@@ -766,6 +779,16 @@ pub(super) async fn update(
                 if let Some(authorized) = authorized.take() {
                     authorized.apply(ctl.db).await?;
                 }
+                ctl.hooks
+                    .mc_do_action(
+                        MC_SAVE_POST,
+                        SavePost {
+                            post_id: id,
+                            post_type: saved.post_type.clone(),
+                            update: true,
+                        },
+                    )
+                    .await;
                 return respond(ctl, &site, id, 200).await;
             }
             Err(SaveError::Conflict { .. }) if unmodified_since.is_some() => return Err(conflict()),

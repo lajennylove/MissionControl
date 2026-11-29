@@ -33,6 +33,15 @@
 //! cannot read. Declaring a menu location or a widget area adds the `menus` or `widgets` support,
 //! as `register_nav_menus` and `register_sidebar` do.
 //!
+//! # The template contract
+//!
+//! Besides `theme.toml`, a theme must print two variables in its layout, as a WordPress theme
+//! calls `wp_head()` and `wp_footer()`: `{!! $head !!}` inside `<head>` and `{!! $footer !!}`
+//! before `</body>` (they are what `mc_head` and `mc_footer` printed). `{!! $body_open !!}` right
+//! after `<body>` is recommended (`wp_body_open`). A theme that leaves one out loses the SEO
+//! tags, scripts and styles that plugins add, so [`check_contract`](super::check_contract)
+//! reports it and the front end logs the report. See the `contract` module for the rules.
+//!
 //! Page templates are not declared here: as in WordPress, a template file with a
 //! `Template Name:` header is one ([`Theme::page_templates`](super::Theme::page_templates)).
 

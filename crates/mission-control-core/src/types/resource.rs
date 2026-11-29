@@ -443,6 +443,8 @@ pub struct Access {
     /// Capabilities read in the last [`CAPS_TTL`], by user: Ignite asks the policy for each row
     /// of a list and for each post type on every admin page, and each ask reads the roles.
     cache: Arc<Mutex<HashMap<i64, (Instant, UserCaps)>>>,
+    /// Where `mc_save_post` runs after a save from the admin's post screens; none runs no hook.
+    hooks: Option<Arc<crate::hooks::Hooks>>,
 }
 
 /// How long a user's capabilities are reused: a role change reaches the admin's screens within
@@ -465,12 +467,20 @@ impl fmt::Debug for Access {
 }
 
 impl Access {
+    /// This access with `hooks`, on which the admin's post screens run `mc_save_post`.
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: Arc<crate::hooks::Hooks>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
     /// Reads users' roles from `user_roles`, and runs kses under `kses`.
     pub fn new(user_roles: Arc<dyn UserRoles>, kses: KsesLimiter) -> Self {
         Self {
             user_roles,
             kses,
             cache: Arc::default(),
+            hooks: None,
         }
     }
 
@@ -2700,6 +2710,19 @@ impl PostTypeData {
         }
         let mut saved = self.save(db, stored, &changes).await?;
         self.save_extras(db, &saved, &input).await?;
+        if let Some(hooks) = &self.access.hooks {
+            // `save_post` (`wp-includes/post.php:5286`).
+            hooks
+                .mc_do_action(
+                    crate::hooks::names::MC_SAVE_POST,
+                    crate::hooks::payloads::SavePost {
+                        post_id: saved.id,
+                        post_type: saved.post_type.clone(),
+                        update: true,
+                    },
+                )
+                .await;
+        }
         if wants_trash && saved.status != PostStatus::Trash {
             saved.trash(db).await?;
             sync_publication(db, &saved)

@@ -1,0 +1,3 @@
+# A test theme that calls mc_head() and mc_footer() and nothing else.
+name = "Minimal"
+version = "1.0.0"

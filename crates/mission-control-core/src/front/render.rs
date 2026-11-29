@@ -25,9 +25,11 @@
 //! | Variable | What it holds | WordPress |
 //! | --- | --- | --- |
 //! | `site.name`, `site.description`, `site.url`, `site.language` | the site's title, tagline, address and language, as plain text: escape them (`{{ }}`), never output them raw. The title and tagline are stored escaped (`sanitize_option`'s `esc_html`) and decoded here, so `{{ }}` escapes them once, as WordPress's `bloginfo` does | `bloginfo` |
-//! | `head` | the robots meta tag (WordPress's `wp_robots`), the global styles made from the theme's `theme.json` (the `--wp--preset--*` variables, the layout, the element and block styles and the `has-*` classes) and its bundled fonts, then the tags that load the theme's built CSS and JavaScript; output raw | `wp_head` |
-//! | `document_title` | the `<title>` text | `wp_get_document_title` |
-//! | `body_class` | the classes for `<body>` | `body_class` |
+//! | `head` | what the `mc_head` action printed: the robots meta tag (`mc_robots`, priority 1), the global styles made from the theme's `theme.json` (the `--wp--preset--*` variables, the layout, the element and block styles and the `has-*` classes), its bundled fonts and the tags that load the theme's built CSS and JavaScript (priority 8), and whatever plugins and the SEO code added; output raw. A layout must print it | `wp_head` |
+//! | `body_open` | what `mc_body_open` printed; output raw, right after `<body>` | `wp_body_open` |
+//! | `footer` | what `mc_footer` printed; output raw, before `</body>`. A layout must print it | `wp_footer` |
+//! | `document_title` | the `<title>` text, through `mc_pre_document_title`, `mc_document_title_separator`, `mc_document_title_parts` and `mc_document_title` | `wp_get_document_title` |
+//! | `body_class` | the classes for `<body>`, through `mc_body_class` | `body_class` |
 //! | `is.*` | the conditional tags: `front_page`, `home`, `singular`, `single`, `page`, `attachment`, `archive`, `category`, `tag`, `tax` (a custom taxonomy's term), `author`, `date`, `post_type_archive`, `search`, `not_found`, `paged` | `is_*` |
 //! | `post` | the post of a singular request, or `null` | `$post` |
 //! | `posts` | the loop's posts; the one post of a singular request | The Loop |
@@ -69,6 +71,11 @@ use orbit_orm::{Database, Error, Model, raw};
 use propel_runtime::{AssetSource, Assets, RenderError, render_with_assets};
 use serde::Serialize;
 
+use super::helpers::{
+    HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class, mc_body_open,
+    mc_document_title, mc_footer, mc_head, mc_post_class, mc_the_content, mc_the_excerpt,
+    mc_the_title,
+};
 use super::route::{option, text};
 use super::{
     Archive, ArchiveRules, MainQuery, Query, Resolved, author_link, post_links, query_posts,
@@ -77,7 +84,8 @@ use super::{
 use crate::content::{
     MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta, make_slug,
 };
-use crate::hooks::{Hooks, THE_CONTENT};
+use crate::hooks::names::{MC_HEAD, MC_ROBOTS, MC_TEMPLATE_REDIRECT};
+use crate::hooks::{Hooks, Owner};
 use crate::media::get_attachment;
 use crate::rest::media::UPLOADS_PATH;
 use crate::text::{escape_html, html_class, strip_all_tags};
@@ -104,9 +112,6 @@ const EXCERPT_WORDS: usize = 55;
 
 /// The site's language for `<html lang>`, until the `WPLANG` option is read.
 const SITE_LANGUAGE: &str = "en-US";
-
-/// The separator between the parts of the document title (`document_title_separator`).
-const TITLE_SEPARATOR: &str = " – ";
 
 /// What to send back for a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +287,13 @@ pub struct Frontend {
     theme_json: Option<(serde_json::Value, String, PathBuf)>,
 }
 
+/// The `mc_head` callback of the front end itself: the robots meta tag at priority 1, as
+/// `add_action( 'wp_head', 'wp_robots', 1 )` (`default-filters.php:358`).
+const ROBOTS_PRIORITY: i32 = 1;
+/// Styles and the tags of the theme's built files: `wp_print_styles` runs at 8
+/// (`default-filters.php:360`).
+const STYLES_PRIORITY: i32 = 8;
+
 impl fmt::Debug for Frontend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Frontend")
@@ -315,7 +327,7 @@ impl Frontend {
                 global_stylesheet(json)
             )
         });
-        Self {
+        let frontend = Self {
             loader: theme.loader(),
             db,
             registry: None,
@@ -324,7 +336,47 @@ impl Frontend {
             assets,
             global_styles,
             theme_json: json,
+        };
+        frontend.register_head();
+        for violation in crate::theme::check_contract(&frontend.theme) {
+            log::warn!("{violation}");
         }
+        frontend
+    }
+
+    /// Registers the front end's own `mc_head` output, owned by [`Owner::Frontend`] so a front
+    /// end built again replaces it. The callbacks hold the registry weakly: the registry holds
+    /// them.
+    fn register_head(&self) {
+        self.hooks.remove_owner(&Owner::Frontend);
+        let weak = Arc::downgrade(&self.hooks);
+        self.hooks.mc_add_action_as(
+            Owner::Frontend,
+            MC_HEAD,
+            move |args: Arc<HeadArgs>| {
+                let weak = weak.clone();
+                async move {
+                    let Some(hooks) = weak.upgrade() else { return };
+                    let page = &args.page;
+                    let mut directives = robots_directives(page.public, page.is.search);
+                    directives = hooks
+                        .mc_apply_filter(MC_ROBOTS, directives, (**page).clone())
+                        .await;
+                    args.out.print(robots_tag(&directives));
+                }
+            },
+            ROBOTS_PRIORITY,
+        );
+        let styles = self.head();
+        self.hooks.mc_add_action_as(
+            Owner::Frontend,
+            MC_HEAD,
+            move |args: Arc<HeadArgs>| {
+                let styles = styles.clone();
+                async move { args.out.print(&styles) }
+            },
+            STYLES_PRIORITY,
+        );
     }
 
     /// This front end with the post types of `registry` deciding the archives: a type with
@@ -406,6 +458,22 @@ impl Frontend {
                     .await?
             }
         };
+        let page = Arc::new(page_info(&options, &resolved, path, query));
+        // `template_redirect` (`template-loader.php:23`): before the template is chosen, and
+        // before the built-in redirects, which WordPress runs on the same action (`redirect_canonical`,
+        // priority 10) after callbacks at priority 1, such as the SEO redirects.
+        let redirect = TemplateRedirect::new(Arc::clone(&page));
+        self.hooks
+            .mc_do_action(MC_TEMPLATE_REDIRECT, redirect.clone())
+            .await;
+        if let Some((location, status)) = redirect.take() {
+            let location = if location.starts_with('/') {
+                format!("{}{location}", options.home)
+            } else {
+                location
+            };
+            return Ok(Response::Redirect { location, status });
+        }
         if let Resolved::Redirect { location, status } = resolved {
             return Ok(Response::Redirect {
                 location: format!("{}{location}", options.home),
@@ -435,6 +503,7 @@ impl Frontend {
                     query,
                     rules: &rules,
                 },
+                &page,
             )
             .await?;
         let html = render_with_assets(&self.loader, &self.assets, &located.view, &context)?;
@@ -454,6 +523,7 @@ impl Frontend {
         main: MainQuery,
         page_template: Option<&str>,
         asked: &Asked<'_>,
+        page: &Arc<PageInfo>,
     ) -> Result<Context, FrontError> {
         let Asked { path, query, rules } = *asked;
         let mut posts = self.post_views(options, &main.posts).await?;
@@ -462,9 +532,10 @@ impl Frontend {
                 .await?;
         }
         let post = singular_post(resolved).and_then(|_| posts.first().cloned());
-        let is = Conditionals::of(resolved);
-        // `wp_robots` runs first in `wp_head` (priority 1), before the styles.
-        let head = format!("{}{}", robots_meta(options.public, is.search), self.head());
+        let is = page.is.clone();
+        let head = mc_head(&self.hooks, page).await;
+        let footer = mc_footer(&self.hooks, page).await;
+        let body_open = mc_body_open(&self.hooks, page).await;
         let archive = self.archive_view(resolved).await?;
         let search_query = match resolved {
             Resolved::Search { terms, .. } => terms.clone(),
@@ -500,8 +571,14 @@ impl Frontend {
             .map(|sidebar| (sidebar.id.clone(), sidebar))
             .collect();
         let manifest = self.theme.manifest();
-        let document_title = document_title(options, resolved, &archive);
-        let body_class = body_class(resolved, main.found_posts, page_template);
+        let document_title =
+            mc_document_title(&self.hooks, title_parts(options, resolved, &archive), page).await;
+        let body_class = mc_body_class(
+            &self.hooks,
+            body_class(resolved, main.found_posts, page_template),
+            page,
+        )
+        .await;
         Ok(Context {
             site: SiteView {
                 name: options.name.clone(),
@@ -514,6 +591,8 @@ impl Frontend {
                 language: SITE_LANGUAGE.to_owned(),
             },
             head,
+            body_open,
+            footer,
             document_title,
             body_class,
             is,
@@ -581,10 +660,9 @@ impl Frontend {
         let links = post_links(db, &options.structure, posts).await?;
         let authors = author_names(db, posts).await?;
         let author_urls = author_urls(db, options, posts).await?;
-        Ok(posts
-            .iter()
-            .zip(links)
-            .map(|(post, link)| {
+        let mut views = Vec::with_capacity(posts.len());
+        for (post, link) in posts.iter().zip(links) {
+            {
                 let password_required = post.password.as_deref().is_some_and(|p| !p.is_empty());
                 let (title, content, excerpt) = if password_required {
                     (
@@ -595,7 +673,7 @@ impl Frontend {
                         "There is no excerpt because this is a protected post.".to_owned(),
                     )
                 } else {
-                    let content = self.hooks.apply_filters(THE_CONTENT, post.content.clone());
+                    let content = mc_the_content(&self.hooks, post.content.clone(), post.id).await;
                     let excerpt = if post.excerpt.trim().is_empty() {
                         trim_excerpt(&content)
                     } else {
@@ -605,13 +683,16 @@ impl Frontend {
                         // helper), so a manual excerpt stays text, escaped here.
                         escape_html(&post.excerpt)
                     };
-                    (post.title.clone(), content, excerpt)
+                    let excerpt = mc_the_excerpt(&self.hooks, excerpt, post.id).await;
+                    let title = mc_the_title(&self.hooks, post.title.clone(), post.id).await;
+                    (title, content, excerpt)
                 };
                 let date = local(
                     post.published_at.unwrap_or(post.modified_at),
                     options.offset,
                 );
-                PostView {
+                let classes = mc_post_class(&self.hooks, post_class(post), post.id).await;
+                views.push(PostView {
                     id: post.id,
                     post_type: post.post_type.clone(),
                     slug: post.slug.clone(),
@@ -626,7 +707,7 @@ impl Frontend {
                         .get(&post.author_id)
                         .cloned()
                         .unwrap_or_default(),
-                    classes: post_class(post),
+                    classes,
                     password_required,
                     featured_image: None,
                     categories: Vec::new(),
@@ -634,9 +715,10 @@ impl Frontend {
                     taxonomies: Vec::new(),
                     previous: None,
                     next: None,
-                }
-            })
-            .collect())
+                });
+            }
+        }
+        Ok(views)
     }
 
     /// What a singular request shows beyond the post's own fields: the featured image, the
@@ -1025,7 +1107,7 @@ pub(crate) fn trim_excerpt(content: &str) -> String {
 }
 
 /// `post_class`: `post-{id}`, the type, `type-{type}`, `status-{status}` and `hentry`.
-fn post_class(post: &Post) -> String {
+fn post_class(post: &Post) -> Vec<String> {
     let post_type = html_class(&post.post_type);
     let mut classes = vec![
         format!("post-{}", post.id),
@@ -1037,7 +1119,7 @@ fn post_class(post: &Post) -> String {
         classes.push("post-password-required".to_owned());
     }
     classes.push("hentry".to_owned());
-    classes.join(" ")
+    classes
 }
 
 /// The `{type}-template...` classes of a singular post, as `get_body_class`: for a chosen
@@ -1067,7 +1149,7 @@ fn template_classes(post_type: &str, page_template: Option<&str>) -> Vec<String>
 }
 
 /// `get_body_class`'s classes for the request.
-fn body_class(resolved: &Resolved, found_posts: i64, page_template: Option<&str>) -> String {
+fn body_class(resolved: &Resolved, found_posts: i64, page_template: Option<&str>) -> Vec<String> {
     let mut classes: Vec<String> = Vec::new();
     let mut push = |class: String| classes.push(class);
     match resolved {
@@ -1152,38 +1234,56 @@ fn body_class(resolved: &Resolved, found_posts: i64, page_template: Option<&str>
         classes.push("paged".to_owned());
         classes.push(format!("paged-{paged}"));
     }
-    classes.join(" ")
+    classes
 }
 
-/// `wp_get_document_title`: the request's title, the page number from page 2, and the site's
-/// name (or, on the front page, the site's name and tagline), joined by ` – `.
-fn document_title(options: &Options, resolved: &Resolved, archive: &ArchiveView) -> String {
-    let mut parts: Vec<String> = Vec::new();
+/// The parts of `wp_get_document_title` (`general-template.php:1413`): the request's title, the
+/// page number from page 2, and the site's name (or, on the front page, its tagline). The
+/// helper [`mc_document_title`] filters and joins them.
+fn title_parts(options: &Options, resolved: &Resolved, archive: &ArchiveView) -> TitleParts {
+    let mut parts = TitleParts::default();
     let front_page = matches!(resolved, Resolved::FrontPage { .. });
     match resolved {
-        Resolved::NotFound => parts.push("Page not found".to_owned()),
-        Resolved::Search { terms, .. } => parts.push(format!("Search Results for “{terms}”")),
-        Resolved::FrontPage { .. } => parts.push(options.name.clone()),
-        Resolved::Home { page, .. } => parts.push(page.title.clone()),
-        Resolved::Archive { .. } => parts.push(archive.name.clone()),
+        Resolved::NotFound => parts.title = "Page not found".to_owned(),
+        Resolved::Search { terms, .. } => {
+            parts.title = format!("Search Results for “{terms}”");
+        }
+        Resolved::FrontPage { .. } => parts.title = options.name.clone(),
+        Resolved::Home { page, .. } => parts.title = page.title.clone(),
+        Resolved::Archive { .. } => parts.title = archive.name.clone(),
         Resolved::Single(post) | Resolved::Page(post) | Resolved::Attachment(post) => {
-            parts.push(post.title.clone());
+            parts.title = post.title.clone();
         }
         Resolved::Redirect { .. } => {}
     }
     let paged = paged_of(resolved);
     if paged > 1 && !matches!(resolved, Resolved::NotFound) {
-        parts.push(format!("Page {paged}"));
+        parts.page = format!("Page {paged}");
     }
     if front_page {
-        if !options.description.is_empty() {
-            parts.push(options.description.clone());
-        }
-    } else if !options.name.is_empty() {
-        parts.push(options.name.clone());
+        parts.tagline = options.description.clone();
+    } else {
+        parts.site = options.name.clone();
     }
-    parts.retain(|part| !part.is_empty());
-    parts.join(TITLE_SEPARATOR)
+    parts
+}
+
+/// What hooks may ask about the request.
+fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) -> PageInfo {
+    let post = singular_post(resolved);
+    PageInfo {
+        path: path.to_owned(),
+        query: query.to_owned(),
+        home: options.home.clone(),
+        site_name: options.name.clone(),
+        description: options.description.clone(),
+        language: SITE_LANGUAGE.to_owned(),
+        public: options.public,
+        is: Conditionals::of(resolved),
+        post_id: post.map(|p| p.id),
+        post_type: post.map(|p| p.post_type.clone()),
+        post_title: post.map(|p| p.title.clone()),
+    }
 }
 
 /// `get_pagenum_link`: the link to page `page` of the list at `path`. A `page/N` at the end of
@@ -1361,30 +1461,43 @@ fn is_truthy(value: &serde_json::Value) -> bool {
 ///
 /// A missing `blog_public` option reads as public, the value WordPress's install and Mission
 /// Control's set. Embeds and comment replies, WordPress's other cases, do not exist here.
+#[cfg(test)]
 fn robots_meta(public: bool, search: bool) -> String {
+    robots_tag(&robots_directives(public, search))
+}
+
+/// The directives `wp_robots` starts from, before `mc_robots` filters them.
+fn robots_directives(public: bool, search: bool) -> Vec<String> {
     // Insertion order, as PHP's array keeps it; a directive set again keeps its place.
-    let mut directives: Vec<&str> = Vec::new();
-    let mut set = |directive: &'static str| {
-        if !directives.contains(&directive) {
-            directives.push(directive);
+    let mut directives: Vec<String> = Vec::new();
+    let mut set = |directive: &str| {
+        if !directives.iter().any(|d| d == directive) {
+            directives.push(directive.to_owned());
         }
     };
-    let mut no_robots = || {
+    if !public || search {
         set("noindex");
         set(if public { "follow" } else { "nofollow" });
-    };
-    if !public || search {
-        no_robots();
     }
     if public {
         set("max-image-preview:large");
     }
+    directives
+}
+
+/// The robots meta tag for `directives`; nothing when there are none (`wp_robots_render`).
+fn robots_tag(directives: &[String]) -> String {
+    let directives: Vec<&str> = directives
+        .iter()
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .collect();
     if directives.is_empty() {
         return String::new();
     }
     format!(
         "<meta name='robots' content='{}' />\n",
-        directives.join(", ")
+        escape_html(&directives.join(", "))
     )
 }
 
@@ -1393,6 +1506,8 @@ fn robots_meta(public: bool, search: bool) -> String {
 struct Context {
     site: SiteView,
     head: String,
+    body_open: String,
+    footer: String,
     document_title: String,
     body_class: String,
     is: Conditionals,
@@ -1525,24 +1640,40 @@ struct Pagination {
 }
 
 /// WordPress's conditional tags for the request.
-#[derive(Debug, Default, Serialize)]
-struct Conditionals {
-    front_page: bool,
-    home: bool,
-    singular: bool,
-    single: bool,
-    page: bool,
-    attachment: bool,
-    archive: bool,
-    category: bool,
-    tag: bool,
-    tax: bool,
-    author: bool,
-    date: bool,
-    post_type_archive: bool,
-    search: bool,
-    not_found: bool,
-    paged: bool,
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Conditionals {
+    /// `is_front_page()`.
+    pub front_page: bool,
+    /// `is_home()`.
+    pub home: bool,
+    /// `is_singular()`.
+    pub singular: bool,
+    /// `is_single()`.
+    pub single: bool,
+    /// `is_page()`.
+    pub page: bool,
+    /// `is_attachment()`.
+    pub attachment: bool,
+    /// `is_archive()`.
+    pub archive: bool,
+    /// `is_category()`.
+    pub category: bool,
+    /// `is_tag()`.
+    pub tag: bool,
+    /// `is_tax()`.
+    pub tax: bool,
+    /// `is_author()`.
+    pub author: bool,
+    /// `is_date()`.
+    pub date: bool,
+    /// `is_post_type_archive()`.
+    pub post_type_archive: bool,
+    /// `is_search()`.
+    pub search: bool,
+    /// `is_not_found()`.
+    pub not_found: bool,
+    /// `is_paged()`.
+    pub paged: bool,
 }
 
 impl Conditionals {

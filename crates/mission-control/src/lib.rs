@@ -75,6 +75,7 @@
 mod admin;
 mod editor;
 mod front;
+mod hooks;
 mod installed;
 mod rest;
 mod uploads;
@@ -269,6 +270,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         .register("/mc-json", rest::auth::catchers(&rest::auth::CATCHER_CODES))
         .register("/", rest::auth::catchers(&[403]))
         .attach(rest::auth::RestAuthFairing)
+        .attach(hooks::RequestHooks::default())
         .attach(AdHoc::try_on_ignite("Mission Control", move |rocket| {
             ignite(rocket, config, db, hooks, types)
         }))

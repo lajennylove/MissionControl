@@ -14,11 +14,15 @@
     @stack('head')
   </head>
   <body class="{{ $body_class }} wp-embed-responsive">
+    {{-- wp_body_open --}}
+    {!! $body_open !!}
     <a class="skip-link screen-reader-text" id="wp-skip-link" href="#wp--skip-link--target">Skip to content</a>
     <div class="wp-site-blocks">
       @include('partials.header')
       @yield('content')
       @include('partials.footer')
     </div>
+    {{-- wp_footer: the scripts and markup plugins add before the closing body tag. --}}
+    {!! $footer !!}
   </body>
 </html>

@@ -12,9 +12,13 @@
     @stack('head')
   </head>
   <body class="{{ $body_class }}">
+    {{-- wp_body_open --}}
+    {!! $body_open !!}
     <a class="skip-link" href="#primary">Skip to content</a>
     @include('partials.header')
     @yield('content')
     @include('partials.footer')
+    {{-- wp_footer: the scripts and markup plugins add before the closing body tag. --}}
+    {!! $footer !!}
   </body>
 </html>

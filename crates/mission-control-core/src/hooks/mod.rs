@@ -17,6 +17,13 @@
 //! assert_eq!(hooks.apply_filters(THE_TITLE, "hi".to_string()), "HI");
 //! ```
 
+pub mod admin;
+mod mc;
+pub mod names;
+pub mod payloads;
+
+pub use mc::CallbackId;
+
 use std::any::{Any, type_name};
 use std::collections::HashMap;
 use std::fmt;
@@ -102,6 +109,9 @@ pub enum Owner {
     Core,
     /// The active theme, by slug.
     Theme(String),
+    /// The front end's own head and footer output: [`Frontend::new`](crate::front::Frontend::new)
+    /// replaces it when it is built again.
+    Frontend,
     /// A plugin, by slug.
     Plugin(String),
     /// One load of a WASM plugin: its slug and a number the plugin host gives each load, so
@@ -120,7 +130,7 @@ impl Owner {
     fn plugin_slug(&self) -> Option<&str> {
         match self {
             Self::Plugin(slug) | Self::PluginLoad { slug, .. } => Some(slug),
-            Self::Core | Self::Theme(_) => None,
+            Self::Core | Self::Theme(_) | Self::Frontend => None,
         }
     }
 }
@@ -162,6 +172,8 @@ struct Registry {
 #[derive(Default)]
 pub struct Hooks {
     inner: RwLock<Registry>,
+    /// The string-named async callbacks of the `mc_*` API (see the `mc` module's methods).
+    mc: RwLock<mc::McRegistry>,
 }
 
 impl fmt::Debug for Hooks {
@@ -182,6 +194,14 @@ impl Hooks {
 
     fn write(&self) -> RwLockWriteGuard<'_, Registry> {
         self.inner.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn mc_read(&self) -> RwLockReadGuard<'_, mc::McRegistry> {
+        self.mc.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn mc_write(&self) -> RwLockWriteGuard<'_, mc::McRegistry> {
+        self.mc.write().unwrap_or_else(|e| e.into_inner())
     }
 
     fn insert(
@@ -347,7 +367,7 @@ impl Hooks {
         value
     }
 
-    /// Removes every action and filter callback registered by `owner`.
+    /// Removes every action and filter callback registered by `owner`, typed and `mc_*`.
     pub fn remove_owner(&self, owner: &Owner) {
         self.remove_where(|o| o == owner);
     }
@@ -359,6 +379,7 @@ impl Hooks {
     }
 
     fn remove_where(&self, owned: impl Fn(&Owner) -> bool) {
+        self.mc_write().remove_where(&owned);
         let mut guard = self.write();
         let reg = &mut *guard;
         for map in [&mut reg.actions, &mut reg.filters] {
