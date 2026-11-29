@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ignite_panel::AdminUser;
 use mission_control_core::front::{Frontend, Query, RSS2_CONTENT_TYPE, Response};
 use mission_control_core::rest::discovery;
+use mission_control_core::seo::robots;
 use orbit_orm::Database;
 
 use crate::ADMIN_PATH;
@@ -28,15 +29,20 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
 }
 
 /// `/robots.txt`, as WordPress's `do_robots` writes it: every user agent kept out of the admin
-/// but its `admin-ajax`. WordPress sends the same file whatever `blog_public` says (since
-/// 5.3 a site that discourages search engines says so with its pages' robots meta tag, not
-/// with `Disallow: /`), and so does Mission Control.
+/// but its `admin-ajax`, then the sitemap index when the site is public and serves its sitemaps,
+/// or the text saved on SEO > robots.txt and .htaccess. WordPress sends the same file whatever
+/// `blog_public` says (since 5.3 a site that discourages search engines says so with its pages'
+/// robots meta tag, not with `Disallow: /`), and so does Mission Control.
 #[rocket::get("/robots.txt")]
-fn robots_txt() -> (ContentType, String) {
-    (
-        ContentType::Plain,
-        format!("User-agent: *\nDisallow: {ADMIN_PATH}/\nAllow: {ADMIN_PATH}/admin-ajax\n"),
-    )
+async fn robots_txt(db: &State<Arc<Database>>) -> (ContentType, String) {
+    let text = match robots::robots_txt(db, ADMIN_PATH).await {
+        Ok(text) => text,
+        Err(e) => {
+            log::error!("robots.txt could not be read from the database: {e}");
+            robots::default_text(ADMIN_PATH, None)
+        }
+    };
+    (ContentType::Plain, text)
 }
 
 /// What the public site sends back: a rendered template with its status, or a redirect (an

@@ -130,11 +130,11 @@ use ignite_panel::{AdminUser, Ignite, NavigationItem, NotFound, Role, ignite_cor
 use mission_control_core::admin::managers::{CapabilityGrants, Managers};
 use mission_control_core::admin::menus::{MenuObjectType, default_menu_object_types};
 use mission_control_core::admin::{
-    NAV_MENUS, PostScreen, Refusal, SEO_RECORD, SETTINGS_RECORD, SeoScreen, SettingsScreen,
-    SettingsServices, TERM_SCREENS, TaxonomyScreens, attachment_post_type, authorize_menus_screen,
-    authorize_post_screen, authorize_seo_screen, authorize_settings_screen, authorize_term_screen,
-    may_upload, register_appearance_resources, register_nav_menus_resource, register_seo_resources,
-    register_settings_resources, register_term_resources,
+    NAV_MENUS, PostScreen, Refusal, SEO_RECORD, SETTINGS_RECORD, SeoScreen, SeoServices,
+    SettingsScreen, SettingsServices, TERM_SCREENS, TaxonomyScreens, attachment_post_type,
+    authorize_menus_screen, authorize_post_screen, authorize_seo_screen, authorize_settings_screen,
+    authorize_term_screen, may_upload, register_appearance_resources, register_nav_menus_resource,
+    register_seo_resources, register_settings_resources, register_term_resources,
 };
 use mission_control_core::admin::{dashboard, navigation};
 use mission_control_core::config::Config;
@@ -395,7 +395,14 @@ pub(crate) async fn mount_panel(
         log::error!("A settings screen is not served by this app: {e}");
     }
     // The SEO screens (schemas, breadcrumbs, local SEO), before the post types too.
-    let (seo, refused_seo) = register_seo_resources(&registry);
+    let services = SeoServices {
+        files: rocket
+            .state::<mission_control_core::seo::robots::SiteFiles>()
+            .cloned()
+            .unwrap_or_default(),
+        admin_path: ADMIN_PATH.to_owned(),
+    };
+    let (seo, refused_seo) = register_seo_resources(&registry, &services);
     for e in refused_seo {
         log::error!("A SEO screen is not served by this app: {e}");
     }

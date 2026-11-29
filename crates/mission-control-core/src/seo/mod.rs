@@ -16,6 +16,8 @@
 //! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
 //!   schema.
 //! - **Redirects** ([`redirects`]): the redirect manager, run on `mc_template_redirect`.
+//! - **robots.txt and .htaccess** ([`robots`]): the text `/robots.txt` serves and the Apache rules
+//!   file.
 //! - **Sitemaps** ([`sitemaps`]): the XML sitemap index, the post and term sitemaps, the Video
 //!   sitemap and the Google News sitemap, mounted as WordPress's `wp-sitemap.xml`.
 //! - **404 monitoring** ([`not_found`]): the log of 404 addresses, one-click redirects, an
@@ -29,6 +31,7 @@ pub mod local;
 pub mod not_found;
 pub mod preview;
 pub mod redirects;
+pub mod robots;
 pub mod schema;
 pub mod sitemaps;
 pub mod terms;

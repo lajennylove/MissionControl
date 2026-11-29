@@ -21,6 +21,7 @@ use super::settings::refused_save;
 use crate::content::{MetaError, get_option, set_option};
 use crate::seo::not_found::{self, AutoRedirect, NotFound};
 use crate::seo::redirects::{self, Listing, MatchType, NewRedirect, Redirect};
+use crate::seo::robots::{self, SiteFiles};
 use crate::seo::sitemaps;
 
 /// The option the redirect tools screen keeps: the address last tested and the last import's
@@ -671,4 +672,105 @@ pub async fn sitemaps_save(db: &Database, input: &Row) -> Result<(), Error> {
         },
     };
     settings.save(db).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// robots.txt and .htaccess
+
+/// What the robots screen needs besides the database: the site's files, and the admin's address
+/// for the default robots.txt.
+#[derive(Debug, Clone, Default)]
+pub struct SeoServices {
+    /// The site's folder and web server.
+    pub files: SiteFiles,
+    /// The admin's address (`/mc-admin`).
+    pub admin_path: String,
+}
+
+/// The fields of the robots.txt and .htaccess screen.
+pub fn robots_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "robots_txt",
+            "robots.txt (save the default text, or nothing, to go back to the default)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "htaccess_status",
+            ".htaccess: what happens when you save",
+            FieldKindDef::Textarea,
+        ),
+        field("htaccess", ".htaccess rules", FieldKindDef::Textarea),
+    ]
+}
+
+/// The robots record: the text served, the .htaccess status and rules.
+pub async fn robots_read(
+    db: &Database,
+    services: &SeoServices,
+    row: &mut Row,
+) -> Result<(), Error> {
+    let saved = robots::Settings::load(db).await?;
+    let robots_txt = if saved.robots_txt.trim().is_empty() {
+        robots::default_for_site(db, &services.admin_path).await?
+    } else {
+        saved.robots_txt.clone()
+    };
+    row.insert("robots_txt".into(), json!(robots_txt));
+    row.insert("htaccess_status".into(), json!(services.files.status()));
+    row.insert(
+        "htaccess".into(),
+        json!(robots::htaccess_text(&services.files, &saved.htaccess)),
+    );
+    Ok(())
+}
+
+/// Saves the robots record: the robots.txt text, and the .htaccess rules (written to the file when
+/// the site runs on Apache and its folder is writable).
+pub async fn robots_save(
+    db: &Database,
+    services: &SeoServices,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let mut saved = robots::Settings::load(db).await?;
+    if let Some(Value::String(text)) = input.get("robots_txt") {
+        let text = robots::normalize(text);
+        if text.len() > robots::MAX_BYTES || text.contains('\0') {
+            return Ok(Err(ValidationError::with_messages([(
+                "robots_txt",
+                "The robots.txt text is too long, or has a null character.",
+            )])));
+        }
+        let default = robots::default_for_site(db, &services.admin_path).await?;
+        saved.robots_txt = if text.trim().is_empty() || text.trim() == default.trim() {
+            String::new()
+        } else {
+            text
+        };
+    }
+    let mut rules = None;
+    if let Some(Value::String(text)) = input.get("htaccess") {
+        let text = robots::normalize(text);
+        if text.len() > robots::MAX_BYTES || text.contains('\0') {
+            return Ok(Err(ValidationError::with_messages([(
+                ".htaccess",
+                "The .htaccess rules are too long, or have a null character.",
+            )])));
+        }
+        // Unchanged text is not a save: the file is not touched.
+        if text != robots::htaccess_text(&services.files, &saved.htaccess) {
+            saved.htaccess = text.clone();
+            rules = Some(text);
+        }
+    }
+    if let Some(rules) = rules
+        && let Err(e) = services.files.write(&rules)
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "htaccess",
+            format!("The file was not written: {e}."),
+        )])));
+    }
+    saved.save(db).await?;
+    Ok(Ok(()))
 }

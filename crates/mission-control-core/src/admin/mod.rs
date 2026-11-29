@@ -41,7 +41,9 @@ pub use posts::{
     PostScreen, PostTypePolicy, Refusal, authorize_post_screen, may_use_post_screens,
     post_screen_caps,
 };
-pub use seo::{SEO_RECORD, SeoScreen, authorize_seo_screen, register_seo_resources, seo_resource};
+pub use seo::{
+    SEO_RECORD, SeoScreen, SeoServices, authorize_seo_screen, register_seo_resources, seo_resource,
+};
 pub use settings::{
     SETTINGS_RECORD, SettingsData, SettingsErrors, SettingsScreen, SettingsServices,
     apply_media_sizes, authorize_settings_screen, read_settings, register_settings_resources,

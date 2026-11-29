@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use super::managers::{flag, list, text};
 use super::navigation;
 use super::posts::{PostScreen, Refusal};
+pub use super::seo_more::SeoServices;
 use super::settings::refused_save;
 use crate::content::{MetaError, get_option, set_option};
 use crate::seo::auto::{RULES_OPTION, Rule};
@@ -54,15 +55,18 @@ pub enum SeoScreen {
     NotFound,
     /// The XML sitemaps: the index, post and term sitemaps, video and news.
     Sitemaps,
+    /// The robots.txt text and the .htaccess rules.
+    Robots,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Schemas,
         Self::Breadcrumbs,
         Self::Local,
         Self::Sitemaps,
+        Self::Robots,
         Self::Redirects,
         Self::NotFound,
         Self::RedirectTools,
@@ -84,6 +88,7 @@ impl SeoScreen {
             Self::RedirectTools => "seo-redirect-tools",
             Self::NotFound => "seo-404",
             Self::Sitemaps => "seo-sitemaps",
+            Self::Robots => "seo-robots",
         }
     }
 
@@ -102,6 +107,7 @@ impl SeoScreen {
             Self::RedirectTools => "Redirect tools",
             Self::NotFound => "404 errors",
             Self::Sitemaps => "XML sitemaps",
+            Self::Robots => "robots.txt and .htaccess",
         }
     }
 
@@ -111,6 +117,7 @@ impl SeoScreen {
             Self::Redirects | Self::NotFound => "",
             Self::RedirectTools => super::seo_more::TOOLS_OPTION,
             Self::Sitemaps => crate::seo::sitemaps::OPTION,
+            Self::Robots => crate::seo::robots::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
             Self::Local => local::OPTION,
@@ -219,6 +226,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::Redirects => super::seo_more::redirect_fields(),
         SeoScreen::RedirectTools => super::seo_more::tools_fields(),
         SeoScreen::NotFound => super::seo_more::not_found_fields(),
+        SeoScreen::Robots => super::seo_more::robots_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -388,6 +396,10 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::Robots => vec![
+            Section::make("robots.txt").schema(["robots_txt"]),
+            Section::make(".htaccess").schema(["htaccess_status", "htaccess"]),
+        ],
         SeoScreen::Sitemaps => vec![
             Section::make("XML sitemaps").schema([
                 "enabled",
@@ -442,7 +454,11 @@ fn layout(screen: SeoScreen) -> FormLayout {
 }
 
 /// The resource of `screen`, under the SEO entry.
-pub fn seo_resource(screen: SeoScreen, registry: Arc<Registry>) -> RuntimeResource {
+pub fn seo_resource(
+    screen: SeoScreen,
+    registry: Arc<Registry>,
+    services: SeoServices,
+) -> RuntimeResource {
     let fields = seo_fields(screen, &registry);
     let mut resource = if screen == SeoScreen::Redirects {
         super::stay_on_edit(RuntimeResource::new(
@@ -470,6 +486,7 @@ pub fn seo_resource(screen: SeoScreen, registry: Arc<Registry>) -> RuntimeResour
             SeoData {
                 screen,
                 fields: fields.clone(),
+                services,
             },
         ))
     };
@@ -503,11 +520,18 @@ pub fn seo_resource(screen: SeoScreen, registry: Arc<Registry>) -> RuntimeResour
 }
 
 /// Registers every SEO screen with Ignite. Returns the slugs registered and the refusals.
-pub fn register_seo_resources(registry: &Arc<Registry>) -> (Vec<&'static str>, Vec<RuntimeError>) {
+pub fn register_seo_resources(
+    registry: &Arc<Registry>,
+    services: &SeoServices,
+) -> (Vec<&'static str>, Vec<RuntimeError>) {
     let mut registered = Vec::new();
     let mut refused = Vec::new();
     for screen in SeoScreen::ALL {
-        match ignite_core::register_runtime(seo_resource(screen, Arc::clone(registry))) {
+        match ignite_core::register_runtime(seo_resource(
+            screen,
+            Arc::clone(registry),
+            services.clone(),
+        )) {
             Ok(()) => registered.push(screen.slug()),
             Err(e) => refused.push(e),
         }
@@ -541,6 +565,7 @@ fn structured(input: &Row, name: &str) -> Option<Value> {
 pub struct SeoData {
     screen: SeoScreen,
     fields: Vec<FieldDef>,
+    services: SeoServices,
 }
 
 /// `value` as the text a structured field's form starts with.
@@ -566,6 +591,9 @@ impl SeoData {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
             SeoScreen::RedirectTools => super::seo_more::tools_read(db, &mut row).await?,
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
+            SeoScreen::Robots => {
+                super::seo_more::robots_read(db, &self.services, &mut row).await?;
+            }
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
             }
@@ -609,6 +637,13 @@ impl SeoData {
         match self.screen {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
             SeoScreen::Sitemaps => super::seo_more::sitemaps_save(db, &input).await?,
+            SeoScreen::Robots => {
+                if let Err(refusal) =
+                    super::seo_more::robots_save(db, &self.services, &input).await?
+                {
+                    return Ok(Err(refusal));
+                }
+            }
             SeoScreen::RedirectTools => {
                 if let Err(refusal) = super::seo_more::tools_save(db, &input).await? {
                     return Ok(Err(refusal));

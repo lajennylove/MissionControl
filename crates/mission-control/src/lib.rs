@@ -105,6 +105,7 @@ use mission_control_core::rest::settings::Settings;
 use mission_control_core::rest::terms::Taxonomies;
 use mission_control_core::rest::{KsesLimiter, RestRoutes};
 use mission_control_core::scheduler::Scheduler;
+use mission_control_core::seo::robots::SiteFiles;
 use mission_control_core::types::{Definition, Origin, Registry};
 use mission_control_core::users::{IgniteUserRoles, UserRoles};
 use orbit_orm::Database;
@@ -179,6 +180,10 @@ pub struct AppOptions {
     /// Sends the email of a new 404 address (SEO > Redirect tools). `None` uses Emailit when
     /// `EMAILIT_API_KEY` and `IGNITE_MAIL_FROM` are set, and sends nothing otherwise.
     pub mailer: Option<Arc<dyn ignite_panel::Mailer>>,
+    /// The site's folder and web server, for the `.htaccess` editor (SEO > robots.txt and
+    /// .htaccess). `None` is the folder named by `MC_SITE_ROOT` (else the working directory) and
+    /// the web server named by `SERVER_SOFTWARE`.
+    pub site_files: Option<SiteFiles>,
 }
 
 /// The Mission Control app for `config`. The database at `config.database_url` is opened at
@@ -208,6 +213,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         kses_concurrency,
         definitions,
         mailer,
+        site_files,
     } = options;
     // Design 5.7: theme templates are capped in size and render work. Propel's defaults: a
     // template of at most 1 MiB, and a budget of 100,000 loop iterations and template entries
@@ -256,6 +262,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
     };
     rocket::custom(figment())
         .manage(Arc::clone(&hooks))
+        .manage(site_files.unwrap_or_else(SiteFiles::from_environment))
         .manage(shortcodes)
         .manage(rest_routes)
         .manage(post_types)
