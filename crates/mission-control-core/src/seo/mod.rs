@@ -16,6 +16,7 @@
 //! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
 //!   schema.
 //! - **Redirects** ([`redirects`]): the redirect manager, run on `mc_template_redirect`.
+//! - **Feeds** ([`feeds`]): the feed link tags of `mc_head` and the feed options.
 //! - **robots.txt and .htaccess** ([`robots`]): the text `/robots.txt` serves and the Apache rules
 //!   file.
 //! - **Sitemaps** ([`sitemaps`]): the XML sitemap index, the post and term sitemaps, the Video
@@ -26,6 +27,7 @@
 pub mod auto;
 pub mod breadcrumbs;
 pub mod context;
+pub mod feeds;
 pub mod front;
 pub mod local;
 pub mod not_found;

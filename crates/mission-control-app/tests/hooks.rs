@@ -261,7 +261,7 @@ async fn mc_document_title_applies_the_title_filters() {
 /// The feed's channel title: the first `<title>` of the RSS document.
 async fn feed_title(frontend: &Frontend, path: &str) -> String {
     match frontend.respond(path, "").await.expect("renders") {
-        Response::Feed { body } => {
+        Response::Feed { body, .. } => {
             let start = body.find("<title>").expect("a title") + "<title>".len();
             let end = body[start..].find("</title>").expect("a title end");
             body[start..start + end].to_owned()

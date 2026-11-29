@@ -65,6 +65,8 @@ pub struct PageInfo {
     pub language: String,
     /// False when the site discourages search engines (`blog_public`).
     pub public: bool,
+    /// True when the site uses plain permalinks (`?p=1`): the feed links are `?feed=...` then.
+    pub plain_permalinks: bool,
     /// The conditional tags (`is_*`).
     pub is: Conditionals,
     /// The post of a singular request (and the page a static front or posts page shows).

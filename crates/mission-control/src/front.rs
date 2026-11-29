@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ignite_panel::AdminUser;
-use mission_control_core::front::{Frontend, Query, RSS2_CONTENT_TYPE, Response};
+use mission_control_core::front::{Frontend, Query, Response};
 use mission_control_core::rest::discovery;
 use mission_control_core::seo::robots;
 use orbit_orm::Database;
@@ -78,9 +78,9 @@ impl<'r> Responder<'r, 'static> for Page {
                 }
                 Ok(response)
             }
-            Response::Feed { body } => {
+            Response::Feed { body, content_type } => {
                 let mut response = RawXml(body).respond_to(request)?;
-                response.set_header(Header::new("Content-Type", RSS2_CONTENT_TYPE));
+                response.set_header(Header::new("Content-Type", content_type));
                 Ok(response)
             }
             Response::Document { content_type, body } => {

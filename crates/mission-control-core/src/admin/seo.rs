@@ -57,16 +57,19 @@ pub enum SeoScreen {
     Sitemaps,
     /// The robots.txt text and the .htaccess rules.
     Robots,
+    /// The feed options and the feed link tags.
+    Feeds,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Schemas,
         Self::Breadcrumbs,
         Self::Local,
         Self::Sitemaps,
         Self::Robots,
+        Self::Feeds,
         Self::Redirects,
         Self::NotFound,
         Self::RedirectTools,
@@ -89,6 +92,7 @@ impl SeoScreen {
             Self::NotFound => "seo-404",
             Self::Sitemaps => "seo-sitemaps",
             Self::Robots => "seo-robots",
+            Self::Feeds => "seo-feeds",
         }
     }
 
@@ -108,6 +112,7 @@ impl SeoScreen {
             Self::NotFound => "404 errors",
             Self::Sitemaps => "XML sitemaps",
             Self::Robots => "robots.txt and .htaccess",
+            Self::Feeds => "RSS feeds",
         }
     }
 
@@ -118,6 +123,7 @@ impl SeoScreen {
             Self::RedirectTools => super::seo_more::TOOLS_OPTION,
             Self::Sitemaps => crate::seo::sitemaps::OPTION,
             Self::Robots => crate::seo::robots::OPTION,
+            Self::Feeds => crate::seo::feeds::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
             Self::Local => local::OPTION,
@@ -227,6 +233,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::RedirectTools => super::seo_more::tools_fields(),
         SeoScreen::NotFound => super::seo_more::not_found_fields(),
         SeoScreen::Robots => super::seo_more::robots_fields(),
+        SeoScreen::Feeds => super::seo_more::feeds_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -396,6 +403,10 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::Feeds => vec![
+            Section::make("Feed items").schema(["posts_per_rss", "rss_use_excerpt"]),
+            Section::make("Feed links").schema(["links"]),
+        ],
         SeoScreen::Robots => vec![
             Section::make("robots.txt").schema(["robots_txt"]),
             Section::make(".htaccess").schema(["htaccess_status", "htaccess"]),
@@ -594,6 +605,7 @@ impl SeoData {
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
             }
+            SeoScreen::Feeds => super::seo_more::feeds_read(db, &mut row).await?,
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
             }
@@ -637,6 +649,11 @@ impl SeoData {
         match self.screen {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
             SeoScreen::Sitemaps => super::seo_more::sitemaps_save(db, &input).await?,
+            SeoScreen::Feeds => {
+                if let Err(refusal) = super::seo_more::feeds_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
             SeoScreen::Robots => {
                 if let Err(refusal) =
                     super::seo_more::robots_save(db, &self.services, &input).await?

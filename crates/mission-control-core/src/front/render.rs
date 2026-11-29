@@ -126,11 +126,13 @@ pub enum Response {
         /// The HTML.
         html: String,
     },
-    /// A feed: the RSS 2.0 document, sent with its `Content-Type`
-    /// ([`RSS2_CONTENT_TYPE`](super::RSS2_CONTENT_TYPE)).
+    /// A feed: the RSS 2.0, Atom, RDF or RSS 0.92 document, sent with its `Content-Type`
+    /// ([`FeedFormat::content_type`](super::FeedFormat::content_type)).
     Feed {
         /// The XML.
         body: String,
+        /// The `Content-Type`.
+        content_type: &'static str,
     },
     /// An XML sitemap, the sitemap index or a sitemap stylesheet, sent with its `Content-Type`.
     Document {
@@ -398,6 +400,7 @@ impl Frontend {
         );
         crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
         crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
+        crate::seo::feeds::register_head(&self.hooks, Arc::clone(&self.db));
         crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db), self.notifier.clone());
     }
 
@@ -553,9 +556,14 @@ impl Frontend {
                 status,
             });
         }
-        if let Resolved::Feed { comments, of } = &resolved {
+        if let Resolved::Feed {
+            comments,
+            of,
+            format,
+        } = &resolved
+        {
             return self
-                .feed(&options, *comments, of, &resolved, path, query)
+                .feed(&options, *comments, *format, of, &resolved, path, query)
                 .await;
         }
         let main = query_posts(db, &resolved).await?;
@@ -595,10 +603,12 @@ impl Frontend {
 
     /// The RSS 2.0 feed of `of` (`feed-rss2.php`), or the comments feed (`feed-rss2-comments.php`),
     /// which has no items until Mission Control has comments.
+    #[allow(clippy::too_many_arguments)]
     async fn feed(
         &self,
         options: &Options,
         comments: bool,
+        format: feed::FeedFormat,
         of: &Resolved,
         resolved: &Resolved,
         path: &str,
@@ -607,6 +617,10 @@ impl Frontend {
         let db = &*self.db;
         let main = query_posts(db, resolved).await?;
         let views = self.post_views(options, &main.posts).await?;
+        // `rss_use_excerpt`: the feeds show the excerpt of each post, not its text.
+        let excerpts = option(db, "rss_use_excerpt")
+            .await?
+            .is_some_and(|v| is_truthy(&v));
         let mut items = Vec::new();
         for (post, view) in main.posts.iter().zip(&views) {
             let mut categories: Vec<String> = Vec::new();
@@ -629,11 +643,15 @@ impl Frontend {
                 categories,
                 guid: format!("{}/?p={}", options.home, post.id),
                 description: view.excerpt.clone(),
-                content: if view.password_required {
-                    String::new()
-                } else {
-                    view.content.replace("]]>", "]]&gt;")
-                },
+                content: (!excerpts).then(|| {
+                    if view.password_required {
+                        String::new()
+                    } else {
+                        view.content.replace("]]>", "]]&gt;")
+                    }
+                }),
+                published: when.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                updated: post.modified_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             });
         }
         let archive = self.archive_view(of).await?;
@@ -714,10 +732,26 @@ impl Frontend {
             build_date: newest
                 .map(|date| date.format("%a, %d %b %Y %H:%M:%S +0000").to_string())
                 .unwrap_or_default(),
-            language: (!comments).then(|| SITE_LANGUAGE.to_owned()),
+            language: (!comments || format == feed::FeedFormat::Atom)
+                .then(|| SITE_LANGUAGE.to_owned()),
+            updated: newest
+                .map(|date| date.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                .unwrap_or_default(),
+            atom_url: if options.structure.is_plain() {
+                format!("{}/?feed=atom", options.home)
+            } else {
+                format!("{}/feed/atom/", options.home)
+            },
+        };
+        let body = match format {
+            feed::FeedFormat::Rss2 => feed::rss2(&channel, &items, comments),
+            feed::FeedFormat::Atom => feed::atom(&channel, &items, comments),
+            feed::FeedFormat::Rdf => feed::rdf(&channel, &items),
+            feed::FeedFormat::Rss => feed::rss092(&channel, &items),
         };
         Ok(Response::Feed {
-            body: feed::rss2(&channel, &items, comments),
+            body,
+            content_type: format.content_type(),
         })
     }
 
@@ -1595,6 +1629,7 @@ fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) ->
         description: options.description.clone(),
         language: SITE_LANGUAGE.to_owned(),
         public: options.public,
+        plain_permalinks: options.structure.is_plain(),
         is: Conditionals::of(resolved),
         post_id: post.map(|p| p.id),
         post_type: post.map(|p| p.post_type.clone()),

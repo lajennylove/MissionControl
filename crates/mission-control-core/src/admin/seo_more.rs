@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::managers::{flag, number, text};
 use super::settings::refused_save;
 use crate::content::{MetaError, get_option, set_option};
+use crate::seo::feeds;
 use crate::seo::not_found::{self, AutoRedirect, NotFound};
 use crate::seo::redirects::{self, Listing, MatchType, NewRedirect, Redirect};
 use crate::seo::robots::{self, SiteFiles};
@@ -772,5 +773,102 @@ pub async fn robots_save(
         )])));
     }
     saved.save(db).await?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feeds
+
+/// The fields of the RSS feeds screen. `posts_per_rss` and `rss_use_excerpt` are WordPress's
+/// Settings > Reading options: this screen reads and writes the same two.
+pub fn feeds_fields() -> Vec<FieldDef> {
+    let mut count = field(
+        "posts_per_rss",
+        "Syndication feeds show the most recent (items)",
+        FieldKindDef::Number,
+    );
+    count.required = true;
+    vec![
+        count,
+        field(
+            "rss_use_excerpt",
+            "For each post in a feed, include",
+            FieldKindDef::Radio(vec![
+                ("0".to_owned(), "Full text".to_owned()),
+                ("1".to_owned(), "Excerpt".to_owned()),
+            ]),
+        ),
+        field(
+            "links",
+            "Print the feed link tags (RSS 2.0, comments, Atom and RDF) in the page head",
+            FieldKindDef::Checkbox,
+        ),
+    ]
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64() != Some(0),
+        Value::String(s) => !matches!(s.as_str(), "" | "0"),
+        _ => false,
+    }
+}
+
+/// The RSS feeds record.
+pub async fn feeds_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let option = |name: &'static str| async move {
+        match get_option(db, name).await {
+            Ok(value) => Ok(value),
+            Err(MetaError::InvalidJson(_)) => Ok(None),
+            Err(MetaError::Database(e)) => Err(e),
+        }
+    };
+    let count = option("posts_per_rss")
+        .await?
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .filter(|n| *n > 0)
+        .unwrap_or(10);
+    let excerpt = option("rss_use_excerpt").await?.is_some_and(|v| truthy(&v));
+    row.insert("posts_per_rss".into(), json!(count.to_string()));
+    row.insert(
+        "rss_use_excerpt".into(),
+        json!(if excerpt { "1" } else { "0" }),
+    );
+    row.insert(
+        "links".into(),
+        json!(feeds::Settings::load(db).await?.links),
+    );
+    Ok(())
+}
+
+/// Saves the RSS feeds record.
+pub async fn feeds_save(db: &Database, input: &Row) -> Result<Result<(), ValidationError>, Error> {
+    let count = number(input, "posts_per_rss");
+    if input.contains_key("posts_per_rss") && count.is_none_or(|n| n < 1) {
+        return Ok(Err(ValidationError::with_messages([(
+            "posts_per_rss",
+            "Enter a whole number of at least 1.",
+        )])));
+    }
+    if let Some(count) = count {
+        let count = count.clamp(1, crate::front::MAX_POSTS_PER_PAGE);
+        set_option(db, "posts_per_rss", &json!(count))
+            .await
+            .map_err(meta_error)?;
+    }
+    if let Some(choice) = number(input, "rss_use_excerpt") {
+        set_option(db, "rss_use_excerpt", &json!(i64::from(choice != 0)))
+            .await
+            .map_err(meta_error)?;
+    }
+    feeds::Settings {
+        links: flag(input, "links").unwrap_or(false),
+    }
+    .save(db)
+    .await?;
     Ok(Ok(()))
 }
