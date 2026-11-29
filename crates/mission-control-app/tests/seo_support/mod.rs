@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
-use mission_control_core::content::{NewPost, Post, PostStatus, set_option};
+use mission_control_core::content::{NewPost, Post, PostStatus, set_option, set_post_meta};
 use mission_control_core::migrations::migrator;
 use mission_control_core::types::Definition;
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
@@ -84,6 +84,41 @@ impl Site {
         )
         .await
         .expect("creates the post")
+    }
+
+    /// An image in the media library, as an upload leaves it: an attachment with its file, its
+    /// size and its alt text. Returns its id.
+    pub async fn image(&self, file: &str, width: u32, height: u32, alt: &str) -> i64 {
+        let post = Post::create(
+            self.db(),
+            NewPost {
+                status: PostStatus::Publish,
+                title: file.to_owned(),
+                slug: file.replace('/', "-"),
+                mime_type: "image/jpeg".to_owned(),
+                ..NewPost::new(self.author, "attachment")
+            },
+        )
+        .await
+        .expect("creates the attachment");
+        let db = self.db();
+        set_post_meta(db, post.id, "_wp_attached_file", &json!(file))
+            .await
+            .expect("stores the file");
+        let metadata = json!({
+            "width": width,
+            "height": height,
+            "file": file,
+            "filesize": 1,
+            "sizes": {},
+        });
+        set_post_meta(db, post.id, "_wp_attachment_metadata", &metadata)
+            .await
+            .expect("stores the size");
+        set_post_meta(db, post.id, "_wp_attachment_image_alt", &json!(alt))
+            .await
+            .expect("stores the alt text");
+        post.id
     }
 
     pub async fn client(&self, definitions: Vec<Definition>) -> Client {

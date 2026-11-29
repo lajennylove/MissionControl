@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use orbit_orm::{Database, Error, raw};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::context::SchemaContext;
 use super::front::Subject;
@@ -30,6 +30,7 @@ use crate::content::{MetaTable, get_option, meta_rows};
 use crate::front::{DEFAULT_TITLE_SEPARATOR, HeadArgs, PageInfo};
 use crate::hooks::names::{MC_DOCUMENT_TITLE, MC_HEAD, MC_ROBOTS};
 use crate::hooks::{Hooks, Owner};
+use crate::media::Attachment;
 use crate::text::escape_html;
 use crate::types::{FieldDef, FieldKindDef};
 
@@ -321,7 +322,7 @@ pub async fn term_form_values(db: &Database, term_id: i64) -> Result<Vec<(String
         .collect())
 }
 
-/// Saves the SEO fields a term's form sent: a text, address or checkbox is stored (cleaned), an
+/// Saves the SEO fields a term's form sent: a text, address or checkbox is stored (trimmed), an
 /// empty one removes the meta. A form without the SEO title field is not a form with these
 /// fields, and nothing changes.
 ///
@@ -353,12 +354,9 @@ pub async fn term_save(db: &Database, term_id: i64, input: &ignite_core::Row) ->
                 _ => None,
             },
             _ => match input.get(&name) {
+                // Kept as typed, as a post's SEO fields are; every tag escapes it once on output.
                 Some(Value::String(text)) => {
-                    let text = if spec.input == Input::Textarea {
-                        text.trim().to_owned()
-                    } else {
-                        crate::content::sanitize_text_field(text)
-                    };
+                    let text = text.trim().to_owned();
                     (!text.is_empty()).then_some(Value::String(text))
                 }
                 _ => None,
@@ -542,6 +540,14 @@ pub struct PageSeo {
     pub og_description: String,
     /// `og:image`.
     pub og_image: String,
+    /// `og:image:secure_url`: the image's address on an https site; empty prints nothing.
+    pub og_image_secure_url: String,
+    /// `og:image:width`, when the image is in the media library.
+    pub og_image_width: String,
+    /// `og:image:height`, when the image is in the media library.
+    pub og_image_height: String,
+    /// `og:image:alt`, when the image has alt text.
+    pub og_image_alt: String,
     /// `twitter:card`; empty prints no Twitter tags.
     pub twitter_card: String,
     /// `twitter:title`.
@@ -591,6 +597,10 @@ impl PageSeo {
             prop("og:title", &self.og_title);
             prop("og:description", &self.og_description);
             prop("og:image", &self.og_image);
+            prop("og:image:secure_url", &self.og_image_secure_url);
+            prop("og:image:width", &self.og_image_width);
+            prop("og:image:height", &self.og_image_height);
+            prop("og:image:alt", &self.og_image_alt);
         }
         let mut twitter = String::new();
         if !self.twitter_card.is_empty() {
@@ -772,33 +782,135 @@ pub async fn build(db: &Database, request: &Request<'_>) -> Result<PageSeo, Erro
     };
     seo.og_title = first(expand(&text(FB_TITLE)), &page_title);
     seo.og_description = first(expand(&text(FB_DESC)), &seo.description);
-    let picked = attachment_url(
-        db,
-        request.home,
-        stored.get(FB_IMG_ID).and_then(as_id).unwrap_or(0),
-    )
-    .await?;
-    let image = [
-        picked,
-        absolute(request.home, &text(FB_IMG)),
-        request.ctx.image.clone(),
-        absolute(request.home, &titles.og_image),
-    ]
-    .into_iter()
-    .find(|u| !u.is_empty())
-    .unwrap_or_default();
+    let picked_id = stored.get(FB_IMG_ID).and_then(as_id).unwrap_or(0);
+    let picked = attachment_url(db, request.home, picked_id).await?;
+    let (image, attachment) = if picked.is_empty() {
+        let image = [
+            absolute(request.home, &text(FB_IMG)),
+            request.ctx.image.clone(),
+            absolute(request.home, &titles.og_image),
+        ]
+        .into_iter()
+        .find(|u| !u.is_empty())
+        .unwrap_or_default();
+        let attachment = if image.is_empty() {
+            None
+        } else {
+            attachment_for_url(db, request.home, &image).await?
+        };
+        (image, attachment)
+    } else {
+        let attachment = attachment_of(db, picked_id).await?;
+        (picked, attachment)
+    };
+    // SEOPress prints the secure address on an https site, the size and alt text of an image
+    // that is in the media library.
+    if !image.is_empty() && request.home.starts_with("https://") {
+        seo.og_image_secure_url.clone_from(&image);
+    }
+    if let Some(attachment) = attachment {
+        if let Some(size) = &attachment.metadata {
+            seo.og_image_width = size.width.to_string();
+            seo.og_image_height = size.height.to_string();
+        }
+        seo.og_image_alt = attachment.alt;
+    }
     seo.og_image = image;
 
     seo.twitter_title = first(expand(&text(TWITTER_TITLE)), &seo.og_title);
     seo.twitter_description = first(expand(&text(TWITTER_DESC)), &seo.og_description);
     seo.twitter_image = first(absolute(request.home, &text(TWITTER_IMG)), &seo.og_image);
-    seo.twitter_card = if seo.twitter_image.is_empty() {
-        "summary"
-    } else {
-        "summary_large_image"
-    }
-    .to_owned();
+    // SEOPress's card is the small one unless its setting asks for the large one; the setting does
+    // not exist here, so the card is `summary` whether or not the page has an image.
+    seo.twitter_card = "summary".to_owned();
     Ok(seo)
+}
+
+/// The attachment with this id, when there is one (`None` for an id that is not).
+async fn attachment_of(db: &Database, id: i64) -> Result<Option<Attachment>, Error> {
+    if id <= 0 {
+        return Ok(None);
+    }
+    match crate::media::get_attachment(db, id).await {
+        Ok(found) => Ok(found),
+        Err(crate::media::AttachmentError::Database(e)) => Err(e),
+        Err(e) => {
+            log::warn!("the Open Graph image {id} is unreadable: {e}");
+            Ok(None)
+        }
+    }
+}
+
+/// The attachment whose file is the image at `url`, as SEOPress finds it: the file in the uploads
+/// folder, or the original of a resized copy (`photo-300x200.jpg` is `photo.jpg`).
+async fn attachment_for_url(
+    db: &Database,
+    home: &str,
+    url: &str,
+) -> Result<Option<Attachment>, Error> {
+    let prefix = format!("{home}{}/", crate::rest::media::UPLOADS_PATH);
+    let Some(file) = url.strip_prefix(&prefix) else {
+        return Ok(None);
+    };
+    let mut files = vec![file.to_owned()];
+    files.extend(unsized_file(file));
+    for file in files {
+        // The file is stored as JSON text (`"2026/11/photo.jpg"`); plain text is read too.
+        let stored = json!(file).to_string();
+        let rows: Vec<(i64,)> = raw::fetch_all(
+            db,
+            "SELECT post_id FROM post_meta WHERE meta_key = ? AND (meta_value = ? OR meta_value = ?) \
+             LIMIT 1",
+            &["_wp_attached_file".into(), file.as_str().into(), stored.as_str().into()],
+        )
+        .await?;
+        if let Some((id,)) = rows.first() {
+            return attachment_of(db, *id).await;
+        }
+    }
+    Ok(None)
+}
+
+/// The file a resized copy was made from: `photo-300x200.jpg` gives `photo.jpg`, as SEOPress's
+/// pattern `(-\d*x\d*)(\.\w+)` does. `None` for a name without a size.
+fn unsized_file(file: &str) -> Option<String> {
+    let dot = file.rfind('.')?;
+    let (stem, extension) = file.split_at(dot);
+    let dash = stem.rfind('-')?;
+    let (width, height) = stem[dash + 1..].split_once('x')?;
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    (digits(width) && digits(height)).then(|| format!("{}{extension}", &stem[..dash]))
+}
+
+/// The robots directives SEOPress prints for a page that sets `set` (among `noindex`, `nofollow`,
+/// `noimageindex`, `nosnippet` and `noarchive`), in SEOPress's order: the base `index, follow`
+/// when neither `noindex` nor `nofollow` is set (`index` with `nofollow`, `follow` with
+/// `noindex`), then the directives set, then `max-snippet:-1, max-image-preview:large,
+/// max-video-preview:-1` unless the page is `noindex`.
+pub fn robots_directives(set: &[String]) -> Vec<String> {
+    let has = |directive: &str| set.iter().any(|d| d == directive);
+    let mut out = Vec::new();
+    match (has("noindex"), has("nofollow")) {
+        (false, false) => out.push("index, follow".to_owned()),
+        (false, true) => out.push("index".to_owned()),
+        (true, false) => out.push("follow".to_owned()),
+        (true, true) => {}
+    }
+    for directive in [
+        "noindex",
+        "nofollow",
+        "noimageindex",
+        "nosnippet",
+        "noarchive",
+    ] {
+        if has(directive) {
+            out.push(directive.to_owned());
+        }
+    }
+    if !has("noindex") {
+        out.push("max-snippet:-1, max-image-preview:large, max-video-preview:-1".to_owned());
+    }
+    out
 }
 
 /// The priority of the head tags: after the robots tag (1), before the styles (8).
@@ -821,16 +933,20 @@ pub fn register(hooks: &Hooks) {
     hooks.mc_add_filter_as(
         Owner::Frontend,
         MC_ROBOTS,
-        |mut directives: Vec<String>, page: Arc<PageInfo>| async move {
-            let Some(seo) = page.seo.as_ref() else {
+        |directives: Vec<String>, page: Arc<PageInfo>| async move {
+            // SEOPress prints its robots tag on a public site only, and a search results page keeps
+            // WordPress's directives (SEOPress's own noindex for search is a setting).
+            if !page.public || page.is.search {
                 return directives;
-            };
-            // The page's directives come first; `nofollow` replaces a `follow`.
-            let mut set = seo.robots.clone();
-            directives.retain(|d| !(set.contains(&"nofollow".to_owned()) && d == "follow"));
-            set.retain(|d| !directives.contains(d));
-            set.extend(directives);
-            set
+            }
+            // A 404 is `noindex`, with the rest of SEOPress's default.
+            if page.is.not_found {
+                return robots_directives(&["noindex".to_owned()]);
+            }
+            match page.seo.as_ref() {
+                Some(seo) => robots_directives(&seo.robots),
+                None => directives,
+            }
         },
         10,
     );
@@ -878,6 +994,43 @@ mod tests {
         assert!(tags.contains("og:title"));
         assert!(!tags.contains("og:image") && !tags.contains("canonical"));
         assert!(!tags.contains("twitter"));
+    }
+
+    fn robots(set: &[&str]) -> String {
+        let set: Vec<String> = set.iter().map(|d| (*d).to_owned()).collect();
+        robots_directives(&set).join(", ")
+    }
+
+    #[test]
+    fn robots_follow_seopress_when_no_directive_is_set() {
+        assert_eq!(
+            robots(&[]),
+            "index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
+        );
+        assert_eq!(
+            robots(&["nofollow"]),
+            "index, nofollow, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
+        );
+        assert_eq!(robots(&["noindex"]), "follow, noindex");
+        assert_eq!(robots(&["noindex", "nofollow"]), "noindex, nofollow");
+        assert_eq!(
+            robots(&["nosnippet"]),
+            "index, follow, nosnippet, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
+        );
+    }
+
+    #[test]
+    fn robots_with_every_directive_lists_them_in_order() {
+        assert_eq!(
+            robots(&[
+                "noarchive",
+                "nosnippet",
+                "noimageindex",
+                "nofollow",
+                "noindex"
+            ]),
+            "noindex, nofollow, noimageindex, nosnippet, noarchive"
+        );
     }
 
     #[test]
