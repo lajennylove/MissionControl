@@ -129,7 +129,7 @@ async fn widgets_are_stored_as_wordpress_stores_them() {
     set_option(
         db,
         "sidebars_widgets",
-        &json!({"wp_inactive_widgets": ["text-9"], "array_version": 3}),
+        &json!({"mc_inactive_widgets": ["text-9"], "array_version": 3}),
     )
     .await
     .unwrap();
@@ -139,7 +139,7 @@ async fn widgets_are_stored_as_wordpress_stores_them() {
     assert_eq!(
         get_option(db, "sidebars_widgets").await.unwrap().unwrap(),
         json!({
-            "wp_inactive_widgets": ["text-9"],
+            "mc_inactive_widgets": ["text-9"],
             "footer": ["text-3", "text-2"],
             "array_version": 3
         })
@@ -487,7 +487,7 @@ async fn reserved_and_overlong_ids_are_refused() {
     let test = database().await;
     let db = test.db();
     setup(db).await;
-    for area in ["wp_inactive_widgets", "array_version"] {
+    for area in ["mc_inactive_widgets", "array_version"] {
         assert!(matches!(
             set_sidebar_widgets(db, area, &["text-2"]).await,
             Err(WidgetError::InvalidSidebarId)

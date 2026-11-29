@@ -8,7 +8,7 @@
 //!   the instance's number (`"2"`, `"3"`, ...; WordPress numbers from 2), with
 //!   `"_multiwidget": 1`. A widget's id is `{id_base}-{number}`, such as `text-2`.
 //! - The option `sidebars_widgets` maps each area's id to its widget ids, in order, with
-//!   `wp_inactive_widgets` for the unused ones and `"array_version": 3`.
+//!   `mc_inactive_widgets` for the unused ones and `"array_version": 3`.
 //!
 //! ```ignore
 //! let text = save_widget(&db, "text", None, &json!({"title": "About", "text": "Hello"})).await?;
@@ -58,7 +58,7 @@ pub const MAX_RECENT_POSTS: i64 = 100;
 
 /// Keys of `sidebars_widgets` that are not theme areas: the option's version, and the inactive
 /// widgets, which the admin manages. [`set_sidebar_widgets`] refuses them.
-pub const RESERVED_AREAS: [&str; 2] = ["array_version", "wp_inactive_widgets"];
+pub const RESERVED_AREAS: [&str; 2] = ["array_version", "mc_inactive_widgets"];
 
 /// The longest `id_base`.
 const MAX_ID_BASE: usize = 64;
@@ -232,8 +232,8 @@ pub async fn sidebars_widgets(db: &Database) -> Result<BTreeMap<String, Vec<Stri
         .collect())
 }
 
-/// The area WordPress keeps the widgets of no area in (`wp_inactive_widgets`): kept, never shown.
-pub const INACTIVE_AREA: &str = "wp_inactive_widgets";
+/// The area WordPress keeps the widgets of no area in (`mc_inactive_widgets`): kept, never shown.
+pub const INACTIVE_AREA: &str = "mc_inactive_widgets";
 
 /// Moves the widgets of every area not in `declared` to [`INACTIVE_AREA`], after the widgets
 /// already there, in their order, and returns the ids moved. The areas in `declared` keep their
