@@ -1,0 +1,23 @@
+slug = "mail"
+name = "Mail"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+license_uri = "https://www.gnu.org/licenses/gpl-2.0.html"
+requires = "0.1"
+description = "Sends Mission Control's mail through an SMTP server or Emailit's API. The mailer and the From address are set in the .env file (MAIL_MAILER, MAIL_FROM_ADDRESS, ...); passwords and API keys are read from .env and never stored."
+plugin_uri = "https://emailit.com"
+author = "Mission Control"
+permissions = ["hooks", "http", "env", "smtp"]
+hosts = ["api.emailit.com"]
+env = [
+    "MAIL_MAILER",
+    "MAIL_FROM_ADDRESS",
+    "MAIL_FROM_NAME",
+    "MAIL_HOST",
+    "MAIL_PORT",
+    "MAIL_ENCRYPTION",
+    "MAIL_USERNAME",
+    "MAIL_PASSWORD",
+    "MAIL_AUTH",
+    "EMAILIT_API_KEY",
+]
