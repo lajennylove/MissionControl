@@ -1,5 +1,5 @@
 //! The Mail plugin (`plugins/mc-mail`, MC-T49): one mail plugin with several transports, chosen
-//! by `MAIL_MAILER` in the `.env` file. Phase 1: SMTP and Emailit.
+//! by `MAIL_MAILER` on the Mail settings screen. Phase 1: SMTP and Emailit.
 //!
 //! `settings` reads the mail settings from the environment; `transport` is the filter
 //! `mc_mail_transport` (it sends through the chosen transport and returns the id or the error);

@@ -264,3 +264,59 @@ fn diagnostics_asks_for_the_smtp_password_only_with_a_user_name() {
         assert!(html.contains("A mailer is named"));
     });
 }
+
+#[test]
+fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
+    run("mail_key", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        let saved = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "emailit"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+                ("EMAILIT_API_KEY", "em_fake_key_WXYZ"),
+            ],
+        )
+        .await;
+        assert!(location(&saved).contains("saved"), "{}", location(&saved));
+        // The database holds the sealed value, not the key.
+        let stored = get_option(&db, "EMAILIT_API_KEY").await.unwrap().unwrap();
+        let stored = stored.as_str().unwrap().to_owned();
+        assert!(stored.starts_with("enc:v1:"));
+        assert!(!stored.contains("em_fake_key"));
+        // The page shows the last four characters, and never the key.
+        let (status, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(status, Status::Ok);
+        assert!(
+            html.contains("WXYZ"),
+            "the masked value shows the last four"
+        );
+        assert!(!html.contains("em_fake_key"), "the key is never shown");
+        // The key field is empty on reload: an empty value keeps what is saved.
+        let kept = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "emailit"),
+                ("EMAILIT_API_KEY", ""),
+            ],
+        )
+        .await;
+        assert!(location(&kept).contains("saved"));
+        assert_eq!(
+            get_option(&db, "EMAILIT_API_KEY")
+                .await
+                .unwrap()
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            stored,
+            "an empty field keeps the saved key"
+        );
+    });
+}

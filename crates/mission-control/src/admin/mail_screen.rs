@@ -156,8 +156,32 @@ fn needed_secrets(mailer: Option<&str>, values: &[(String, String)]) -> &'static
     }
 }
 
-fn secret_set(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| !v.trim().is_empty())
+/// The site secret that seals the saved secrets (read from the environment only for this).
+fn site_secret() -> String {
+    std::env::var("IGNITE_SECRET_KEY").unwrap_or_default()
+}
+
+/// What is saved for each of `names`: set (masked), not set, or unreadable.
+async fn secret_states(
+    db: &Database,
+    names: &[&str],
+) -> Vec<(String, mail_settings::SecretStatus)> {
+    let secret = site_secret();
+    let mut out = Vec::new();
+    for name in names {
+        let status = mail_settings::secret_status(db, name, &secret)
+            .await
+            .unwrap_or(mail_settings::SecretStatus::NotSet);
+        out.push(((*name).to_owned(), status));
+    }
+    out
+}
+
+/// Whether every secret in `states` is saved and opens.
+fn secrets_ready(states: &[(String, mail_settings::SecretStatus)]) -> bool {
+    states
+        .iter()
+        .all(|(_, s)| matches!(s, mail_settings::SecretStatus::Set(_)))
 }
 
 const SECTION_NAMES: [(&str, &str); 17] = [
@@ -214,7 +238,7 @@ fn label_of(name: &str) -> &'static str {
 }
 
 /// The settings form: one input per setting, prefilled.
-fn settings_form(token: &str, values: &[(String, String)]) -> String {
+fn settings_form(token: &str, values: &[(String, String)], secret_html: &str) -> String {
     let mut html = format!(
         "<form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/settings\">\
          <input type=\"hidden\" name=\"_token\" value=\"{}\">",
@@ -228,29 +252,52 @@ fn settings_form(token: &str, values: &[(String, String)]) -> String {
             escape(value)
         ));
     }
+    html.push_str(secret_html);
     html.push_str("<p><button type=\"submit\">Save the mail settings</button></p></form>");
     html
 }
 
-/// The secrets the chosen mailer reads from `.env`: set or not set, by name.
-fn secrets_table(mailer: Option<&str>, values: &[(String, String)]) -> String {
-    let names = needed_secrets(mailer, values);
-    if names.is_empty() {
+/// The secrets the chosen mailer needs, with what is saved for each.
+/// The secrets the chosen mailer needs: what is saved for each (masked: the last four characters
+/// only). When `editable`, each has an input for a new value and a box to remove it; an empty input
+/// keeps the saved value. A value is never shown in full.
+fn secret_table(states: &[(String, mail_settings::SecretStatus)], editable: bool) -> String {
+    if states.is_empty() {
         return "<p class=\"muted\">Choose a mailer to see the secrets it needs.</p>".to_owned();
     }
-    let mut html = String::from("<table><tr><th>Secret (.env)</th><th>Status</th></tr>");
-    for name in names {
-        let status = if secret_set(name) {
-            "<span class=\"good\">set</span>"
-        } else {
-            "<span class=\"bad\">not set</span>"
+    let mut html = String::from("<h3>Secrets</h3><table><tr><th>Secret</th><th>Saved</th>");
+    if editable {
+        html.push_str("<th>New value</th><th>Remove</th>");
+    }
+    html.push_str("</tr>");
+    for (name, status) in states {
+        let saved = match status {
+            mail_settings::SecretStatus::NotSet => "<span class=\"bad\">not set</span>".to_owned(),
+            mail_settings::SecretStatus::Set(masked) => {
+                format!(
+                    "<span class=\"good\"><code>{}</code></span>",
+                    escape(masked)
+                )
+            }
+            mail_settings::SecretStatus::Unreadable => {
+                "<span class=\"bad\">cannot be opened with the site secret: enter it again</span>"
+                    .to_owned()
+            }
         };
         html.push_str(&format!(
-            "<tr><td><code>{}</code></td><td>{status}</td></tr>",
+            "<tr><td><code>{}</code></td><td>{saved}</td>",
             escape(name)
         ));
+        if editable {
+            html.push_str(&format!(
+                "<td><input type=\"password\" name=\"{n}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\"></td>\
+                 <td><label><input type=\"checkbox\" name=\"clear_{n}\"> remove</label></td>",
+                n = escape(name)
+            ));
+        }
+        html.push_str("</tr>");
     }
-    html.push_str("</table><p class=\"muted\">Values are never shown here.</p>");
+    html.push_str("</table><p class=\"muted\">A saved value is shown only by its last four characters. It is sealed with the site secret.</p>");
     html
 }
 
@@ -423,9 +470,9 @@ async fn main_section(db: &Database, values: &[(String, String)], token: &str) -
     let gmail = setting(values, "GMAIL_REFRESH_TOKEN").is_some();
     let outlook = setting(values, "OUTLOOK_REFRESH_TOKEN").is_some();
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    let states = secret_states(db, needed_secrets(mailer, values)).await;
     format!(
         "<h2>Settings</h2>{settings}\
-         <h2>Secrets</h2>{secrets}\
          <h2>Connections</h2>\
          <p>Gmail: {g} <a href=\"{base}/oauth/gmail/redirect\">Connect Gmail</a></p>\
          <p>Outlook: {o} <a href=\"{base}/oauth/outlook/redirect\">Connect Outlook</a></p>\
@@ -434,8 +481,7 @@ async fn main_section(db: &Database, values: &[(String, String)], token: &str) -
          <p><label for=\"to\">Send a test email to</label><input id=\"to\" name=\"to\" type=\"email\" required></p>\
          <p><button type=\"submit\">Send the test email</button></p></form>\
          <h2>Log</h2>{log}",
-        settings = settings_form(token, values),
-        secrets = secrets_table(mailer, values),
+        settings = settings_form(token, values, &secret_table(&states, true)),
         g = if gmail {
             "<span class=\"good\">connected</span>"
         } else {
@@ -491,7 +537,8 @@ async fn setup_section(
     token: &str,
 ) -> String {
     let mailer = setting(values, "MAIL_MAILER");
-    let secrets_ok = needed_secrets(mailer, values).iter().all(|n| secret_set(n));
+    let states = secret_states(db, needed_secrets(mailer, values)).await;
+    let secrets_ok = secrets_ready(&states);
     let connected = match mailer {
         Some("gmail") => setting(values, "GMAIL_REFRESH_TOKEN").is_some(),
         Some("outlook") => setting(values, "OUTLOOK_REFRESH_TOKEN").is_some(),
@@ -580,14 +627,14 @@ async fn setup_section(
                 }
             }
             4 => {
-                form.push_str(&secrets_table(mailer, values));
+                form.push_str(&secret_table(&states, false));
                 if matches!(mailer, Some("gmail" | "outlook")) {
                     let slug = mailer.unwrap_or("gmail");
                     form.push_str(&format!(
                         "<p><a href=\"{base}/oauth/{slug}/redirect\">Connect {slug}</a></p>"
                     ));
                 }
-                form.push_str("<p class=\"muted\">Put any missing secret in the .env file, then reload this step.</p>");
+                form.push_str("<p class=\"muted\">Enter any missing secret on the Mail settings screen, then reload this step.</p>");
             }
             _ => {
                 form.push_str(&format!(
@@ -661,10 +708,11 @@ async fn diagnostics_section(db: &Database, values: &[(String, String)]) -> Stri
         from_ok,
         "The From address is set and valid (MAIL_FROM_ADDRESS).".into(),
     ));
-    for name in needed_secrets(mailer, values) {
+    for (name, status) in secret_states(db, needed_secrets(mailer, values)).await {
+        let ok = matches!(status, mail_settings::SecretStatus::Set(_));
         checks.push((
-            secret_set(name),
-            format!("The secret {name} is set in .env."),
+            ok,
+            format!("The secret {name} is saved and opens with the site secret."),
         ));
     }
     if mailer == Some("gmail") {
@@ -864,13 +912,15 @@ async fn wizard_step(
             )
         })
         .collect();
-    Ok(match mail_settings::save(db, &saved).await {
-        Ok(()) => Redirect::to(page_url(&format!("view=setup&step={}", step + 1))),
-        Err(why) => Redirect::to(page_url(&format!(
-            "view=setup&step={step}&settings_error={}",
-            rocket::http::RawStr::new(&why).percent_encode()
-        ))),
-    })
+    Ok(
+        match mail_settings::save(db, &saved, &[], &site_secret()).await {
+            Ok(()) => Redirect::to(page_url(&format!("view=setup&step={}", step + 1))),
+            Err(why) => Redirect::to(page_url(&format!(
+                "view=setup&step={step}&settings_error={}",
+                rocket::http::RawStr::new(&why).percent_encode()
+            ))),
+        },
+    )
 }
 
 /// `POST /mc-admin/mail/settings`: saves the non-secret settings (each one checked).
@@ -888,7 +938,7 @@ async fn save_settings(
     if !user.can(MANAGE_OPTIONS) {
         return Err(forbidden());
     }
-    let values: Vec<(String, String)> = FORM_NAMES
+    let mut values: Vec<(String, String)> = FORM_NAMES
         .iter()
         .map(|name| {
             (
@@ -897,13 +947,26 @@ async fn save_settings(
             )
         })
         .collect();
-    Ok(match mail_settings::save(db, &values).await {
-        Ok(()) => Redirect::to(page_url("saved=1")),
-        Err(why) => Redirect::to(page_url(&format!(
-            "settings_error={}",
-            rocket::http::RawStr::new(&why).percent_encode()
-        ))),
-    })
+    // A secret is entered here and sealed on save; an empty one keeps the saved value.
+    for name in mail_settings::SECRETS {
+        if let Some(value) = field(&fields, name) {
+            values.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    let clear: Vec<String> = mail_settings::SECRETS
+        .iter()
+        .filter(|name| field(&fields, &format!("clear_{name}")).is_some())
+        .map(|name| (*name).to_owned())
+        .collect();
+    Ok(
+        match mail_settings::save(db, &values, &clear, &site_secret()).await {
+            Ok(()) => Redirect::to(page_url("saved=1")),
+            Err(why) => Redirect::to(page_url(&format!(
+                "settings_error={}",
+                rocket::http::RawStr::new(&why).percent_encode()
+            ))),
+        },
+    )
 }
 
 /// `POST /mc-admin/mail/test`: sends a test email through the transport (logged either way).
@@ -1069,19 +1132,22 @@ async fn callback(
     let client_id = text_option(db, provider.client_id_option)
         .await
         .ok_or_else(|| unavailable("The client id is not set in the Mail settings."))?;
-    let client_secret = std::env::var(provider.client_secret_env)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
+    let secret = site_secret();
+    if secret.is_empty() {
+        return Err(unavailable(
+            "The site secret (IGNITE_SECRET_KEY) is not set.",
+        ));
+    }
+    // The client secret is a Mail setting, saved sealed: it is opened here, for this exchange only.
+    let client_secret = mail_settings::open_secret(db, provider.client_secret_option, &secret)
+        .await
+        .map_err(|why| unavailable(&why))?
         .ok_or_else(|| {
             unavailable(&format!(
-                "Set {} in the .env file before you connect {}.",
-                provider.client_secret_env, provider.label
+                "Enter {} in the Mail settings before you connect {}.",
+                provider.client_secret_option, provider.label
             ))
         })?;
-    let secret = std::env::var("IGNITE_SECRET_KEY")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| unavailable("The site secret (IGNITE_SECRET_KEY) is not set."))?;
     let site = site_url(db)
         .await
         .ok_or_else(|| unavailable("The site address is not set."))?;

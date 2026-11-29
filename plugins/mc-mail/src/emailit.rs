@@ -179,7 +179,7 @@ pub fn send_message(
     let key = env_get(API_KEY_ENV)
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| format!("Emailit is not configured: set {API_KEY_ENV} in the .env file"))?;
+        .ok_or_else(|| format!("Emailit is not configured: set {API_KEY_ENV} on the Mail settings screen"))?;
     let message: Value = serde_json::from_str(message_json)
         .map_err(|_| "Emailit: the message is not valid JSON".to_owned())?;
     let body = request_body(&message)?;
@@ -203,7 +203,7 @@ pub fn send_message(
 pub fn settings_description(env_get: &dyn Fn(&str) -> Option<String>) -> String {
     let set = env_get(API_KEY_ENV).is_some_and(|k| !k.trim().is_empty());
     format!(
-        "Emailit API key ({API_KEY_ENV} in the .env file): {}",
+        "Emailit API key ({API_KEY_ENV} on the Mail settings screen): {}",
         if set { "configured" } else { "not configured" }
     )
 }

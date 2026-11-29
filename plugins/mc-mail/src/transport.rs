@@ -72,7 +72,7 @@ fn send(mailer: Mailer, value: &mut Value, io: &Io<'_>) -> Result<String, String
     let settings = Settings::from_env(io.env)?;
     if value["message"]["from"].is_null() {
         let from = settings.from_header().ok_or_else(|| {
-            "the message has no sender: set MAIL_FROM_ADDRESS in the .env file".to_owned()
+            "the message has no sender: set MAIL_FROM_ADDRESS on the Mail settings screen".to_owned()
         })?;
         value["message"]["from"] = json!(from);
     }

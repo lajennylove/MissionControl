@@ -32,7 +32,7 @@ pub fn call(settings: &SmtpSettings, message_json: &str) -> Result<Call, String>
     let host = settings
         .host
         .clone()
-        .ok_or_else(|| "SMTP is not configured: set MAIL_HOST in the .env file".to_owned())?;
+        .ok_or_else(|| "SMTP is not configured: set MAIL_HOST on the Mail settings screen".to_owned())?;
     Ok(Call {
         host,
         port: settings.port,

@@ -138,7 +138,7 @@ pub async fn secret_status(
     })
 }
 
-/// The secrets each mailer reads from the environment (`.env`): their names only are ever shown.
+/// The secrets each mailer needs (names only; the values are saved sealed).
 pub fn secrets_of(mailer: &str) -> &'static [&'static str] {
     match mailer {
         "smtp" => &["MAIL_PASSWORD"],
@@ -258,6 +258,29 @@ pub async fn load(db: &Database) -> Result<Vec<(String, String)>, MetaError> {
         }
     }
     Ok(out)
+}
+
+/// The plain text of a saved secret, for the transport or the OAuth exchange (the one place a
+/// secret is opened for use). `None` when nothing is saved.
+///
+/// # Errors
+///
+/// The database could not be read, or the saved value does not open with `site_secret`.
+pub async fn open_secret(
+    db: &Database,
+    name: &str,
+    site_secret: &str,
+) -> Result<Option<String>, String> {
+    let stored = match get_option(db, name).await {
+        Ok(Some(Value::String(stored))) if !stored.is_empty() => stored,
+        Ok(_) => return Ok(None),
+        Err(_) => return Err(format!("{name} could not be read")),
+    };
+    crate::secrets::reveal(&stored, site_secret)
+        .map(|plain| (!plain.is_empty()).then_some(plain))
+        .map_err(|_| {
+            format!("{name} does not open with the site secret (IGNITE_SECRET_KEY): enter it again")
+        })
 }
 
 /// Saves the given values. A plain setting is saved as it is (an empty value removes it). A

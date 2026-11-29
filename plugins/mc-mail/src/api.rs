@@ -32,7 +32,7 @@ pub fn required(
     provider: &str,
 ) -> Result<String, String> {
     env_value(env, name)
-        .ok_or_else(|| format!("{provider} is not configured: set {name} in the .env file"))
+        .ok_or_else(|| format!("{provider} is not configured: set {name} on the Mail settings screen"))
 }
 
 /// A `POST` with a JSON body.

@@ -31,7 +31,7 @@ pub struct Provider {
     /// The option that holds the client id.
     pub client_id_option: &'static str,
     /// The environment variable that holds the client secret.
-    pub client_secret_env: &'static str,
+    pub client_secret_option: &'static str,
     /// The option that holds the refresh token.
     pub refresh_option: &'static str,
     /// The option that holds the state of a connection in progress.
@@ -48,7 +48,7 @@ pub const GMAIL: Provider = Provider {
     scope: "https://mail.google.com/",
     extra_params: &[("access_type", "offline"), ("prompt", "consent")],
     client_id_option: "GMAIL_CLIENT_ID",
-    client_secret_env: "GMAIL_CLIENT_SECRET",
+    client_secret_option: "GMAIL_CLIENT_SECRET",
     refresh_option: "GMAIL_REFRESH_TOKEN",
     state_option: "MAIL_OAUTH_STATE_GMAIL",
 };
@@ -62,7 +62,7 @@ pub const OUTLOOK: Provider = Provider {
     scope: "offline_access https://graph.microsoft.com/Mail.Send",
     extra_params: &[("prompt", "select_account")],
     client_id_option: "OUTLOOK_CLIENT_ID",
-    client_secret_env: "OUTLOOK_CLIENT_SECRET",
+    client_secret_option: "OUTLOOK_CLIENT_SECRET",
     refresh_option: "OUTLOOK_REFRESH_TOKEN",
     state_option: "MAIL_OAUTH_STATE_OUTLOOK",
 };
