@@ -129,6 +129,14 @@ pub const RESERVED_POST_TYPES: &[&str] = &[
     "post-types",
     "taxonomies",
     "field-groups",
+    // The admin's own pages, at `/mc-admin/<slug>` too, as WordPress's `install.php`,
+    // `admin-ajax.php`, `async-upload.php` and `profile.php` (and the sign-in page): a post type
+    // with one of these keys would take the page's address.
+    "install",
+    "login",
+    "admin-ajax",
+    "async-upload",
+    "profile",
 ];
 
 /// WordPress's own taxonomies, which a definition may not replace.
@@ -260,7 +268,7 @@ impl fmt::Display for DefinitionError {
                 write!(f, "invalid {what} slug `{slug}`: {reason}")
             }
             Self::ReservedSlug { what, slug } => {
-                write!(f, "the {what} slug `{slug}` is reserved by WordPress")
+                write!(f, "the {what} slug `{slug}` is reserved by WordPress or by the admin")
             }
             Self::InvalidKey { key, prefix } => {
                 write!(
