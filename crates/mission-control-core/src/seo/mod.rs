@@ -17,6 +17,7 @@
 //!   schema.
 
 pub mod auto;
+pub mod breadcrumbs;
 pub mod context;
 pub mod front;
 pub mod preview;
@@ -25,6 +26,6 @@ pub mod terms;
 
 pub use context::SchemaContext;
 pub use schema::{
-    SCHEMAS_META, SchemaRow, SchemaType, build_schemas, schema_fields, schema_group, schema_type,
-    schema_types, script_tags,
+    SCHEMAS_META, SchemaRow, SchemaType, build_schemas, editor_fields, schema_fields, schema_group,
+    schema_type, schema_types, script_tags,
 };

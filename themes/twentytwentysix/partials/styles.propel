@@ -87,3 +87,9 @@ h1,h2,h3,h4,h5,h6,blockquote,caption,figcaption,p{text-wrap:pretty;}
 .more-link{display:block;}
 :where(pre){overflow-x:auto;}
 </style>
+<style id="mc-breadcrumbs-styles">
+.mc-breadcrumbs{font-size:var(--wp--preset--font-size--small);margin-bottom:var(--wp--preset--spacing--40);}
+.mc-breadcrumbs__list{display:flex;flex-wrap:wrap;gap:.25em .5em;list-style:none;margin:0;padding:0;}
+.mc-breadcrumbs__item + .mc-breadcrumbs__item::before{content:var(--mc-breadcrumb-separator,'\203a');margin-right:.5em;}
+.mc-breadcrumbs [aria-current="page"]{font-weight:600;}
+</style>

@@ -513,11 +513,36 @@ pub fn schema_fields() -> Vec<FieldDef> {
     ]
 }
 
-/// The field group of the schema editor, which the post and term screens show below the
-/// content, as the SEO box.
+/// The key of the post's breadcrumb title field.
+pub const BREADCRUMB_TITLE_KEY: &str = "field_mc_seo_breadcrumb_title";
+
+/// The key of the field that leaves a post out of the breadcrumbs.
+pub const BREADCRUMB_HIDDEN_KEY: &str = "field_mc_seo_breadcrumb_hidden";
+
+/// The fields of the SEO box of a post: the schemas, and the post's own breadcrumb settings (its
+/// title in the trail, and no trail at all). Their names are the meta keys.
+pub fn editor_fields() -> Vec<FieldDef> {
+    let mut fields = schema_fields();
+    fields.push(FieldDef::new(
+        BREADCRUMB_TITLE_KEY,
+        super::breadcrumbs::POST_TITLE_META,
+        "Breadcrumb title",
+        FieldKindDef::Text,
+    ));
+    fields.push(FieldDef::new(
+        BREADCRUMB_HIDDEN_KEY,
+        super::breadcrumbs::POST_HIDDEN_META,
+        "No breadcrumbs for this page",
+        FieldKindDef::Checkbox,
+    ));
+    fields
+}
+
+/// The field group of the SEO box, which the post screens show below the content: the schema
+/// editor and the post's breadcrumb settings.
 pub fn schema_group() -> FieldGroupDef {
-    let mut group = FieldGroupDef::new(SCHEMAS_GROUP_KEY, "Schema.org");
-    group.fields = schema_fields();
+    let mut group = FieldGroupDef::new(SCHEMAS_GROUP_KEY, "SEO");
+    group.fields = editor_fields();
     group.position = Position::Normal;
     group.menu_order = 1000;
     group

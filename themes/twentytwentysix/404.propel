@@ -4,6 +4,7 @@
      found", the text and the search form, in two columns. --}}
 @section('content')
 <main class="wp-block-group is-layout-flow wp-block-group-is-layout-flow" id="wp--skip-link--target" style="padding-top:var(--wp--preset--spacing--50);padding-right:var(--wp--preset--spacing--50);padding-bottom:var(--wp--preset--spacing--50);padding-left:var(--wp--preset--spacing--50)" data-template="404">
+  @include('partials.breadcrumbs')
   <div class="wp-block-group has-global-padding is-layout-constrained wp-block-group-is-layout-constrained" style="padding-right:0;padding-left:0">
     <div class="wp-block-columns alignwide is-layout-flex wp-block-columns-is-layout-flex" style="gap:var(--wp--preset--spacing--50)">
       <div class="wp-block-column is-layout-flow wp-block-column-is-layout-flow">

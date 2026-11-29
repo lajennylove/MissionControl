@@ -274,7 +274,7 @@ fn the_schema_editor_and_its_preview_in_the_admin() {
             choose_theme(&client, theme).await;
             let (status, html) = admin_get(&client, "/mc-admin/post/new").await;
             assert_eq!(status, Status::Ok, "{theme}: {html}");
-            assert!(html.contains("Schema.org"), "{theme}");
+            assert!(html.contains(">SEO</h2>"), "{theme}");
             assert!(
                 html.contains("data-ignite-field=\"field_mc_seo_schemas\"")
                     && html.contains("data-ignite-structure=\"flexible_content\""),

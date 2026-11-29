@@ -18,11 +18,13 @@ use ignite_core::{
 use orbit_orm::{Database, Error};
 use serde_json::{Value, json};
 
+use super::managers::{flag, list, text};
 use super::navigation;
 use super::posts::{PostScreen, Refusal};
 use super::settings::refused_save;
 use crate::content::{MetaError, get_option, set_option};
 use crate::seo::auto::{RULES_OPTION, Rule};
+use crate::seo::breadcrumbs;
 use crate::seo::schema::schema_fields;
 use crate::types::Registry;
 use crate::users::{UserCaps, can};
@@ -38,16 +40,19 @@ const MANAGE_OPTIONS: &str = "manage_options";
 pub enum SeoScreen {
     /// The rules of the automatic schemas.
     Schemas,
+    /// The breadcrumbs' settings.
+    Breadcrumbs,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 1] = [Self::Schemas];
+    pub const ALL: [Self; 2] = [Self::Schemas, Self::Breadcrumbs];
 
     /// The resource's slug.
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Schemas => "seo-schemas",
+            Self::Breadcrumbs => "seo-breadcrumbs",
         }
     }
 
@@ -60,6 +65,7 @@ impl SeoScreen {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Schemas => "Automatic schemas",
+            Self::Breadcrumbs => "Breadcrumbs",
         }
     }
 
@@ -67,13 +73,7 @@ impl SeoScreen {
     pub const fn option(self) -> &'static str {
         match self {
             Self::Schemas => RULES_OPTION,
-        }
-    }
-
-    /// The Ignite name of the screen's one field.
-    const fn field(self) -> &'static str {
-        match self {
-            Self::Schemas => "rules",
+            Self::Breadcrumbs => breadcrumbs::OPTION,
         }
     }
 }
@@ -107,9 +107,93 @@ fn choices(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The fields of `screen`.
-pub fn seo_fields(screen: SeoScreen) -> Vec<FieldDef> {
+fn flag_field(name: &str, label: &str) -> FieldDef {
+    field(name, label, FieldKindDef::Checkbox)
+}
+
+/// A select of `pairs` with a blank first choice.
+fn select_with_blank(pairs: Vec<(String, String)>) -> FieldKindDef {
+    let mut all = vec![(String::new(), "\u{2014}".to_owned())];
+    all.extend(pairs);
+    FieldKindDef::Select(all)
+}
+
+/// The post types and taxonomies a breadcrumb setting can name, from the registry at the start.
+type Choices = Vec<(String, String)>;
+
+fn type_choices(registry: &Registry) -> (Choices, Choices) {
+    let mut post_types: Vec<(String, String)> = vec![
+        ("post".to_owned(), "Posts".to_owned()),
+        ("page".to_owned(), "Pages".to_owned()),
+    ];
+    for def in registry.all_post_types() {
+        if matches!(def.slug.as_str(), "post" | "page" | "attachment")
+            || !def.effective_publicly_queryable()
+        {
+            continue;
+        }
+        let label = if def.labels.name.is_empty() {
+            def.slug.clone()
+        } else {
+            def.labels.name.clone()
+        };
+        post_types.push((def.slug, label));
+    }
+    let mut taxonomies: Vec<(String, String)> = vec![
+        ("category".to_owned(), "Categories".to_owned()),
+        ("post_tag".to_owned(), "Tags".to_owned()),
+    ];
+    for def in registry.all_taxonomies() {
+        if matches!(def.slug.as_str(), "category" | "post_tag") || !def.public {
+            continue;
+        }
+        let label = if def.labels.name.is_empty() {
+            def.slug.clone()
+        } else {
+            def.labels.name.clone()
+        };
+        taxonomies.push((def.slug, label));
+    }
+    (post_types, taxonomies)
+}
+
+/// The fields of `screen`. A post type or taxonomy made after the start is offered at the next
+/// start, as the Menus screen's object types are.
+pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
     match screen {
+        SeoScreen::Breadcrumbs => {
+            let (post_types, taxonomies) = type_choices(registry);
+            vec![
+                flag_field("disabled", "Switch breadcrumbs off"),
+                field("separator", "Separator", FieldKindDef::Text),
+                field("home_label", "Text of the first item", FieldKindDef::Text),
+                flag_field("hide_home", "Leave the first item (Home) out"),
+                flag_field("hide_current", "Leave the current page out"),
+                flag_field("link_current", "Make the current page a link"),
+                field(
+                    "post_types",
+                    "Post types",
+                    FieldKindDef::Repeater(vec![
+                        field("post_type", "Post type", FieldKindDef::Select(post_types)),
+                        field(
+                            "taxonomy",
+                            "Taxonomy of the trail (blank: the default)",
+                            select_with_blank(taxonomies.clone()),
+                        ),
+                        flag_field("hide_archive", "Leave the post type's archive out"),
+                        flag_field("disabled", "No breadcrumbs for this post type"),
+                    ]),
+                ),
+                field(
+                    "taxonomies",
+                    "Taxonomies",
+                    FieldKindDef::Repeater(vec![
+                        field("taxonomy", "Taxonomy", FieldKindDef::Select(taxonomies)),
+                        flag_field("disabled", "No breadcrumbs for its terms"),
+                    ]),
+                ),
+            ]
+        }
         SeoScreen::Schemas => {
             let condition = vec![
                 field(
@@ -161,20 +245,39 @@ pub fn seo_fields(screen: SeoScreen) -> Vec<FieldDef> {
 }
 
 fn layout(screen: SeoScreen) -> FormLayout {
+    let sections = match screen {
+        SeoScreen::Schemas => vec![Section::make("").schema(["rules"])],
+        SeoScreen::Breadcrumbs => vec![
+            Section::make("Trail").schema([
+                "disabled",
+                "separator",
+                "home_label",
+                "hide_home",
+                "hide_current",
+                "link_current",
+            ]),
+            Section::make("Per post type").schema(["post_types"]),
+            Section::make("Per taxonomy").schema(["taxonomies"]),
+        ],
+    };
     FormLayout::new()
         .columns(1)
-        .schema([Group::make(vec![Section::make("").schema([screen.field()])]).column_span(1)])
+        .schema([Group::make(sections).column_span(1)])
 }
 
 /// The resource of `screen`, under the SEO entry.
 pub fn seo_resource(screen: SeoScreen, registry: Arc<Registry>) -> RuntimeResource {
+    let fields = seo_fields(screen, &registry);
     let mut resource = super::stay_on_edit(RuntimeResource::new(
         screen.slug(),
         screen.title(),
         screen.title(),
-        SeoData { screen, registry },
+        SeoData {
+            screen,
+            fields: fields.clone(),
+        },
     ));
-    resource.fields = seo_fields(screen);
+    resource.fields = fields;
     resource.form_layout = layout(screen);
     resource.columns = vec![ColumnDef {
         key: COL_TITLE.to_owned(),
@@ -235,22 +338,56 @@ fn structured(input: &Row, name: &str) -> Option<Value> {
 #[derive(Clone)]
 pub struct SeoData {
     screen: SeoScreen,
-    #[allow(dead_code)]
-    registry: Arc<Registry>,
+    fields: Vec<FieldDef>,
+}
+
+/// `value` as the text a structured field's form starts with.
+fn json_text(value: Option<&Value>) -> Value {
+    Value::String(value.map(Value::to_string).unwrap_or_default())
 }
 
 impl SeoData {
+    async fn stored(&self, db: &Database) -> Result<Option<Value>, Error> {
+        match get_option(db, self.screen.option()).await {
+            Ok(value) => Ok(value),
+            Err(MetaError::InvalidJson(_)) => Ok(None),
+            Err(e) => Err(meta_error(e)),
+        }
+    }
+
     async fn read(&self, db: &Database) -> Result<Row, Error> {
-        let stored = match get_option(db, self.screen.option()).await {
-            Ok(value) => value,
-            Err(MetaError::InvalidJson(_)) => None,
-            Err(e) => return Err(meta_error(e)),
-        };
+        let stored = self.stored(db).await?;
         let mut row = Row::new();
         row.insert("id".into(), json!(SEO_RECORD));
         row.insert(COL_TITLE.into(), json!(self.screen.title()));
-        let text = stored.map(|v| v.to_string()).unwrap_or_default();
-        row.insert(self.screen.field().into(), Value::String(text));
+        match self.screen {
+            SeoScreen::Schemas => {
+                row.insert("rules".into(), json_text(stored.as_ref()));
+            }
+            SeoScreen::Breadcrumbs => {
+                let object = stored.as_ref().and_then(Value::as_object);
+                for field in &self.fields {
+                    let value = object.and_then(|o| o.get(&field.name));
+                    let form = match &field.kind {
+                        FieldKindDef::Checkbox => {
+                            Value::Bool(matches!(value, Some(Value::Bool(true))))
+                        }
+                        FieldKindDef::Repeater(_) => json_text(value),
+                        _ => match value {
+                            Some(Value::String(s)) => Value::String(s.clone()),
+                            _ => Value::String(String::new()),
+                        },
+                    };
+                    row.insert(field.name.clone(), form);
+                }
+                // The settings' defaults, shown until the screen is saved.
+                if object.is_none() {
+                    let defaults = breadcrumbs::Settings::default();
+                    row.insert("separator".into(), Value::String(defaults.separator));
+                    row.insert("home_label".into(), Value::String(defaults.home_label));
+                }
+            }
+        }
         Ok(row)
     }
 
@@ -283,6 +420,56 @@ impl SeoData {
                         .await
                         .map_err(meta_error)?;
                 }
+            }
+            SeoScreen::Breadcrumbs => {
+                let flag = |name: &str| flag(&input, name).unwrap_or(false);
+                let text = |name: &str| text(&input, name).unwrap_or_default();
+                let rows = |name: &str, keys: &[&str], flags: &[&str]| -> Vec<Value> {
+                    list(&input, name)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|row| {
+                            let object = row.as_object()?;
+                            let first = object
+                                .get(keys[0])
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            let mut out = serde_json::Map::new();
+                            out.insert(keys[0].to_owned(), Value::from(first));
+                            for key in &keys[1..] {
+                                let value = object.get(*key).and_then(Value::as_str).unwrap_or("");
+                                out.insert((*key).to_owned(), Value::from(value.trim()));
+                            }
+                            for key in flags {
+                                let on = match object.get(*key) {
+                                    Some(Value::Bool(b)) => *b,
+                                    Some(Value::String(s)) => {
+                                        matches!(s.as_str(), "1" | "on" | "true")
+                                    }
+                                    _ => false,
+                                };
+                                out.insert((*key).to_owned(), Value::Bool(on));
+                            }
+                            Some(Value::Object(out))
+                        })
+                        .collect()
+                };
+                let separator = breadcrumbs::clean_separator(&text("separator"));
+                let home_label = text("home_label");
+                let value = json!({
+                    "disabled": flag("disabled"),
+                    "separator": separator,
+                    "home_label": crate::content::sanitize_text_field(&home_label),
+                    "hide_home": flag("hide_home"),
+                    "hide_current": flag("hide_current"),
+                    "link_current": flag("link_current"),
+                    "post_types": rows("post_types", &["post_type", "taxonomy"], &["hide_archive", "disabled"]),
+                    "taxonomies": rows("taxonomies", &["taxonomy"], &["disabled"]),
+                });
+                set_option(db, breadcrumbs::OPTION, &value)
+                    .await
+                    .map_err(meta_error)?;
             }
         }
         self.read(db).await.map(Ok)

@@ -31,6 +31,7 @@
 //! | `is.*` | the conditional tags: `front_page`, `home`, `singular`, `single`, `page`, `attachment`, `archive`, `category`, `tag`, `tax` (a custom taxonomy's term), `author`, `date`, `post_type_archive`, `search`, `not_found`, `paged` | `is_*` |
 //! | `post` | the post of a singular request, or `null` | `$post` |
 //! | `posts` | the loop's posts; the one post of a singular request | The Loop |
+//! | `breadcrumbs.items`, `breadcrumbs.label`, `breadcrumbs.separator`, `breadcrumbs.separator_css` | the trail of the page: each item has `name`, `url` (empty when it is not a link), `current` and `position`; no items when the page has none. A theme prints it with `@include('partials.breadcrumbs')` (see [`crate::seo::breadcrumbs`]) | Yoast's and SEOPress's breadcrumbs |
 //! | `archive.title`, `archive.description` | an archive's heading and its term's description; a custom taxonomy's term is headed with the taxonomy's singular label (`Genre: Fiction`) | `the_archive_title` |
 //! | `search_query` | the search terms as typed | `get_search_query` |
 //! | `pagination.*` | `current`, `total`, `has_pages`, and the `previous` (newer) and `next` (older) page links or `null` | `posts_nav_link` |
@@ -477,6 +478,15 @@ impl Frontend {
             robots_meta(options.public, is.search),
             self.head()
         );
+        let breadcrumbs = crate::seo::breadcrumbs::build(&crate::seo::breadcrumbs::Request {
+            db: &self.db,
+            registry: self.registry.as_deref(),
+            home: &options.home,
+            structure: &options.structure,
+            rules,
+            resolved,
+        })
+        .await?;
         let search_query = match resolved {
             Resolved::Search { terms, .. } => terms.clone(),
             _ => String::new(),
@@ -531,6 +541,7 @@ impl Frontend {
             post,
             posts,
             archive,
+            breadcrumbs,
             search_query,
             pagination,
             theme: {
@@ -1486,6 +1497,9 @@ struct Context {
     post: Option<PostView>,
     posts: Vec<PostView>,
     archive: ArchiveView,
+    /// The trail of breadcrumbs (`mission_control_core::seo::breadcrumbs`); no items when the
+    /// page has none.
+    breadcrumbs: crate::seo::breadcrumbs::Breadcrumbs,
     search_query: String,
     pagination: Pagination,
     theme: ThemeView,
