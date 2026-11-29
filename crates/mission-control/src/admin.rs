@@ -168,6 +168,7 @@ mod menus;
 mod post_tools;
 mod profile;
 mod quick_draft;
+mod seo;
 mod users;
 mod wordpress_theme;
 
@@ -489,6 +490,7 @@ pub(crate) async fn mount_panel(
         .attach(profile::ProfileView)
         .attach(profile::IgniteProfileView)
         .attach(chrome::ChromeViews)
+        .attach(seo::SeoViews)
         .manage(profile::ProfileNotices::default())
         .register(
             format!("{ADMIN_PATH}/profile"),
@@ -496,6 +498,7 @@ pub(crate) async fn mount_panel(
         )
         .mount(ADMIN_PATH, locks::routes())
         .mount(ADMIN_PATH, post_tools::routes())
+        .mount(ADMIN_PATH, seo::routes())
         .mount(ADMIN_PATH, menus::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)

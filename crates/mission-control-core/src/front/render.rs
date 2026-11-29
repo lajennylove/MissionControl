@@ -463,9 +463,17 @@ impl Frontend {
         }
         let post = singular_post(resolved).and_then(|_| posts.first().cloned());
         let is = Conditionals::of(resolved);
-        // `wp_robots` runs first in `wp_head` (priority 1), before the styles.
-        let head = format!("{}{}", robots_meta(options.public, is.search), self.head());
         let archive = self.archive_view(resolved).await?;
+        // `wp_robots` runs first in `wp_head` (priority 1), before the styles; the structured
+        // data (JSON-LD) comes last.
+        let structured = self
+            .structured_data(options, resolved, post.as_ref(), rules)
+            .await?;
+        let head = format!(
+            "{}{}{structured}",
+            robots_meta(options.public, is.search),
+            self.head()
+        );
         let search_query = match resolved {
             Resolved::Search { terms, .. } => terms.clone(),
             _ => String::new(),
@@ -741,6 +749,79 @@ impl Frontend {
         Ok(())
     }
 
+    /// The JSON-LD tags of the page (`mission_control_core::seo`): the schemas its post or term
+    /// stores, made for the page. Empty for a page that has none, and for a protected post.
+    async fn structured_data(
+        &self,
+        options: &Options,
+        resolved: &Resolved,
+        post: Option<&PostView>,
+        rules: &ArchiveRules,
+    ) -> Result<String, FrontError> {
+        use crate::seo::SchemaContext;
+        use crate::seo::front::Subject;
+        let mut ctx = SchemaContext {
+            site_name: options.name.clone(),
+            site_description: options.description.clone(),
+            site_url: if options.home.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{}/", options.home)
+            },
+            ..SchemaContext::default()
+        };
+        let subject = if let (Some(source), Some(view)) = (singular_post(resolved), post) {
+            if view.password_required {
+                return Ok(String::new());
+            }
+            let modified = local(source.modified_at, options.offset);
+            ctx.url = view.url.clone();
+            ctx.title = view.title.clone();
+            ctx.description = crate::text::decode_entities(&view.excerpt);
+            ctx.image = view
+                .featured_image
+                .as_ref()
+                .map(|image| image.url.clone())
+                .unwrap_or_default();
+            ctx.published = view.datetime.clone();
+            ctx.modified = modified.to_rfc3339();
+            ctx.date = view.date.clone();
+            ctx.modified_date = modified.format("%B %-d, %Y").to_string();
+            ctx.author = view.author.clone();
+            ctx.categories = view.categories.iter().map(|t| t.name.clone()).collect();
+            ctx.tags = view.tags.iter().map(|t| t.name.clone()).collect();
+            Subject::Post {
+                id: source.id,
+                post_type: source.post_type.clone(),
+            }
+        } else if let Resolved::Archive {
+            archive: Archive::Category(term) | Archive::Tag(term) | Archive::Taxonomy { term, .. },
+            ..
+        } = resolved
+        {
+            let links = term_links_with(
+                &self.db,
+                &options.structure,
+                std::slice::from_ref(term),
+                rules,
+            )
+            .await?;
+            if let Some(Some(link)) = links.into_iter().next() {
+                ctx.url = format!("{}{link}", options.home);
+            }
+            ctx.title = term.name.clone();
+            ctx.description = term.description.clone();
+            ctx.is_term = true;
+            Subject::Term {
+                term_id: term.term_id,
+                taxonomy: term.taxonomy.clone(),
+            }
+        } else {
+            return Ok(String::new());
+        };
+        Ok(crate::seo::front::head_tags(&self.db, &subject, &ctx).await?)
+    }
+
     /// The heading and description of an archive, or empty ones.
     async fn archive_view(&self, resolved: &Resolved) -> Result<ArchiveView, FrontError> {
         let Resolved::Archive { archive, .. } = resolved else {
@@ -798,7 +879,7 @@ impl Frontend {
 /// The featured image of `post` (`get_the_post_thumbnail`): the attachment `_thumbnail_id` names,
 /// when it is an image, with its address, size, alt text and `srcset` made from the files under
 /// the uploads' address. `None` when the post has no featured image or the attachment is gone.
-async fn featured_image(
+pub(crate) async fn featured_image(
     db: &Database,
     home: &str,
     post: &Post,
@@ -1007,7 +1088,7 @@ async fn author_names_by_id(
 }
 
 /// A UTC date in the site's time zone.
-fn local(utc: NaiveDateTime, offset: FixedOffset) -> chrono::DateTime<FixedOffset> {
+pub(crate) fn local(utc: NaiveDateTime, offset: FixedOffset) -> chrono::DateTime<FixedOffset> {
     utc.and_utc().with_timezone(&offset)
 }
 
@@ -1289,24 +1370,24 @@ async fn preview_resolved(db: &Database, id: i64) -> Result<Resolved, FrontError
 }
 
 /// The options a page reads, once per request.
-struct Options {
+pub(crate) struct Options {
     /// `permalink_structure`; plain when unset or not valid.
-    structure: PermalinkStructure,
+    pub(crate) structure: PermalinkStructure,
     /// `home`, without a trailing slash; empty when unset, for links from the root.
-    home: String,
+    pub(crate) home: String,
     /// `blogname`.
-    name: String,
+    pub(crate) name: String,
     /// `blogdescription`.
-    description: String,
+    pub(crate) description: String,
     /// `gmt_offset`, for dates.
-    offset: FixedOffset,
+    pub(crate) offset: FixedOffset,
     /// `blog_public`: whether search engines may index the site (Settings > Reading's
     /// "Discourage search engines" stores 0).
-    public: bool,
+    pub(crate) public: bool,
 }
 
 impl Options {
-    async fn load(db: &Database) -> Result<Self, FrontError> {
+    pub(crate) async fn load(db: &Database) -> Result<Self, FrontError> {
         let text_option = async |name| -> Result<String, FrontError> {
             Ok(option(db, name)
                 .await?
@@ -1458,9 +1539,9 @@ struct PostView {
 
 /// A featured image as `get_the_post_thumbnail` outputs it.
 #[derive(Debug, Clone, Serialize)]
-struct FeaturedImageView {
+pub(crate) struct FeaturedImageView {
     /// The file's address.
-    url: String,
+    pub(crate) url: String,
     width: Option<u32>,
     height: Option<u32>,
     /// The alt text (`_wp_attachment_image_alt`).

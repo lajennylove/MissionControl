@@ -1,0 +1,256 @@
+//! The SEO parts of the admin that are not Ignite's generic screens (see
+//! `mission_control_core::seo`):
+//!
+//! - **The live preview** of the schema editor: `POST /mc-admin/admin-ajax?action=mc-schema-preview`
+//!   (`schemas_form`, the form's schema inputs as the browser sends them
+//!   (`field_mc_seo_schemas[0][type]=faq&...`), which are built into the field's value as the
+//!   panel builds it on a save; `post_type` and `post` for a post, `taxonomy` and `term` for a
+//!   term, `title`, and the session's CSRF token) answers `{"schemas": [...]}`, the JSON-LD the
+//!   front end would print. The user must be able to edit the post, or the term's taxonomy.
+//! - **The preview's script** ([`SeoViews`]): a page that has the schemas field gets
+//!   `schema-preview.js`, which shows the preview box under it and refreshes it on each edit.
+//!   It adds nothing to a page without the field.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::sync::Arc;
+
+use ignite_panel::ignite_core::FormInput;
+use ignite_panel::ignite_core::structure::structured_input;
+
+use ignite_panel::{AdminUser, CsrfToken};
+use mission_control_core::admin::{PostScreen, authorize_post_screen};
+use mission_control_core::seo::preview::{Target, preview};
+use mission_control_core::seo::schema::SCHEMAS_FIELD_KEY;
+use mission_control_core::seo::{SCHEMAS_META, SchemaRow};
+use mission_control_core::types::Registry;
+use mission_control_core::users::can;
+use rocket::fairing::{Fairing, Info, Kind};
+use rocket::form::{Form, FromForm};
+use rocket::http::{ContentType, Method, Status};
+use rocket::request::{FromRequest, Outcome};
+use rocket::response::content::RawJson;
+use rocket::{Request, Response, Route, State};
+use serde_json::{Value, json};
+
+use super::ADMIN_SEGMENT;
+use super::locks::App;
+use super::media::token_matches;
+use crate::editor::{INCLUDES_PATH, editor_version};
+
+/// The rank of the preview route, before the post tools' (-23).
+const RANK: isize = -24;
+
+/// The routes, at [`RANK`].
+pub(super) fn routes() -> Vec<Route> {
+    let mut routes = rocket::routes![schema_preview];
+    for route in &mut routes {
+        route.rank = RANK;
+    }
+    routes
+}
+
+/// The preview action of `admin-ajax`; any other action forwards.
+struct PreviewAction;
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for PreviewAction {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        match request.query_value::<&str>("action").and_then(Result::ok) {
+            Some("mc-schema-preview") => Outcome::Success(Self),
+            _ => Outcome::Forward(Status::NotFound),
+        }
+    }
+}
+
+/// What the preview reads from the form.
+#[derive(FromForm)]
+struct PreviewForm {
+    schemas_form: Option<String>,
+    post_type: Option<String>,
+    post: Option<i64>,
+    title: Option<String>,
+    taxonomy: Option<String>,
+    term: Option<i64>,
+    #[field(name = "_token")]
+    token: Option<String>,
+}
+
+fn answer(status: Status, body: Value) -> (Status, RawJson<String>) {
+    (status, RawJson(body.to_string()))
+}
+
+/// `POST admin-ajax?action=mc-schema-preview`.
+#[rocket::post("/admin-ajax", data = "<form>")]
+async fn schema_preview(
+    _action: PreviewAction,
+    form: Form<PreviewForm>,
+    user: Option<AdminUser>,
+    token: CsrfToken,
+    app: App,
+    registry: &State<Arc<Registry>>,
+) -> Result<RawJson<String>, (Status, RawJson<String>)> {
+    let Some(user) = user else {
+        return Err(answer(Status::Unauthorized, json!({"error": "signed out"})));
+    };
+    if !token_matches(&token, form.token.as_deref()) {
+        return Err(answer(Status::new(419), json!({"error": "expired"})));
+    }
+    let failed = || answer(Status::InternalServerError, json!({"error": "failed"}));
+    let refused = || answer(Status::Forbidden, json!({"error": "forbidden"}));
+    let db = &*app.db;
+    let Some(caps) = super::post_tools::caps_of(&app, &user).await else {
+        return Err(failed());
+    };
+    let target = if let Some(slug) = form.post_type.as_deref() {
+        let Some(def) = app.resources.post_type(slug) else {
+            return Err(answer(
+                Status::NotFound,
+                json!({"error": "unknown post type"}),
+            ));
+        };
+        let screen = match form.post {
+            Some(id) => PostScreen::Edit(id),
+            None => PostScreen::New,
+        };
+        match authorize_post_screen(db, &caps, &def, screen).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(refused()),
+            Err(e) => {
+                log::error!("Could not authorize the schema preview: {e}");
+                return Err(failed());
+            }
+        }
+        Target::Post {
+            id: form.post,
+            title: form.title.clone(),
+        }
+    } else if let (Some(taxonomy), Some(term_id)) = (form.taxonomy.as_deref(), form.term) {
+        let edit_terms = registry.taxonomy(taxonomy).map_or_else(
+            || "manage_categories".to_owned(),
+            |def| def.caps().edit_terms,
+        );
+        if !can(&caps, &edit_terms, None) {
+            return Err(refused());
+        }
+        Target::Term {
+            term_id,
+            taxonomy: taxonomy.to_owned(),
+        }
+    } else {
+        // A term that is not saved yet has no page to preview for.
+        return Ok(RawJson(json!({"schemas": []}).to_string()));
+    };
+    let rows = SchemaRow::from_value(&Value::String(schemas_value(
+        form.schemas_form.as_deref().unwrap_or_default(),
+    )));
+    match preview(db, &target, &rows).await {
+        Ok(schemas) => Ok(RawJson(json!({"schemas": schemas}).to_string())),
+        Err(e) => {
+            log::error!("Could not preview the schemas ({SCHEMAS_META}): {e}");
+            Err(failed())
+        }
+    }
+}
+
+/// The value of the schemas field as the panel builds it on a save, from the form's inputs
+/// (`field_mc_seo_schemas[0][type]=faq&...`): JSON text, empty when there is no row.
+fn schemas_value(encoded: &str) -> String {
+    let values: HashMap<String, String> = encoded
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(key), decode(value))
+        })
+        .collect();
+    let fields = mission_control_core::seo::terms::fields();
+    let input = structured_input(&fields, &FormInput::new(values));
+    input
+        .get(SCHEMAS_FIELD_KEY)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+/// A urlencoded form value: `+` is a space and `%XX` a byte.
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    Some(byte) => {
+                        out.push(byte);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            byte => out.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Adds the schema preview's script to the pages that have the schemas field. See the
+/// [module](self).
+pub(crate) struct SeoViews;
+
+/// The script tag of `file` under the editor's includes.
+fn script(file: &str) -> String {
+    format!(
+        "<script src=\"{INCLUDES_PATH}/js/{file}?ver={}\" defer></script>",
+        editor_version()
+    )
+}
+
+#[rocket::async_trait]
+impl Fairing for SeoViews {
+    fn info(&self) -> Info {
+        Info {
+            name: "Mission Control structured fields",
+            kind: Kind::Response,
+        }
+    }
+
+    async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
+        if !matches!(request.method(), Method::Get | Method::Post)
+            || response.content_type() != Some(ContentType::HTML)
+            || request.uri().path().segments().next() != Some(ADMIN_SEGMENT)
+        {
+            return;
+        }
+        let Ok(html) = response.body_mut().to_string().await else {
+            return;
+        };
+        let html = with_scripts(&html);
+        response.set_sized_body(html.len(), Cursor::new(html));
+    }
+}
+
+/// `html` with the preview's script, before `</body>`, when it has the schemas field.
+pub(crate) fn with_scripts(html: &str) -> String {
+    if !html.contains("data-ignite-field=\"field_mc_seo_schemas\"")
+        || html.contains("/js/schema-preview.js")
+    {
+        return html.to_owned();
+    }
+    let tags = script("schema-preview.js");
+    match html.rfind("</body>") {
+        Some(at) => {
+            let mut out = String::with_capacity(html.len() + tags.len());
+            out.push_str(&html[..at]);
+            out.push_str(&tags);
+            out.push_str(&html[at..]);
+            out
+        }
+        None => html.to_owned(),
+    }
+}

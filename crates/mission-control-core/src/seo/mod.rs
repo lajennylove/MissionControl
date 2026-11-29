@@ -1,0 +1,29 @@
+//! SEO: structured data and the trail of breadcrumbs, as the SEOPress PRO features that
+//! Mission Control builds on its own meta, options and field patterns.
+//!
+//! - **Schema.org / JSON-LD** ([`schema`]): a post or a term has a list of schemas, kept in
+//!   its meta under [`SCHEMAS_META`] as the rows of a flexible content field (`[{"type":
+//!   "article", "data": {...}}]`), edited on the post and term screens ([`schema_fields`]). The
+//!   front end prints each schema as a `<script type="application/ld+json">` in the page head
+//!   ([`front`]). A field left empty takes the page's own value (the title, the excerpt, the
+//!   featured image, the dates and the author), and `%%variables%%` ([`context`]) work in every
+//!   text.
+//! - **Automatic schemas** ([`auto`]): rules that give a schema to every post or term they match,
+//!   with and-groups inside an or list, as the field group locations work. Kept in the option
+//!   [`auto::RULES_OPTION`].
+//! - **Breadcrumbs** ([`breadcrumbs`]): the trail of a post, page, term or archive, prepared in
+//!   Rust for the theme's `breadcrumbs` variable, with settings per post type and per term.
+//! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
+//!   schema.
+
+pub mod context;
+pub mod front;
+pub mod preview;
+pub mod schema;
+pub mod terms;
+
+pub use context::SchemaContext;
+pub use schema::{
+    SCHEMAS_META, SchemaRow, SchemaType, build_schemas, schema_fields, schema_group, schema_type,
+    schema_types, script_tags,
+};

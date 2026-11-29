@@ -97,7 +97,7 @@ impl<'r> FromRequest<'r> for ReadAction {
 }
 
 /// The capabilities of the signed-in user, or `None` (logged) when they cannot be read.
-async fn caps_of(app: &App, user: &AdminUser) -> Option<UserCaps> {
+pub(super) async fn caps_of(app: &App, user: &AdminUser) -> Option<UserCaps> {
     match app.user_roles.roles(&app.db, user.user_id()).await {
         Ok(assignment) => Some(assignment.user_caps(user.user_id())),
         Err(e) => {

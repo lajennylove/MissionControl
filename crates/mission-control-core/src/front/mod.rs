@@ -13,11 +13,11 @@
 mod render;
 mod route;
 
-pub(crate) use render::trim_excerpt;
 pub use render::{
     ActiveThemeError, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,
     load_active_theme, site_address,
 };
+pub(crate) use render::{Options, featured_image, local, trim_excerpt};
 pub use route::{
     Archive, ArchiveRules, MAX_POSTS_PER_PAGE, MainQuery, Query, Resolved, TaxonomyRule,
     author_link, post_links, query_posts, resolve, resolve_with_archives, term_links,
