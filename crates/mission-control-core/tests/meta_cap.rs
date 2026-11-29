@@ -558,10 +558,10 @@ fn other_post_types_follow_the_interim_rule_until_the_registry() {
     // WordPress's theme types need `edit_theme_options`.
     for post_type in [
         "nav_menu_item",
-        "wp_template",
-        "wp_template_part",
-        "wp_global_styles",
-        "wp_navigation",
+        "mc_template",
+        "mc_template_part",
+        "mc_global_styles",
+        "mc_navigation",
     ] {
         let item = post(3, SOMEONE, post_type, Publish);
         assert_eq!(

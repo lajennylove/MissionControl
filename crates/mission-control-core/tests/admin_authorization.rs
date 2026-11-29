@@ -60,7 +60,7 @@ async fn editors_use_the_screens_and_the_post_checks_apply() {
     let author = caps(author_id, AUTHOR);
     let someones_post = published(db, owner, "post").await;
     let privacy = published(db, owner, "page").await;
-    set_option(db, "wp_page_for_privacy_policy", &json!(privacy.id))
+    set_option(db, "mc_page_for_privacy_policy", &json!(privacy.id))
         .await
         .unwrap();
 

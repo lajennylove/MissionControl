@@ -167,7 +167,7 @@ async fn site_pages(db: &Database) -> Result<SitePages, ContentError> {
     Ok(SitePages {
         page_on_front: page(db, "page_on_front").await?,
         page_for_posts: page(db, "page_for_posts").await?,
-        privacy_policy: page(db, "wp_page_for_privacy_policy").await?,
+        privacy_policy: page(db, "mc_page_for_privacy_policy").await?,
     })
 }
 
@@ -197,15 +197,15 @@ async fn find(db: &Database, id: i64) -> Result<Post, ContentError> {
 /// [`PostTypeCaps::for_post_type`]: crate::users::PostTypeCaps::for_post_type
 const INTERNAL_TYPES: [&str; 10] = [
     "nav_menu_item",
-    "wp_template",
-    "wp_template_part",
-    "wp_global_styles",
-    "wp_navigation",
+    "mc_template",
+    "mc_template_part",
+    "mc_global_styles",
+    "mc_navigation",
     "customize_changeset",
     "oembed_cache",
     "user_request",
-    "wp_font_family",
-    "wp_font_face",
+    "mc_font_family",
+    "mc_font_face",
 ];
 
 /// The parent of `post`, when it has one that exists and is not itself.

@@ -84,7 +84,7 @@ fn widget_rows(html: &str, title: &str) -> Vec<WidgetRow> {
 
 /// The WordPress theme's dashboard box titled `title`: its markup, from its heading to the end
 /// of its content.
-fn wp_box<'h>(html: &'h str, title: &str) -> Option<&'h str> {
+fn mc_box<'h>(html: &'h str, title: &str) -> Option<&'h str> {
     let heading = format!("<h2 class=\"hndle\">{title}</h2>");
     let start = html.find(&heading)?;
     let end = start + html[start..].find("</div>\n</div>")?;
@@ -247,7 +247,7 @@ fn the_dashboard_has_wordpresss_cards() {
         choose_theme(&client, "wordpress").await;
         let (status, wordpress) = get(&client, "/mc-admin").await;
         assert_eq!(status, Status::Ok, "{wordpress}");
-        let glance = wp_box(&wordpress, "At a Glance").expect("the At a Glance box");
+        let glance = mc_box(&wordpress, "At a Glance").expect("the At a Glance box");
         assert!(
             glance.contains("<li><a href=\"/mc-admin/post\">6 Posts</a></li>"),
             "{glance}"
@@ -263,7 +263,7 @@ fn the_dashboard_has_wordpresss_cards() {
             )),
             "{glance}"
         );
-        let recent = wp_box(&wordpress, "Activity").expect("the Activity box");
+        let recent = mc_box(&wordpress, "Activity").expect("the Activity box");
         let (title, link, date) = &activity[0];
         assert!(
             recent.contains(&format!(
@@ -274,7 +274,7 @@ fn the_dashboard_has_wordpresss_cards() {
             "{recent}"
         );
         assert_eq!(recent.matches("<li>").count(), 5, "{recent}");
-        let quick = wp_box(&wordpress, "Quick Draft").expect("the Quick Draft box");
+        let quick = mc_box(&wordpress, "Quick Draft").expect("the Quick Draft box");
         for expected in [
             "action=\"/mc-admin/post\"",
             "name=\"_back\" value=\"/mc-admin\"",

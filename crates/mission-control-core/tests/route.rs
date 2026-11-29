@@ -790,12 +790,12 @@ async fn non_public_types_never_resolve() {
     let test = database().await;
     let db = test.db();
     let author = setup(db).await;
-    let template = published(db, author, "wp_template", "tpl", None).await;
+    let template = published(db, author, "mc_template", "tpl", None).await;
     let item = published(db, author, "nav_menu_item", "menu-item", None).await;
     let pretty = PermalinkStructure::post_name();
     let numeric = PermalinkStructure::numeric();
     let plain = PermalinkStructure::plain();
-    for (post, post_type) in [(&template, "wp_template"), (&item, "nav_menu_item")] {
+    for (post, post_type) in [(&template, "mc_template"), (&item, "nav_menu_item")] {
         let (id, slug) = (post.id, post.slug.as_str());
         let urls = [
             format!("/{post_type}/{slug}/"),
@@ -933,7 +933,7 @@ async fn case_and_trailing_space_variants_do_not_match() {
     let test = database().await;
     let db = test.db();
     let author = setup(db).await;
-    let template = published(db, author, "wp_template", "tpl", None).await;
+    let template = published(db, author, "mc_template", "tpl", None).await;
     let book = published(db, author, "book", "dune", None).await;
     published(db, author, "page", "about", None).await;
     term(db, &Taxonomy::POST_TAG, "Rust", None).await;
@@ -950,7 +950,7 @@ async fn case_and_trailing_space_variants_do_not_match() {
         // for a `post` named `tpl` or `dune`, and find none.
         for url in [
             "/?post_type=WP_Template&name=tpl",
-            "/?post_type=wp_template%20&name=tpl",
+            "/?post_type=mc_template%20&name=tpl",
             "/?post_type=%20wp_template&name=tpl",
             "/?name=Hello-World",
             "/?name=hello-world%20",

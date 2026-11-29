@@ -13,7 +13,7 @@ use crate::hooks::{Action, DEFAULT_PRIORITY, Owner};
 use crate::scheduler::Scheduler;
 
 /// The daily action that deletes old auto-drafts, as WordPress's `wp_scheduled_auto_draft_delete`.
-pub const DELETE_AUTO_DRAFTS: Action<()> = Action::new("wp_scheduled_auto_draft_delete");
+pub const DELETE_AUTO_DRAFTS: Action<()> = Action::new("mc_scheduled_auto_draft_delete");
 
 /// How old an auto-draft must be to be deleted: 7 days, as `wp_delete_auto_drafts`.
 pub const AUTO_DRAFT_MAX_AGE: TimeDelta = TimeDelta::days(7);

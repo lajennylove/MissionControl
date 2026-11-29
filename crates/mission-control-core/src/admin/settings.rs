@@ -215,7 +215,7 @@ impl SettingsScreen {
                 "large_size_h",
             ],
             Self::Permalink => &["permalink_structure", "category_base", "tag_base"],
-            Self::Privacy => &["wp_page_for_privacy_policy"],
+            Self::Privacy => &["mc_page_for_privacy_policy"],
         }
     }
 }
@@ -558,7 +558,7 @@ pub fn settings_fields(screen: SettingsScreen) -> Vec<FieldDef> {
             field("tag_base", "Tag base", Text, false),
         ],
         SettingsScreen::Privacy => vec![field(
-            "wp_page_for_privacy_policy",
+            "mc_page_for_privacy_policy",
             "Change your Privacy Policy page",
             Lookup,
             false,
@@ -688,7 +688,7 @@ pub fn settings_layout(screen: SettingsScreen) -> FormLayout {
             vec![section("Optional", &["category_base", "tag_base"])],
         ),
         SettingsScreen::Privacy => (
-            vec![section("", &["wp_page_for_privacy_policy"])],
+            vec![section("", &["mc_page_for_privacy_policy"])],
             Vec::new(),
         ),
     };
@@ -962,8 +962,8 @@ pub async fn read_settings(db: &Database, screen: SettingsScreen) -> Result<Row,
             row.insert("tag_base".into(), text("tag_base", "").await?);
         }
         SettingsScreen::Privacy => {
-            let id = int_of(&number("wp_page_for_privacy_policy", 0).await?).unwrap_or(0);
-            row.insert("wp_page_for_privacy_policy".into(), page_value(id));
+            let id = int_of(&number("mc_page_for_privacy_policy", 0).await?).unwrap_or(0);
+            row.insert("mc_page_for_privacy_policy".into(), page_value(id));
         }
     }
     Ok(row)
@@ -1158,7 +1158,7 @@ pub async fn settings_choices(
             pages_with(db, &[PostStatus::Publish]).await?,
             current(field).await?,
         ),
-        (SettingsScreen::Privacy, "wp_page_for_privacy_policy") => with_current(
+        (SettingsScreen::Privacy, "mc_page_for_privacy_policy") => with_current(
             pages_with(db, &[PostStatus::Publish, PostStatus::Draft]).await?,
             current(field).await?,
         ),
@@ -1344,12 +1344,12 @@ fn writes_of(screen: SettingsScreen, input: &Row) -> Vec<(&'static str, &'static
             }
         }
         SettingsScreen::Privacy => {
-            if let Some(value) = input_number(input, "wp_page_for_privacy_policy") {
+            if let Some(value) = input_number(input, "mc_page_for_privacy_policy") {
                 // `options-privacy` stores `(int)` of the chosen page.
                 let id = int_of(&value).unwrap_or(0).max(0);
                 writes.push((
-                    "wp_page_for_privacy_policy",
-                    "wp_page_for_privacy_policy",
+                    "mc_page_for_privacy_policy",
+                    "mc_page_for_privacy_policy",
                     json!(id),
                 ));
             }

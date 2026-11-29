@@ -239,7 +239,7 @@ fn reserved_and_invalid_post_type_slugs_are_refused() {
         "post",
         "page",
         "attachment",
-        "wp_block",
+        "mc_block",
         "action",
         "author",
         "order",

@@ -972,7 +972,7 @@ fn newlines_to_br(text: &str) -> String {
 
 /// WordPress's `wp_spaces_regexp` default: `[\r\n\t ]|\xC2\xA0|&nbsp;`. Returns the length of
 /// the space at `i`, or 0.
-fn wp_space_at(b: &[u8], i: usize) -> usize {
+fn mc_space_at(b: &[u8], i: usize) -> usize {
     match b.get(i) {
         Some(b'\r' | b'\n' | b'\t' | b' ') => 1,
         Some(0xC2) if b.get(i + 1) == Some(&0xA0) => 2,
@@ -984,7 +984,7 @@ fn wp_space_at(b: &[u8], i: usize) -> usize {
 /// Skips WordPress's spaces from `i`.
 fn skip_wp_spaces(b: &[u8], mut i: usize) -> usize {
     loop {
-        let n = wp_space_at(b, i);
+        let n = mc_space_at(b, i);
         if n == 0 {
             return i;
         }

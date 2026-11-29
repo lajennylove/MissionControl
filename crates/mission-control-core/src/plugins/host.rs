@@ -360,14 +360,14 @@ pub const DENIED_HOOKS: &[&str] = &[
     "determine_current_user",
     "set_current_user",
     "authenticate",
-    "wp_authenticate",
-    "wp_authenticate_user",
-    "wp_login",
-    "wp_login_failed",
+    "mc_authenticate",
+    "mc_authenticate_user",
+    "mc_login",
+    "mc_login_failed",
     "rest_authentication_errors",
     // Passwords.
     "check_password",
-    "wp_set_password",
+    "mc_set_password",
     "password_reset",
     "after_password_reset",
     "retrieve_password",
@@ -380,40 +380,40 @@ pub const DENIED_HOOKS: &[&str] = &[
     "validate_password_reset",
     "allow_password_reset",
     "password_needs_rehash",
-    "wp_hash_password_algorithm",
-    "wp_hash_password_options",
+    "mc_hash_password_algorithm",
+    "mc_hash_password_options",
     "random_password",
     // Application passwords.
     "application_password_is_api_request",
     "application_password_did_authenticate",
     "application_password_failed_authentication",
-    "wp_authenticate_application_password",
-    "wp_authenticate_application_password_errors",
-    "wp_is_application_passwords_available",
-    "wp_is_application_passwords_available_for_user",
-    "wp_is_application_passwords_supported",
-    "wp_create_application_password",
-    "wp_update_application_password",
+    "mc_authenticate_application_password",
+    "mc_authenticate_application_password_errors",
+    "mc_is_application_passwords_available",
+    "mc_is_application_passwords_available_for_user",
+    "mc_is_application_passwords_supported",
+    "mc_create_application_password",
+    "mc_update_application_password",
     // Mail, which carries reset links and new users' passwords.
-    "wp_mail",
-    "pre_wp_mail",
+    "mc_mail",
+    "pre_mc_mail",
     "phpmailer_init",
-    "wp_new_user_notification_email",
-    "wp_new_user_notification_email_admin",
+    "mc_new_user_notification_email",
+    "mc_new_user_notification_email_admin",
     "password_change_email",
     "email_change_email",
     // Users as they are written (passwords, roles).
     "user_register",
     "profile_update",
-    "wp_pre_insert_user_data",
+    "mc_pre_insert_user_data",
     "insert_user_meta",
     // Switches for security checks: allowed HTML, protocols, CSS, uploads and redirects.
-    "wp_kses_allowed_html",
+    "mc_kses_allowed_html",
     "pre_kses",
     "kses_allowed_protocols",
     "safe_style_css",
     "upload_mimes",
-    "wp_check_filetype_and_ext",
+    "mc_check_filetype_and_ext",
     "allowed_redirect_hosts",
     "login_redirect",
     // Cookies, sessions and nonces.
@@ -429,7 +429,7 @@ pub const DENIED_HOOKS: &[&str] = &[
     "new_user_email_content",
     "new_admin_email_content",
     "user_request_action_email_content",
-    "wp_privacy_personal_data_email_content",
+    "mc_privacy_personal_data_email_content",
     // Options that decide who may sign up and with which role, and where the site lives.
     "pre_option_default_role",
     "option_default_role",
@@ -467,6 +467,81 @@ pub const DENIED_HOOK_PREFIXES: [&str; 4] = [
     "secure_logged_in_",
     "session_token_manager",
 ];
+
+/// The one place a WordPress event name remains in code: the WordPress name of an event and the
+/// `mc_` name Mission Control gives it. A plugin written for WordPress may subscribe with the
+/// WordPress name; the host maps it to the `mc_` name ([`resolve_hook_alias`]) before it checks
+/// [`DENIED_HOOKS`], so an alias of a denied hook is denied too. A name not in this table is
+/// taken as written: the table is the only list of accepted WordPress names.
+pub const HOOK_ALIASES: &[(&str, &str)] = &[
+    ("wp_authenticate", "mc_authenticate"),
+    ("wp_authenticate_user", "mc_authenticate_user"),
+    ("wp_login", "mc_login"),
+    ("wp_login_failed", "mc_login_failed"),
+    ("wp_set_password", "mc_set_password"),
+    ("wp_hash_password_algorithm", "mc_hash_password_algorithm"),
+    ("wp_hash_password_options", "mc_hash_password_options"),
+    (
+        "wp_authenticate_application_password",
+        "mc_authenticate_application_password",
+    ),
+    (
+        "wp_authenticate_application_password_errors",
+        "mc_authenticate_application_password_errors",
+    ),
+    (
+        "wp_is_application_passwords_available",
+        "mc_is_application_passwords_available",
+    ),
+    (
+        "wp_is_application_passwords_available_for_user",
+        "mc_is_application_passwords_available_for_user",
+    ),
+    (
+        "wp_is_application_passwords_supported",
+        "mc_is_application_passwords_supported",
+    ),
+    (
+        "wp_create_application_password",
+        "mc_create_application_password",
+    ),
+    (
+        "wp_update_application_password",
+        "mc_update_application_password",
+    ),
+    ("wp_mail", "mc_mail"),
+    ("pre_wp_mail", "pre_mc_mail"),
+    (
+        "wp_new_user_notification_email",
+        "mc_new_user_notification_email",
+    ),
+    (
+        "wp_new_user_notification_email_admin",
+        "mc_new_user_notification_email_admin",
+    ),
+    ("wp_pre_insert_user_data", "mc_pre_insert_user_data"),
+    ("wp_kses_allowed_html", "mc_kses_allowed_html"),
+    ("wp_check_filetype_and_ext", "mc_check_filetype_and_ext"),
+    (
+        "wp_privacy_personal_data_email_content",
+        "mc_privacy_personal_data_email_content",
+    ),
+    ("wp_head", "mc_head"),
+    ("wp_footer", "mc_footer"),
+    ("wp_body_open", "mc_body_open"),
+    ("get_wp_title_rss", "mc_get_title_rss"),
+    ("wp_title_rss", "mc_title_rss"),
+    ("wp_robots", "mc_robots"),
+];
+
+/// The `mc_` name of the hook `name` when [`HOOK_ALIASES`] lists `name` as a WordPress name,
+/// otherwise `name` itself.
+pub fn resolve_hook_alias(name: &str) -> &str {
+    HOOK_ALIASES
+        .iter()
+        .find(|(wordpress, _)| *wordpress == name)
+        .map_or(name, |(_, mc)| mc)
+}
 
 /// Where plugins' log lines and the host's messages about plugins are logged.
 const LOG_TARGET: &str = "mission_control::plugins";
@@ -1860,6 +1935,7 @@ impl HostState {
     /// Subscribes the plugin to the hook `name`.
     fn subscribe(&mut self, kind: HookKind, name: String, priority: i32) -> Result<(), String> {
         check_hook_name(&name)?;
+        let name = resolve_hook_alias(&name).to_owned();
         check_hook_allowed(&name)?;
         let Some(plugin) = self.plugin.upgrade() else {
             return Err("subscribe in init, not while the plugin loads".to_owned());
@@ -1990,6 +2066,7 @@ impl HostState {
 /// Whether no plugin may subscribe to the hook `name`: it is one of [`DENIED_HOOKS`] or starts
 /// with one of [`DENIED_HOOK_PREFIXES`] (Ruling R102).
 pub fn is_denied_hook(name: &str) -> bool {
+    let name = resolve_hook_alias(name);
     DENIED_HOOKS.contains(&name)
         || DENIED_HOOK_PREFIXES
             .iter()
