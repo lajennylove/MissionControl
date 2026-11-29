@@ -598,3 +598,69 @@ async fn an_empty_bundle_restores_nothing_and_the_app_restores_at_start() {
             .is_file()
     );
 }
+
+#[rocket::async_test]
+async fn a_theme_is_deleted_only_when_inactive_and_the_default_is_never_deleted() {
+    use mission_control_core::admin::{DeleteThemeError, delete_theme, themes_resource};
+    use mission_control_core::bundle;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Theme Delete").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    let themes = config.themes_dir.clone();
+    // The fake theme is installed (and recorded), so there is a non-default theme to delete.
+    bundle::restore(&db, &themes, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+
+    // The active theme is refused, and its folder stays.
+    set_option(&db, "stylesheet", &json!("fake-theme"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        delete_theme(&db, &themes, "fake-theme").await,
+        Err(DeleteThemeError::Active)
+    ));
+    assert!(themes.join("fake-theme").join("theme.toml").is_file());
+
+    // The default theme is refused, whether or not it is active.
+    assert!(matches!(
+        delete_theme(&db, &themes, "twentytwentysix").await,
+        Err(DeleteThemeError::Default)
+    ));
+    assert!(matches!(
+        delete_theme(&db, &themes, "missing-theme").await,
+        Err(DeleteThemeError::NotInstalled)
+    ));
+
+    // Inactive: the owner's delete removes it and records it, so the start-up restore skips it.
+    set_option(&db, "stylesheet", &json!("twentytwentysix"))
+        .await
+        .unwrap();
+    delete_theme(&db, &themes, "fake-theme").await.unwrap();
+    assert!(!themes.join("fake-theme").exists());
+    assert!(
+        bundle::state(&db)
+            .await
+            .unwrap()
+            .deleted
+            .contains("theme:fake-theme")
+    );
+    let restored = bundle::restore(&db, &themes, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    assert!(restored.is_empty(), "{restored:?}");
+    assert!(!themes.join("fake-theme").exists());
+
+    // The Themes screen's Delete asks the owner first: the action requires a confirmation.
+    let resource = themes_resource(&themes, "Themes");
+    let delete = resource
+        .row_actions
+        .iter()
+        .find(|action| action.name() == "delete")
+        .expect("the Themes screen has a Delete action");
+    assert!(
+        delete.confirmation().is_some(),
+        "the Delete action asks for a confirmation"
+    );
+    db.close().await;
+}

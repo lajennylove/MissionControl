@@ -69,7 +69,7 @@ use super::managers::{list, not_found, page_of};
 use super::settings::refused_save;
 use super::{ScreenCaps, navigation};
 use crate::content::{MetaError, get_option, set_option};
-use crate::front::{DEFAULT_THEME, load_active_theme};
+use crate::front::{DEFAULT_THEME, is_theme_slug, load_active_theme};
 use crate::theme::{
     INACTIVE_AREA, MAX_RECENT_POSTS, Theme, WIDGET_TYPES, WidgetError, delete_widget, load_theme,
     move_orphaned_widgets, save_widget, set_sidebar_widgets, sidebars_widgets, split_widget_id,
@@ -246,6 +246,76 @@ impl std::fmt::Display for ActivateError {
 
 impl std::error::Error for ActivateError {}
 
+/// Why [`delete_theme`] refused or failed.
+#[derive(Debug)]
+pub enum DeleteThemeError {
+    /// No theme with this slug is in the themes folder.
+    NotInstalled,
+    /// The active theme: activate another theme first. WordPress refuses it too.
+    Active,
+    /// The default theme, which is never deleted (WordPress's `WP_DEFAULT_THEME`).
+    Default,
+    /// The database refused a query.
+    Database(Error),
+    /// The deletion could not be recorded, so the theme is kept.
+    Record(String),
+    /// The folder could not be removed. The theme is recorded as deleted, so it is not restored.
+    Io(String),
+}
+
+impl std::fmt::Display for DeleteThemeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInstalled => f.write_str("That theme is not installed."),
+            Self::Active => {
+                f.write_str("The active theme cannot be deleted. Activate another theme first.")
+            }
+            Self::Default => f.write_str("The default theme cannot be deleted."),
+            Self::Database(e) => e.fmt(f),
+            Self::Record(e) => write!(f, "The theme could not be recorded as deleted: {e}"),
+            Self::Io(e) => write!(f, "The theme's folder could not be removed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for DeleteThemeError {}
+
+/// Deletes the inactive theme `slug` of `themes_dir`, as WordPress's Delete theme does: the
+/// active theme and the default theme are refused. The deletion is recorded first (see
+/// [`crate::bundle`]), so a bundled theme the owner deleted is never restored at start-up, and
+/// then the folder is removed. The caller asks the owner to confirm first.
+///
+/// # Errors
+///
+/// [`DeleteThemeError`]: not installed, active, default, or a database, record or file-system
+/// failure. A theme whose record failed is kept.
+pub async fn delete_theme(
+    db: &Database,
+    themes_dir: &Path,
+    slug: &str,
+) -> Result<(), DeleteThemeError> {
+    let folder = themes_dir.join(slug);
+    let is_folder = folder.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+    if !is_theme_slug(slug) || !is_folder {
+        return Err(DeleteThemeError::NotInstalled);
+    }
+    if slug == DEFAULT_THEME {
+        return Err(DeleteThemeError::Default);
+    }
+    if active_theme_slug(db)
+        .await
+        .map_err(DeleteThemeError::Database)?
+        == slug
+    {
+        return Err(DeleteThemeError::Active);
+    }
+    crate::bundle::record_deleted(db, "theme", slug)
+        .await
+        .map_err(|e| DeleteThemeError::Record(e.to_string()))?;
+    std::fs::remove_dir_all(&folder).map_err(|e| DeleteThemeError::Io(e.to_string()))?;
+    Ok(())
+}
+
 /// Makes the theme `slug` of `themes_dir` the site's front theme, as WordPress's `switch_theme`
 /// does: the `stylesheet` option is the theme's slug and the `template` option its parent's (its
 /// own slug for a theme without a parent). No other option and no user setting changes, so the
@@ -326,6 +396,7 @@ fn column(key: &str, label: &str, sortable: bool, searchable: bool) -> ColumnDef
 /// `label` in the sidebar (see [`themes_label`], kept current by [`refresh_themes_label`]).
 pub fn themes_resource(themes_dir: &Path, label: &str) -> RuntimeResource {
     let activate_dir = Arc::new(themes_dir.to_path_buf());
+    let delete_dir = Arc::clone(&activate_dir);
     let mut resource = RuntimeResource::new(THEMES, "Themes", "Theme", ThemesData::new(themes_dir))
         .record_route_key_name(T_SLUG)
         // A theme's page shows its details and has no Save.
@@ -351,6 +422,36 @@ pub fn themes_resource(themes_dir: &Path, label: &str) -> RuntimeResource {
                     })
                 })
                 .success_notification_title("New theme activated."),
+        )
+        // WordPress's Delete theme: an inactive theme only, after the owner confirms. The
+        // default theme and the active one have no Delete button; the action refuses them too.
+        .row_action(
+            RowAction::make("delete")
+                .label("Delete")
+                .requires_confirmation()
+                .modal_description(
+                    "Delete this theme's files? The theme will not come back at start-up. This \
+                     cannot be undone.",
+                )
+                .hidden(|row| {
+                    row.get(T_ACTIVE) == Some(&Value::Bool(true))
+                        || row.get(T_SLUG).and_then(Value::as_str) == Some(DEFAULT_THEME)
+                })
+                .action(move |db, _user, _id, record| {
+                    let themes_dir = Arc::clone(&delete_dir);
+                    Box::pin(async move {
+                        let slug = record
+                            .get(T_SLUG)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        match delete_theme(db, &themes_dir, slug).await {
+                            Ok(()) => Ok(Ok(())),
+                            Err(DeleteThemeError::Database(e)) => Err(e),
+                            Err(other) => Ok(Err(other.to_string())),
+                        }
+                    })
+                })
+                .success_notification_title("Theme deleted."),
         )
         .badge(COL_T_STATUS);
     resource.fields = vec![
