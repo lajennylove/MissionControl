@@ -104,6 +104,7 @@ async fn page(frontend: &Frontend, path: &str) -> String {
     match frontend.respond(path, "").await.expect("renders") {
         Response::Page { html, .. } => html,
         Response::Redirect { location, .. } => panic!("a redirect to {location}"),
+        Response::Feed { .. } => panic!("a feed"),
     }
 }
 
@@ -327,6 +328,7 @@ async fn mc_template_redirect_sends_a_visitor_elsewhere_before_the_page_is_chose
             assert_eq!((location.as_str(), status), ("/hello/", 301));
         }
         Response::Page { html, .. } => panic!("a page: {html}"),
+        Response::Feed { .. } => panic!("a feed"),
     }
     // Another path renders as usual.
     assert!(

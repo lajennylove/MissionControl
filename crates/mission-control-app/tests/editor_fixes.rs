@@ -483,11 +483,18 @@ async fn a_post_types_archive_follows_its_has_archive_option() {
         assert!(html.contains("A with_archive item"), "{uri}: {html}");
     }
     // Off: no archive, by either address.
-    for uri in ["/?post_type=without_archive", "/without_archive/"] {
-        let (status, html) = fetch(&client, uri).await;
-        assert_eq!(status, Status::NotFound, "{uri}: {html}");
-        assert!(!html.contains("A without_archive item"), "{uri}");
-    }
+    let (status, html) = fetch(&client, "/?post_type=without_archive").await;
+    assert_eq!(status, Status::NotFound, "{html}");
+    assert!(!html.contains("A without_archive item"));
+    // The path is not an archive either. It is a 404 that WordPress's guess
+    // (`redirect_guess_404_permalink`) sends to the post whose slug starts with the name, so it
+    // is a 301 to the item, not a list.
+    let response = client.get("/without_archive/").dispatch().await;
+    assert_eq!(response.status(), Status::MovedPermanently);
+    assert_eq!(
+        response.headers().get_one("Location"),
+        Some("/without_archive/without_archive-item/")
+    );
     // The single of a type with no archive is still served.
     let (status, html) = fetch(&client, "/without_archive/without_archive-item/").await;
     assert_eq!(status, Status::Ok, "{html}");

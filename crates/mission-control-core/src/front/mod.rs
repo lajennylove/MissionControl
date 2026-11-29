@@ -10,10 +10,12 @@
 //! }
 //! ```
 
+mod feed;
 mod helpers;
 mod render;
 mod route;
 
+pub use feed::RSS2_CONTENT_TYPE;
 pub use helpers::{
     DEFAULT_TITLE_SEPARATOR, HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class,
     mc_body_open, mc_document_title, mc_footer, mc_head, mc_post_class, mc_the_content,
@@ -26,8 +28,8 @@ pub use render::{
 pub(crate) use render::{Options, featured_image, local, trim_excerpt};
 pub use route::{
     Archive, ArchiveRules, MAX_POSTS_PER_PAGE, MainQuery, Query, Resolved, TaxonomyRule,
-    author_link, post_links, query_posts, resolve, resolve_with_archives, term_links,
-    term_links_with,
+    author_link, canonical_slash, post_links, query_posts, resolve, resolve_with_archives,
+    term_links, term_links_with,
 };
 pub(crate) use route::{
     NON_PUBLIC_TYPES, SearchTerm, decode, escape_like, search_terms, visitor_readable,

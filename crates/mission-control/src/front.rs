@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ignite_panel::AdminUser;
-use mission_control_core::front::{Frontend, Query, Response};
+use mission_control_core::front::{Frontend, Query, RSS2_CONTENT_TYPE, Response};
 use mission_control_core::rest::discovery;
 use orbit_orm::Database;
 
@@ -13,7 +13,7 @@ use crate::admin::{App, may_preview};
 use rocket::http::uri::Origin;
 use rocket::http::{ContentType, Header, Status};
 use rocket::request::{FromRequest, Outcome};
-use rocket::response::content::RawHtml;
+use rocket::response::content::{RawHtml, RawXml};
 use rocket::response::{self, Redirect, Responder};
 use rocket::{Request, Route, State};
 
@@ -72,6 +72,11 @@ impl<'r> Responder<'r, 'static> for Page {
                 }
                 Ok(response)
             }
+            Response::Feed { body } => {
+                let mut response = RawXml(body).respond_to(request)?;
+                response.set_header(Header::new("Content-Type", RSS2_CONTENT_TYPE));
+                Ok(response)
+            }
             Response::Redirect { location, status } => match status {
                 302 => Redirect::found(location),
                 _ => Redirect::moved(location),
@@ -101,6 +106,7 @@ async fn front(
         Ok(response) => {
             // Not worth failing a page for: without the home option the header is left out.
             let api = match &response {
+                Response::Feed { .. } | Response::Redirect { .. } => None,
                 Response::Page { .. } => match discovery::home_address(db).await {
                     Ok(home) => Some(discovery::index_url(&home)),
                     Err(e) => {
@@ -108,7 +114,6 @@ async fn front(
                         None
                     }
                 },
-                Response::Redirect { .. } => None,
             };
             Ok(Page {
                 response,

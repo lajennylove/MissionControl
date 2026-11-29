@@ -272,7 +272,14 @@ async fn a_child_page_resolves_by_its_full_path() {
             Resolved::Page(people.clone())
         );
         assert_eq!(get(db, &s, "/team-2").await, Resolved::Page(other.clone()));
-        assert_eq!(get(db, &s, "/team/").await, Resolved::NotFound, "{s}");
+        // The 404 guess (`redirect_guess_404_permalink`) finds the page whose slug starts with
+        // the name, whatever its parents.
+        let slash = if s.uses_trailing_slash() { "/" } else { "" };
+        assert_eq!(
+            get(db, &s, "/team/").await,
+            redirect(&format!("/about/people/team{slash}")),
+            "{s}"
+        );
         assert_eq!(get(db, &s, "/about/team/").await, Resolved::NotFound);
         assert_eq!(get(db, &s, "/people/team/").await, Resolved::NotFound);
     }
@@ -331,8 +338,9 @@ async fn category_and_tag_archives_resolve_by_their_bases() {
         get(db, &s, "/category/local/page/2/").await,
         redirect("/category/news/local/page/2/")
     );
+    // The category's id is a redirect to its link (`redirect_canonical`).
     let cat = format!("/?cat={}", news.term_id);
-    assert_eq!(get(db, &s, &cat).await, category(&news, 1));
+    assert_eq!(get(db, &s, &cat).await, redirect("/category/news/"));
 
     // Ten posts a page: page 2 of a category with two posts is empty, so not found.
     assert_eq!(
@@ -360,10 +368,8 @@ async fn category_and_tag_archives_resolve_by_their_bases() {
         archive(Archive::Tag(quiet.clone()), 1)
     );
     assert_eq!(get(db, &s, "/tag/nope/").await, Resolved::NotFound);
-    assert_eq!(
-        get(db, &s, "/?tag=rust").await,
-        archive(Archive::Tag(rust.clone()), 1)
-    );
+    // The query form is a redirect to the link (`redirect_canonical`).
+    assert_eq!(get(db, &s, "/?tag=rust").await, redirect("/tag/rust/"));
 
     // The numeric structure puts the bases under its front, `/archives/`.
     let numeric = PermalinkStructure::numeric();
@@ -946,8 +952,6 @@ async fn case_and_trailing_space_variants_do_not_match() {
             "/?post_type=WP_Template&name=tpl",
             "/?post_type=wp_template%20&name=tpl",
             "/?post_type=%20wp_template&name=tpl",
-            "/?post_type=Book&name=dune",
-            "/?post_type=book%20&name=dune",
             "/?name=Hello-World",
             "/?name=hello-world%20",
             "/?name=Old-Name",
@@ -956,6 +960,20 @@ async fn case_and_trailing_space_variants_do_not_match() {
             "/?book=dune%20",
         ] {
             assert_eq!(get(db, s, url).await, Resolved::NotFound, "{s}: {url}");
+        }
+        // The post type is dropped, so the name `dune` is a 404 that the guess
+        // (`redirect_guess_404_permalink`) sends to the book, whatever type the request named.
+        for url in [
+            "/?post_type=Book&name=dune",
+            "/?post_type=book%20&name=dune",
+        ] {
+            assert!(
+                matches!(
+                    get(db, s, url).await,
+                    Resolved::Redirect { status: 301, .. }
+                ),
+                "{s}: {url}"
+            );
         }
         assert_eq!(
             get(db, s, &format!("/?p={}&post_type=WP_TEMPLATE", template.id)).await,

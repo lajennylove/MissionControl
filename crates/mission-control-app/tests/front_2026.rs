@@ -677,19 +677,36 @@ async fn category_and_tag_archives_resolve_at_their_wordpress_urls() {
     site.post("post", "Elsewhere", "elsewhere", 6).await;
     let client = site.client(Vec::new()).await;
 
-    for (uri, heading) in [
-        ("/category/launches/", "Category: Launches"),
-        ("/?category_name=launches", "Category: Launches"),
-        ("/?cat=2", "Category: Launches"),
-        ("/tag/liftoff/", "Tag: liftoff"),
-        ("/?tag=liftoff", "Tag: liftoff"),
+    // The pretty links list the posts; the query forms are a 301 to them
+    // (`redirect_canonical`), where the same archive answers.
+    for (uri, pretty, heading) in [
+        ("/category/launches/", None, "Category: Launches"),
+        (
+            "/?category_name=launches",
+            Some("/category/launches/"),
+            "Category: Launches",
+        ),
+        ("/?cat=2", Some("/category/launches/"), "Category: Launches"),
+        ("/tag/liftoff/", None, "Tag: liftoff"),
+        ("/?tag=liftoff", Some("/tag/liftoff/"), "Tag: liftoff"),
     ] {
-        let (status, body) = get(&client, uri).await;
-        // `?cat=2` is the first category made after Uncategorized (id 1) when the install
-        // made one; skip the id form when the ids differ.
-        if uri == "/?cat=2" && status != Status::Ok {
-            continue;
+        let mut target = uri.to_owned();
+        if let Some(pretty) = pretty {
+            let response = client.get(uri.to_owned()).dispatch().await;
+            // `?cat=2` is the first category made after Uncategorized (id 1) when the install
+            // made one; skip the id form when the ids differ.
+            if uri == "/?cat=2" && response.status() != Status::MovedPermanently {
+                continue;
+            }
+            assert_eq!(response.status(), Status::MovedPermanently, "{uri}");
+            assert_eq!(
+                response.headers().get_one("Location"),
+                Some(pretty),
+                "{uri}"
+            );
+            target = pretty.to_owned();
         }
+        let (status, body) = get(&client, &target).await;
         assert_eq!(status, Status::Ok, "{uri}: {body}");
         let page = main_of(&body);
         assert!(page.contains(heading), "{uri}: {page}");

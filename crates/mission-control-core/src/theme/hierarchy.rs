@@ -52,7 +52,7 @@ pub fn templates_for(resolved: &Resolved, page_template: Option<&str>) -> Vec<St
     let custom = page_template.and_then(custom_template_name);
     let custom = custom.as_deref();
     match resolved {
-        Resolved::Redirect { .. } => return names,
+        Resolved::Redirect { .. } | Resolved::Feed { .. } => return names,
         Resolved::NotFound => names.push("404".to_owned()),
         Resolved::Search { .. } => names.push("search".to_owned()),
         Resolved::FrontPage { page, .. } => {

@@ -465,7 +465,9 @@ pub async fn build(request: &Request<'_>) -> Result<Breadcrumbs, Error> {
     let db = request.db;
     // The items after Home, and the current page's name.
     let (items, current): (Vec<Item>, String) = match request.resolved {
-        Resolved::FrontPage { .. } | Resolved::Redirect { .. } => return Ok(none),
+        Resolved::FrontPage { .. } | Resolved::Redirect { .. } | Resolved::Feed { .. } => {
+            return Ok(none);
+        }
         Resolved::Home { page, .. } => (Vec::new(), page.title.clone()),
         Resolved::Search { terms, .. } => (
             Vec::new(),
