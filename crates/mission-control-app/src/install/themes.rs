@@ -44,9 +44,26 @@ pub fn copy_missing(themes_dir: &Path) -> io::Result<Vec<String>> {
             fs::write(file, bytes)?;
         }
         fs::rename(&partial, &target)?;
+        log::info!(
+            "Copied the bundled theme `{slug}` into {}.",
+            themes_dir.display()
+        );
         copied.push(slug.to_owned());
     }
     Ok(copied)
+}
+
+/// The start-up repair: copies in any bundled theme the install's `themes/` folder is missing,
+/// as [`copy_missing`] does (a theme folder that exists is never touched). This is how an install
+/// made before the installer shipped its themes gets them. A failure is logged and does not stop
+/// the start: the front end then falls back to the default theme, or stops with its own error.
+pub fn restore_at_start(themes_dir: &Path) {
+    if let Err(e) = copy_missing(themes_dir) {
+        log::error!(
+            "The bundled themes could not be copied into {}: {e}",
+            themes_dir.display()
+        );
+    }
 }
 
 /// One bundled file: its path inside the theme folder, and its bytes.

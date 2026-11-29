@@ -69,7 +69,11 @@ fn check_secret_key(key: Option<String>) -> Result<(), &'static str> {
 async fn run(hook: test_hook::Hook) {
     let handle = RestartHandle::new();
     let rocket = match Mode::from_environment() {
-        Ok(Mode::Normal(config)) => mission_control::rocket(config),
+        Ok(Mode::Normal(config)) => {
+            // The bundled themes the install is missing, before the front end loads its theme.
+            mission_control_app::install::themes::restore_at_start(&config.themes_dir);
+            mission_control::rocket(config)
+        }
         Ok(Mode::Setup) => {
             test_hook::attach(hook, setup_rocket_with_restart(".", &handle), &handle)
         }

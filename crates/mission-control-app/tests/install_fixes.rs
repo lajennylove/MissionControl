@@ -340,3 +340,81 @@ async fn a_theme_without_a_manifest_stops_start_up_with_an_error() {
     };
     assert!(error.contains("fairing"), "{error}");
 }
+
+#[rocket::async_test]
+async fn an_install_without_its_themes_folder_gets_them_at_start_up() {
+    // An install made before the installer shipped its themes has no `themes/` folder. The
+    // start-up repair copies the bundled themes in, and the front end then serves.
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Old Site").await;
+    std::fs::remove_dir_all(dir.path().join("themes")).unwrap();
+    mission_control_app::install::themes::restore_at_start(&config.themes_dir);
+    for slug in ["twentytwentysix", "default"] {
+        assert!(
+            dir.path()
+                .join("themes")
+                .join(slug)
+                .join("theme.toml")
+                .is_file(),
+            "the start-up repair restored the {slug} theme"
+        );
+    }
+    let client = installed_app(config).await;
+    let (status, body) = get(&client, "/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
+
+#[rocket::async_test]
+async fn a_theme_folder_that_exists_is_never_touched_at_start_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Owner Site").await;
+    let themes = dir.path().join("themes");
+    std::fs::write(
+        themes.join("twentytwentysix").join("owner-marker.txt"),
+        "keep me",
+    )
+    .unwrap();
+    std::fs::write(
+        themes.join("twentytwentysix").join("theme.toml"),
+        "name = \"Owner\"\n",
+    )
+    .unwrap();
+    // A bundled theme that is missing is restored; the existing one is left as it is.
+    std::fs::remove_dir_all(themes.join("default")).unwrap();
+    mission_control_app::install::themes::restore_at_start(&config.themes_dir);
+    assert_eq!(
+        std::fs::read_to_string(themes.join("twentytwentysix").join("owner-marker.txt")).unwrap(),
+        "keep me"
+    );
+    assert_eq!(
+        std::fs::read_to_string(themes.join("twentytwentysix").join("theme.toml")).unwrap(),
+        "name = \"Owner\"\n"
+    );
+    assert!(themes.join("default").join("theme.toml").is_file());
+}
+
+#[rocket::async_test]
+async fn a_missing_active_theme_falls_back_to_the_default_and_is_saved_as_it() {
+    // The saved theme's folder is gone. As WordPress's validate_current_theme does, the front
+    // end serves the bundled default (no panic), and the saved theme is switched to it.
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Fallback Site").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    set_option(&db, "stylesheet", &json!("missing-theme"))
+        .await
+        .unwrap();
+    db.close().await;
+
+    let client = installed_app(config.clone()).await;
+    let (status, body) = get(&client, "/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body.contains("<html"), "{body}");
+
+    let db = Database::connect(&config.database_url).await.unwrap();
+    assert_eq!(
+        get_option(&db, "stylesheet").await.unwrap(),
+        Some(json!("twentytwentysix")),
+        "the saved theme is the default now"
+    );
+    db.close().await;
+}

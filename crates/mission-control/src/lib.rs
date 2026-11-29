@@ -357,6 +357,38 @@ impl Types {
     }
 }
 
+/// Keeps the saved front theme (the `stylesheet` option) in step with the theme that loaded.
+///
+/// When the saved theme could not be loaded, [`load_active_theme`] serves the default theme. As
+/// WordPress's `validate_current_theme` does, the saved theme is then switched to the default, so
+/// the Themes screen and the front end agree. A saved theme that loads is never changed.
+async fn keep_saved_theme_usable(db: &Database, theme: &mission_control_core::theme::Theme) {
+    let saved = match mission_control_core::admin::active_theme_slug(db).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            log::error!("The saved theme could not be read: {e}");
+            return;
+        }
+    };
+    if saved == theme.slug() {
+        return;
+    }
+    log::warn!(
+        "The saved theme `{saved}` is not usable, so the `{}` theme is used and saved as the \
+         site's theme.",
+        theme.slug()
+    );
+    if let Err(e) = mission_control_core::content::set_option(
+        db,
+        "stylesheet",
+        &serde_json::json!(theme.slug()),
+    )
+    .await
+    {
+        log::error!("The site's theme could not be saved as `{}`: {e}", theme.slug());
+    }
+}
+
 /// Opens the database, loads the stored type definitions and the active theme, and mounts the
 /// public site. The result is what `AdHoc::try_on_ignite` takes: the app to go on with, or back
 /// on failure.
@@ -419,6 +451,7 @@ async fn ignite(
             return Err(rocket);
         }
     };
+    keep_saved_theme_usable(&db, &theme).await;
     // The admin, with the stored and the plugins' post types. Ignite registers its own 401 and
     // 500 catchers at `/`; without the panel, the REST catchers take those too.
     // The Media settings' sizes (Task 6.5), on every database: uploads are resized to them.
