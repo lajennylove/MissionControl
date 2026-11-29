@@ -4,10 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ $document_title }}</title>
-    @if ($site.description)
-    <meta name="description" content="{{ $site.description }}">
-    @endif
-    {{-- wp_head: the robots tag, the global styles from theme.json (the --wp--preset--*
+    {{-- wp_head: the robots tag, the meta description, the canonical link, the Open Graph and
+         Twitter tags (SEO), the global styles from theme.json (the --wp--preset--*
          variables and the has-* classes), the fonts, and the built CSS and JavaScript. --}}
     {!! $head !!}
     @include('partials.styles')

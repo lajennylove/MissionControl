@@ -4,10 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ $document_title }}</title>
-    @if ($site.description)
-    <meta name="description" content="{{ $site.description }}">
-    @endif
-    {{-- The theme's built CSS and JavaScript, when built (WordPress's wp_head). --}}
+    {{-- wp_head: the robots tag, the meta description, the canonical link, the Open Graph and
+         Twitter tags (SEO), and the theme's built CSS and JavaScript, when built. --}}
     {!! $head !!}
     @stack('head')
   </head>
