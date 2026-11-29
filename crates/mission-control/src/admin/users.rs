@@ -869,7 +869,8 @@ const OTHER_CAPABILITIES: &str = "Other capabilities";
 /// offers stays, checked when it was selected; `do_not_allow`, which WordPress never grants, is
 /// not offered. A page without the select is returned as it is.
 fn with_capability_groups(html: &str) -> String {
-    const SELECT: &str = "<select class=\"ig-input min-h-32\" id=\"abilities\" name=\"abilities[]\" multiple>";
+    const SELECT: &str =
+        "<select class=\"ig-input min-h-32\" id=\"abilities\" name=\"abilities[]\" multiple>";
     let Some(start) = html.find(SELECT) else {
         return html.to_owned();
     };
@@ -921,7 +922,11 @@ fn with_capability_groups(html: &str) -> String {
         .collect();
     group(OTHER_CAPABILITIES, others);
     out.push_str("</div>");
-    format!("{}{out}{}", &html[..start], &html[end + "</select>".len()..])
+    format!(
+        "{}{out}{}",
+        &html[..start],
+        &html[end + "</select>".len()..]
+    )
 }
 
 /// The Edit User form with the username read only and WordPress's note under it, as
@@ -971,10 +976,7 @@ impl Fairing for UserFormViews {
         let path = request.uri().path().as_str();
         if (path == roles || path.starts_with(&format!("{roles}/")))
             && matches!(request.method(), Method::Get | Method::Post)
-            && matches!(
-                response.status(),
-                Status::Ok | Status::UnprocessableEntity
-            )
+            && matches!(response.status(), Status::Ok | Status::UnprocessableEntity)
             && response.content_type() == Some(ContentType::HTML)
         {
             let Ok(html) = response.body_mut().to_string().await else {

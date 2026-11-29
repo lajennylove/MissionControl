@@ -1019,7 +1019,8 @@ fn with_wordpress_messages(html: &str) -> String {
 
 /// The value of the text input `name` of `html`, as the page shows it back (unescaped).
 fn echoed_value(html: &str, name: &str) -> Option<String> {
-    let at = html.find(&format!("name=\"{name}\" type=\"text\""))
+    let at = html
+        .find(&format!("name=\"{name}\" type=\"text\""))
         .or_else(|| html.find(&format!("name=\"{name}\"")))?;
     let tag = &html[at..at + html[at..].find('>')?];
     let value = &tag[tag.find("value=\"")? + "value=\"".len()..];

@@ -268,7 +268,10 @@ impl fmt::Display for DefinitionError {
                 write!(f, "invalid {what} slug `{slug}`: {reason}")
             }
             Self::ReservedSlug { what, slug } => {
-                write!(f, "the {what} slug `{slug}` is reserved by WordPress or by the admin")
+                write!(
+                    f,
+                    "the {what} slug `{slug}` is reserved by WordPress or by the admin"
+                )
             }
             Self::InvalidKey { key, prefix } => {
                 write!(
