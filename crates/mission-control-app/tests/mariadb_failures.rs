@@ -65,7 +65,7 @@ async fn the_lists_have_bulk_actions_and_users_have_no_row_role_links(
 
 /// E04: the media details panel always shows the Title, Alternative Text, Caption and Description
 /// rows (the grid script builds the panel, for both admin themes).
-async fn the_media_details_panel_always_shows_the_text_rows(client: &Client, db: &Database) {
+async fn the_media_details_panel_always_shows_the_text_rows(client: &Client, _db: &Database) {
     let (status, script) = get(client, "/mc-includes/js/media-grid.js").await;
     assert_eq!(status, Status::Ok, "{script}");
     for row in [
