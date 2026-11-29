@@ -146,6 +146,16 @@ fn setting<'a>(values: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 /// Whether an environment variable is set (its value is never read out).
+/// The secrets the mailer needs now. SMTP needs its password only with a user name: a server with
+/// no login (a relay on the local network) needs none.
+fn needed_secrets(mailer: Option<&str>, values: &[(String, String)]) -> &'static [&'static str] {
+    match mailer {
+        Some("smtp") if setting(values, "MAIL_USERNAME").is_none() => &[],
+        Some(m) => mail_settings::secrets_of(m),
+        None => &[],
+    }
+}
+
 fn secret_set(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.trim().is_empty())
 }
@@ -223,8 +233,8 @@ fn settings_form(token: &str, values: &[(String, String)]) -> String {
 }
 
 /// The secrets the chosen mailer reads from `.env`: set or not set, by name.
-fn secrets_table(mailer: Option<&str>) -> String {
-    let names = mailer.map(mail_settings::secrets_of).unwrap_or(&[]);
+fn secrets_table(mailer: Option<&str>, values: &[(String, String)]) -> String {
+    let names = needed_secrets(mailer, values);
     if names.is_empty() {
         return "<p class=\"muted\">Choose a mailer to see the secrets it needs.</p>".to_owned();
     }
@@ -425,7 +435,7 @@ async fn main_section(db: &Database, values: &[(String, String)], token: &str) -
          <p><button type=\"submit\">Send the test email</button></p></form>\
          <h2>Log</h2>{log}",
         settings = settings_form(token, values),
-        secrets = secrets_table(mailer),
+        secrets = secrets_table(mailer, values),
         g = if gmail {
             "<span class=\"good\">connected</span>"
         } else {
@@ -481,11 +491,7 @@ async fn setup_section(
     token: &str,
 ) -> String {
     let mailer = setting(values, "MAIL_MAILER");
-    let secrets_ok = mailer
-        .map(mail_settings::secrets_of)
-        .unwrap_or(&[])
-        .iter()
-        .all(|n| secret_set(n));
+    let secrets_ok = needed_secrets(mailer, values).iter().all(|n| secret_set(n));
     let connected = match mailer {
         Some("gmail") => setting(values, "GMAIL_REFRESH_TOKEN").is_some(),
         Some("outlook") => setting(values, "OUTLOOK_REFRESH_TOKEN").is_some(),
@@ -574,7 +580,7 @@ async fn setup_section(
                 }
             }
             4 => {
-                form.push_str(&secrets_table(mailer));
+                form.push_str(&secrets_table(mailer, values));
                 if matches!(mailer, Some("gmail" | "outlook")) {
                     let slug = mailer.unwrap_or("gmail");
                     form.push_str(&format!(
@@ -655,7 +661,7 @@ async fn diagnostics_section(db: &Database, values: &[(String, String)]) -> Stri
         from_ok,
         "The From address is set and valid (MAIL_FROM_ADDRESS).".into(),
     ));
-    for name in mailer.map(mail_settings::secrets_of).unwrap_or(&[]) {
+    for name in needed_secrets(mailer, values) {
         checks.push((
             secret_set(name),
             format!("The secret {name} is set in .env."),

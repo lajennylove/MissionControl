@@ -75,8 +75,13 @@ fn the_settings_are_checked_then_saved_as_options() {
         );
         let (_, html) = get(&client, "/mc-admin/mail").await;
         assert!(html.contains("smtp.example.test"));
-        // The secret is named as not set (no .env in the test), and its value is never shown.
-        assert!(html.contains("MAIL_PASSWORD") || html.contains("not set"));
+        // SMTP with no user name needs no password: the secret is not asked for.
+        assert!(!html.contains("MAIL_PASSWORD"));
+        // With a user name, the password is named (its value is never shown).
+        let t = token(&client).await;
+        post(&client, "/mc-admin/mail/settings", &[("_token", &t), ("MAIL_MAILER", "smtp"), ("MAIL_USERNAME", "ada")]).await;
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(html.contains("MAIL_PASSWORD"), "a user name needs the password");
     });
 }
 
