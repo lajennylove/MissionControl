@@ -292,7 +292,7 @@ pub(crate) fn admin_mode(config: &Config, _db: &Database) -> AdminMode {
 /// `IGNITE_APP_URL` that is not valid, or no valid `IGNITE_SECRET_KEY` in a release build.
 pub(crate) async fn mount_panel(
     rocket: Rocket<Build>,
-    db: &Database,
+    db: &Arc<Database>,
     registry: Arc<Registry>,
     theme: &Theme,
     themes_dir: &std::path::Path,
@@ -334,6 +334,7 @@ pub(crate) async fn mount_panel(
                 .state::<Arc<mission_control_core::hooks::Hooks>>()
                 .cloned()
                 .unwrap_or_default(),
+            Arc::clone(db),
         ))
         .brand_logo(BRAND_LOGO)
         .dark_mode_brand_logo(BRAND_LOGO_DARK)

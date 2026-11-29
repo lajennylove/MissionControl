@@ -12,14 +12,22 @@ use mission_control_core::migrations::migrator;
 use mission_control_core::plugins::{Manifest, PluginHost};
 use mission_control_testing::{create_users_table, database};
 
+/// A migrated test database: `mc_send_mail` writes its log there.
+async fn with_log() -> mission_control_testing::TestDatabase {
+    let test = database().await;
+    migrator().unwrap().run(test.db()).await.unwrap();
+    test
+}
+
 fn message() -> MailMessage {
     MailMessage::text("ann@example.test", "Hello", "Hi Ann.")
 }
 
 #[tokio::test]
 async fn with_no_transport_the_mail_is_refused_with_a_clear_message() {
+    let db = with_log().await;
     let hooks = Hooks::new();
-    let error = mc_send_mail(&hooks, message()).await.unwrap_err();
+    let error = mc_send_mail(db.db(), &hooks, message()).await.unwrap_err();
     assert_eq!(error, MailError::NoTransport);
     assert_eq!(
         error.to_string(),
@@ -30,6 +38,7 @@ async fn with_no_transport_the_mail_is_refused_with_a_clear_message() {
 
 #[tokio::test]
 async fn a_transport_that_answers_with_an_id_has_sent_the_mail() {
+    let db = with_log().await;
     let hooks = Hooks::new();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
@@ -43,26 +52,30 @@ async fn a_transport_that_answers_with_an_id_has_sent_the_mail() {
             t
         },
     );
-    let id = mc_send_mail(&hooks, message()).await.expect("sent");
+    let id = mc_send_mail(db.db(), &hooks, message())
+        .await
+        .expect("sent");
     assert_eq!(id, "fake-1");
     assert_eq!(seen.lock().unwrap().as_slice(), [message()]);
 }
 
 #[tokio::test]
 async fn a_transport_that_fails_gives_its_message() {
+    let db = with_log().await;
     let hooks = Hooks::new();
     hooks.add_filter(MAIL_TRANSPORT, DEFAULT_PRIORITY, Owner::Core, |mut t| {
         t.error = Some("The mail service is down.".to_owned());
         t
     });
     assert_eq!(
-        mc_send_mail(&hooks, message()).await.unwrap_err(),
+        mc_send_mail(db.db(), &hooks, message()).await.unwrap_err(),
         MailError::Failed("The mail service is down.".to_owned())
     );
 }
 
 #[tokio::test]
 async fn a_message_that_cannot_be_sent_is_refused_before_any_transport() {
+    let db = with_log().await;
     let hooks = Hooks::new();
     let called = Arc::new(Mutex::new(0));
     let count = Arc::clone(&called);
@@ -86,7 +99,7 @@ async fn a_message_that_cannot_be_sent_is_refused_before_any_transport() {
     bad_address.to = vec!["not-an-address".to_owned()];
     for bad in [no_recipient, injected, no_body, bad_address] {
         assert!(matches!(
-            mc_send_mail(&hooks, bad).await,
+            mc_send_mail(db.db(), &hooks, bad).await,
             Err(MailError::Invalid(_))
         ));
     }
@@ -95,6 +108,7 @@ async fn a_message_that_cannot_be_sent_is_refused_before_any_transport() {
 
 #[tokio::test]
 async fn the_mc_mail_filter_may_change_the_message_first() {
+    let db = with_log().await;
     let hooks = Hooks::new();
     hooks.add_filter(MAIL, DEFAULT_PRIORITY, Owner::Core, |mut m| {
         m.subject = format!("[Site] {}", m.subject);
@@ -112,7 +126,7 @@ async fn the_mc_mail_filter_may_change_the_message_first() {
             t
         },
     );
-    mc_send_mail(&hooks, message()).await.unwrap();
+    mc_send_mail(db.db(), &hooks, message()).await.unwrap();
     assert_eq!(*subject.lock().unwrap(), "[Site] Hello");
 }
 
@@ -131,6 +145,7 @@ fn manifest(slug: &str) -> Manifest {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
+    let db = with_log().await;
     let test = database().await;
     create_users_table(test.db()).await;
     migrator().unwrap().run(test.db()).await.unwrap();
@@ -142,12 +157,15 @@ async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
         .unwrap();
     ok.init().unwrap();
     assert_eq!(MC_MAIL_TRANSPORT, MAIL_TRANSPORT.name());
-    assert_eq!(mc_send_mail(&hooks, message()).await.unwrap(), "wat-mail-1");
+    assert_eq!(
+        mc_send_mail(db.db(), &hooks, message()).await.unwrap(),
+        "wat-mail-1"
+    );
 
     // Deactivated, the plugin no longer answers: the mail is refused again.
     ok.remove_hooks();
     assert_eq!(
-        mc_send_mail(&hooks, message()).await.unwrap_err(),
+        mc_send_mail(db.db(), &hooks, message()).await.unwrap_err(),
         MailError::NoTransport
     );
 
@@ -159,7 +177,33 @@ async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
         .unwrap();
     failing.init().unwrap();
     assert_eq!(
-        mc_send_mail(&hooks, message()).await.unwrap_err(),
+        mc_send_mail(db.db(), &hooks, message()).await.unwrap_err(),
         MailError::Failed("The mail service refused the key.".to_owned())
     );
+}
+
+#[tokio::test]
+async fn every_attempt_is_logged_sent_or_failed() {
+    use mission_control_core::mail_log::recent;
+    let db = with_log().await;
+    // No transport: the attempt is refused and logged as failed.
+    let hooks = Hooks::new();
+    let _ = mc_send_mail(db.db(), &hooks, message()).await;
+    let rows = recent(db.db(), 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "failed");
+    assert_eq!(rows[0].recipients, "ann@example.test");
+    assert!(rows[0].error.as_deref().unwrap_or("").contains("No mail transport"));
+    // A transport that answers with an id: the attempt is logged as sent with that id.
+    let hooks = Hooks::new();
+    hooks.add_filter(MAIL_TRANSPORT, DEFAULT_PRIORITY, Owner::Core, |mut t| {
+        t.id = Some("provider-49".into());
+        t
+    });
+    let id = mc_send_mail(db.db(), &hooks, message()).await.unwrap();
+    assert_eq!(id, "provider-49");
+    let rows = recent(db.db(), 10).await.unwrap();
+    assert_eq!(rows[0].status, "sent");
+    assert_eq!(rows[0].provider_id.as_deref(), Some("provider-49"));
+    assert_eq!(rows.len(), 2);
 }

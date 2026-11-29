@@ -15,18 +15,20 @@ use std::sync::Arc;
 use ignite_panel::{MailError, Mailer, Message};
 use mission_control_core::hooks::Hooks;
 pub use mission_control_core::mail::{MailMessage, mc_send_mail};
+use orbit_orm::Database;
 use rocket::async_trait;
 
 /// Ignite's `Mailer` over [`mc_send_mail`].
 #[derive(Clone)]
 pub struct MailerBridge {
     hooks: Arc<Hooks>,
+    db: Arc<Database>,
 }
 
 impl MailerBridge {
     /// A mailer that sends through the transport plugins subscribed on `hooks`.
-    pub fn new(hooks: Arc<Hooks>) -> Self {
-        Self { hooks }
+    pub fn new(hooks: Arc<Hooks>, db: Arc<Database>) -> Self {
+        Self { hooks, db }
     }
 }
 
@@ -40,7 +42,7 @@ impl Mailer for MailerBridge {
             html: Some(message.html.clone()).filter(|h| !h.is_empty()),
             ..MailMessage::default()
         };
-        mc_send_mail(&self.hooks, mail)
+        mc_send_mail(&self.db, &self.hooks, mail)
             .await
             .map(|_| ())
             .map_err(|e| MailError::Transport(e.to_string()))

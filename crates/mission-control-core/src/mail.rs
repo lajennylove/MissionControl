@@ -32,6 +32,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::hooks::{Filter, Hooks};
+use orbit_orm::Database;
 
 /// The filter a mail transport plugin subscribes to: the value is a [`MailTransport`].
 pub const MC_MAIL_TRANSPORT: &str = "mc_mail_transport";
@@ -326,7 +327,54 @@ impl std::error::Error for MailError {}
 ///
 /// [`MailError::Invalid`] for a message that cannot be sent, [`MailError::NoTransport`] when no
 /// plugin answered, and [`MailError::Failed`] with the transport's message when it failed.
-pub async fn mc_send_mail(hooks: &Hooks, message: MailMessage) -> Result<String, MailError> {
+pub async fn mc_send_mail(
+    db: &Database,
+    hooks: &Hooks,
+    message: MailMessage,
+) -> Result<String, MailError> {
+    let recipients = message
+        .to
+        .iter()
+        .chain(&message.cc)
+        .chain(&message.bcc)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let subject = message.subject.clone();
+    let result = send_through_transports(hooks, message).await;
+    // Every attempt is recorded, sent or failed. A log that cannot be written does not stop the
+    // mail that was sent (or refused): the error goes to the site's log.
+    let transport = crate::content::get_option(db, "MAIL_MAILER")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty());
+    let entry = match &result {
+        Ok(id) => crate::mail_log::Entry {
+            outcome: crate::mail_log::Outcome::Sent,
+            transport,
+            recipients,
+            subject,
+            provider_id: Some(id.clone()),
+            error: None,
+        },
+        Err(why) => crate::mail_log::Entry {
+            outcome: crate::mail_log::Outcome::Failed,
+            transport,
+            recipients,
+            subject,
+            provider_id: None,
+            error: Some(why.to_string()),
+        },
+    };
+    if let Err(e) = crate::mail_log::record(db, &entry).await {
+        log::error!("the mail attempt could not be logged: {e}");
+    }
+    result
+}
+
+async fn send_through_transports(hooks: &Hooks, message: MailMessage) -> Result<String, MailError> {
     message.validate()?;
     let message = hooks.apply_filters(MAIL, message);
     message.validate()?;

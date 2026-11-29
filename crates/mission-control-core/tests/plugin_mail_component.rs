@@ -103,6 +103,7 @@ async fn the_mail_plugin_sends_through_smtp_to_a_fake_server() {
         .expect("it subscribes to the transport filter");
 
     let id = mc_send_mail(
+        test.db(),
         &hooks,
         MailMessage::text("ada@example.test", "Hello from MC-T49", "Plain body."),
     )

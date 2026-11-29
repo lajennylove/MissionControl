@@ -231,7 +231,7 @@ fn activate_and_deactivate_change_the_state_and_the_mail_transport() {
             let hooks = Arc::clone(client.rocket().state::<Arc<Hooks>>().unwrap());
             let message = || MailMessage::text("ann@example.test", "Hi", "Hello");
             // No transport yet: the app's mail is refused, not dropped.
-            let error = mc_send_mail(&hooks, message()).await.unwrap_err();
+            let error = mc_send_mail(&db, &hooks, message()).await.unwrap_err();
             assert_eq!(error, MailError::NoTransport);
             assert_eq!(
                 error.to_string(),
@@ -276,7 +276,7 @@ fn activate_and_deactivate_change_the_state_and_the_mail_transport() {
                 );
                 // The mail function now has a transport: the plugin's.
                 assert_eq!(
-                    mc_send_mail(&hooks, message()).await.unwrap(),
+                    mc_send_mail(&db, &hooks, message()).await.unwrap(),
                     "wat-mail-1",
                     "{theme}"
                 );
@@ -304,7 +304,7 @@ fn activate_and_deactivate_change_the_state_and_the_mail_transport() {
                 drop(response);
                 assert_eq!(active(&db).await, serde_json::json!([]), "{theme}");
                 assert_eq!(
-                    mc_send_mail(&hooks, message()).await.unwrap_err(),
+                    mc_send_mail(&db, &hooks, message()).await.unwrap_err(),
                     MailError::NoTransport,
                     "{theme}"
                 );
