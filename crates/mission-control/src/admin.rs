@@ -163,6 +163,7 @@ mod avatars;
 mod chrome;
 mod forms;
 mod locks;
+mod mail_screen;
 mod media;
 mod menus;
 mod plugins_screen;
@@ -547,6 +548,7 @@ pub(crate) async fn mount_panel(
         .mount(ADMIN_PATH, menus::routes())
         .mount(ADMIN_PATH, theme_browser::routes())
         .mount(ADMIN_PATH, plugins_screen::routes())
+        .mount(ADMIN_PATH, mail_screen::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)
         .mount(ADMIN_PATH, settings_routes())

@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Random state for the mail connections (MIT OR Apache-2.0), the core's version.
+uuid = { version = "1", features = ["v4"] }
 # The admin panel (MIT), mounted at `/mc-admin` on every database. `sqlite` and `postgres` add
 # the drivers beside MySQL and MariaDB, as Orbit's own features do for the workspace.
 ignite-panel = { version = "0.7.1", features = ["postgres", "sqlite"] }
