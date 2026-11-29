@@ -1480,7 +1480,7 @@ async fn pages(client: &Client, db: &Database) {
     set_option(db, "page_on_front", &json!(0)).await.unwrap();
 
     // `edit_post` on the privacy policy page needs `manage_options`, which an editor lacks.
-    set_option(db, "wp_page_for_privacy_policy", &json!(parent))
+    set_option(db, "mc_page_for_privacy_policy", &json!(parent))
         .await
         .unwrap();
     // Ignite's policy refuses (Task A1): 403.

@@ -462,12 +462,12 @@ async fn each_settings_screen_round_trips_its_options() {
     submit(
         db,
         SettingsScreen::Privacy,
-        &[("wp_page_for_privacy_policy", &draft.id.to_string())],
+        &[("mc_page_for_privacy_policy", &draft.id.to_string())],
         None,
     )
     .await;
     assert_eq!(
-        option(db, "wp_page_for_privacy_policy").await,
+        option(db, "mc_page_for_privacy_policy").await,
         Some(json!(draft.id))
     );
 }

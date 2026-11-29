@@ -603,11 +603,11 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
     save_screen(
         client,
         "options-privacy",
-        &[("wp_page_for_privacy_policy", &page.id.to_string())],
+        &[("mc_page_for_privacy_policy", &page.id.to_string())],
     )
     .await;
     assert_eq!(
-        option(db, "wp_page_for_privacy_policy").await,
+        option(db, "mc_page_for_privacy_policy").await,
         Some(json!(page.id))
     );
     // Back to the latest posts on the front page, for the menu below.

@@ -167,7 +167,7 @@ async fn site_pages(db: &Database) -> Result<SitePages, ContentError> {
     Ok(SitePages {
         page_on_front: page(db, "page_on_front").await?,
         page_for_posts: page(db, "page_for_posts").await?,
-        privacy_policy: page(db, "wp_page_for_privacy_policy").await?,
+        privacy_policy: page(db, "mc_page_for_privacy_policy").await?,
     })
 }
 
