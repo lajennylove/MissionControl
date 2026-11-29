@@ -23,13 +23,78 @@ pub const PASSWORD: &str = "MAIL_PASSWORD";
 /// The SMTP authentication mechanism.
 pub const AUTH: &str = "MAIL_AUTH";
 
-/// A mailer the plugin can send through.
+/// A mailer the plugin can send through: SMTP, Emailit, or one of the API services.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mailer {
     /// An SMTP server.
     Smtp,
     /// Emailit's API.
     Emailit,
+    /// Elastic Email.
+    ElasticEmail,
+    /// Mailgun.
+    Mailgun,
+    /// MailerSend.
+    MailerSend,
+    /// Mailjet.
+    Mailjet,
+    /// Mandrill.
+    Mandrill,
+    /// Postmark.
+    Postmark,
+    /// Resend.
+    Resend,
+    /// SendGrid.
+    SendGrid,
+    /// SendPulse.
+    SendPulse,
+    /// Brevo (formerly Sendinblue).
+    Brevo,
+    /// SMTP2GO.
+    Smtp2Go,
+    /// SparkPost.
+    SparkPost,
+}
+
+impl Mailer {
+    /// The names `MAIL_MAILER` takes (lowercase).
+    pub const NAMES: [&'static str; 14] = [
+        "smtp",
+        "emailit",
+        "elasticemail",
+        "mailgun",
+        "mailersend",
+        "mailjet",
+        "mandrill",
+        "postmark",
+        "resend",
+        "sendgrid",
+        "sendpulse",
+        "brevo",
+        "smtp2go",
+        "sparkpost",
+    ];
+
+    /// The mailer a `MAIL_MAILER` name means (`sendinblue` is Brevo's old name).
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "smtp" => Self::Smtp,
+            "emailit" => Self::Emailit,
+            "elasticemail" => Self::ElasticEmail,
+            "mailgun" => Self::Mailgun,
+            "mailersend" => Self::MailerSend,
+            "mailjet" => Self::Mailjet,
+            "mandrill" => Self::Mandrill,
+            "postmark" => Self::Postmark,
+            "resend" => Self::Resend,
+            "sendgrid" => Self::SendGrid,
+            "sendpulse" => Self::SendPulse,
+            "brevo" | "sendinblue" => Self::Brevo,
+            "smtp2go" => Self::Smtp2Go,
+            "sparkpost" => Self::SparkPost,
+            _ => return None,
+        })
+    }
 }
 
 /// The SMTP connection's encryption. The names follow Laravel's `MAIL_ENCRYPTION` (MC-T49
@@ -103,9 +168,9 @@ fn value(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
 pub fn mailer(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Mailer>, String> {
     match value(env, MAILER).map(|v| v.to_ascii_lowercase()) {
         None => Ok(None),
-        Some(m) if m == "smtp" => Ok(Some(Mailer::Smtp)),
-        Some(m) if m == "emailit" => Ok(Some(Mailer::Emailit)),
-        Some(_) => Err(format!("{MAILER} must be smtp or emailit")),
+        Some(name) => Mailer::from_name(&name)
+            .map(Some)
+            .ok_or_else(|| format!("{MAILER} must be one of {}", Mailer::NAMES.join(", "))),
     }
 }
 

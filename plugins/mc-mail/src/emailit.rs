@@ -15,22 +15,7 @@ pub const FILTER: &str = "mc_mail_transport";
 
 const MAX_ERROR_LEN: usize = 300;
 
-/// The request the host's `http-request` import is given.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpRequest {
-    pub method: &'static str,
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: String,
-    pub timeout_ms: u32,
-}
-
-/// The answer of `http-request`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpResponse {
-    pub status: u16,
-    pub body: String,
-}
+pub use crate::http::{HttpRequest, HttpResponse};
 
 /// A list given as one string or an array of strings.
 fn strings(value: Option<&Value>) -> Vec<String> {
@@ -242,6 +227,7 @@ mod tests {
         move |_| {
             Ok(HttpResponse {
                 status,
+                headers: Vec::new(),
                 body: body.to_string(),
             })
         }
@@ -254,6 +240,7 @@ mod tests {
             *seen.borrow_mut() = Some(r);
             Ok(HttpResponse {
                 status: 200,
+                headers: Vec::new(),
                 body: json!({"id": "em_1", "status": "accepted"}).to_string(),
             })
         })

@@ -6,7 +6,11 @@
 //! `smtp` builds the host's `smtp-send` call, and `emailit` is Emailit's request. `component` is
 //! the glue to the host, built for `wasm32` only.
 
+pub mod api;
 pub mod emailit;
+pub mod http;
+pub mod message;
+pub mod services;
 pub mod settings;
 pub mod smtp;
 pub mod transport;

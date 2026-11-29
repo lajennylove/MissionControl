@@ -28,6 +28,7 @@ fn to_wit_request(req: HttpRequest) -> http::Request {
 fn from_wit_response(res: http::Response) -> HttpResponse {
     HttpResponse {
         status: res.status,
+        headers: res.headers,
         body: String::from_utf8_lossy(&res.body).into_owned(),
     }
 }

@@ -8,7 +8,24 @@ description = "Sends Mission Control's mail through an SMTP server or Emailit's 
 plugin_uri = "https://emailit.com"
 author = "Mission Control"
 permissions = ["hooks", "http", "env", "smtp"]
-hosts = ["api.emailit.com"]
+hosts = [
+    "api.emailit.com",
+    "api.elasticemail.com",
+    "api.mailgun.net",
+    "api.eu.mailgun.net",
+    "api.mailersend.com",
+    "api.mailjet.com",
+    "mandrillapp.com",
+    "api.postmarkapp.com",
+    "api.resend.com",
+    "api.sendgrid.com",
+    "api.eu.sendgrid.com",
+    "api.sendpulse.com",
+    "api.brevo.com",
+    "api.smtp2go.com",
+    "api.sparkpost.com",
+    "api.eu.sparkpost.com",
+]
 env = [
     "MAIL_MAILER",
     "MAIL_FROM_ADDRESS",
@@ -20,4 +37,22 @@ env = [
     "MAIL_PASSWORD",
     "MAIL_AUTH",
     "EMAILIT_API_KEY",
+    "ELASTICEMAIL_API_KEY",
+    "MAILGUN_SECRET",
+    "MAILGUN_DOMAIN",
+    "MAILGUN_ENDPOINT",
+    "MAILERSEND_API_KEY",
+    "MAILJET_API_KEY",
+    "MAILJET_SECRET_KEY",
+    "MANDRILL_SECRET",
+    "POSTMARK_TOKEN",
+    "RESEND_KEY",
+    "SENDGRID_API_KEY",
+    "SENDGRID_REGION",
+    "SENDPULSE_API_KEY",
+    "SENDPULSE_SECRET_KEY",
+    "BREVO_API_KEY",
+    "SMTP2GO_API_KEY",
+    "SPARKPOST_API_KEY",
+    "SPARKPOST_REGION",
 ]

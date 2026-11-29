@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::emailit::{self, HttpRequest, HttpResponse};
+use crate::services;
 use crate::settings::{Mailer, Settings};
 use crate::smtp::{self, Call};
 
@@ -79,6 +80,7 @@ fn send(mailer: Mailer, value: &mut Value, io: &Io<'_>) -> Result<String, String
     match mailer {
         Mailer::Smtp => (io.smtp)(smtp::call(&settings.smtp, &message_json)?),
         Mailer::Emailit => emailit::send_message(&message_json, io.env, io.http),
+        api => services::send(api, &message_json, io.env, io.http),
     }
 }
 
@@ -157,6 +159,7 @@ mod tests {
             assert_eq!(req.url, "https://api.emailit.com/v2/emails");
             Ok(HttpResponse {
                 status: 200,
+                headers: Vec::new(),
                 body: r#"{"id":"em_49","status":"accepted"}"#.to_owned(),
             })
         };
