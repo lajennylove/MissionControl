@@ -23,11 +23,12 @@
 //! have: ACF finds the groups through its global store, which Mission Control passes
 //! explicitly (Ruling R93).
 //!
-//! Not done, as ACF does: the field reference meta (`_venue` holding the field's key), which
-//! ACF checks before searching by name; and formatting by the field's settings (`format_value`:
-//! an image's `return_format`, a relationship's posts). The value is decoded as stored. An
-//! empty-string `default_value`, which ACF writes for a field without one, counts as none
-//! (Ruling R96), where ACF would return `""`.
+//! Formatting is ACF's `format_value` for the kinds in [`super::field_format`] (a select's
+//! `return_format`, a date's, an image's, a textarea's `new_lines`, and the rows of a repeater);
+//! [`get_field_with`] turns it off. [`get_field`] formats by default, as ACF's does, and decodes
+//! the result. An empty-string `default_value`, which ACF writes for a field without one, counts as
+//! none (Ruling R96), where ACF would return `""`.
+
 
 use std::any::type_name;
 use std::fmt;
@@ -35,7 +36,10 @@ use std::fmt;
 use orbit_orm::{Database, Error};
 use serde::de::DeserializeOwned;
 
+use serde_json::Value;
+
 use super::definition::{FieldDef, FieldKindDef};
+use super::field_format::{escape_value, format_value, home_url};
 use super::field_storage::load_field;
 use super::registry::Registry;
 use crate::content::{MetaError, Post, get_post_meta};
@@ -121,9 +125,32 @@ impl<T: FieldOwner + ?Sized> FieldOwner for &T {
     }
 }
 
-/// The value of the field `name` of `post`, decoded into `T`, as ACF's `get_field`: the stored
-/// value, or the default of the field the groups define under that name, or `None`
-/// (ACF's `null`). See the [module](self) for how the field is resolved.
+/// How a field's value is read (ACF's `$format_value` and `$escape_html`).
+///
+/// `format` is on by default, as ACF's `get_field` is: the value is the one the field's
+/// `return_format` and `new_lines` give ([`super::field_format`]). `escape` needs `format`; ACF's
+/// `get_field` returns `false` when it is asked without it, and so does [`get_field_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldOptions {
+    /// Whether the value is formatted by the field's settings.
+    pub format: bool,
+    /// Whether the formatted value is escaped for printing.
+    pub escape: bool,
+}
+
+impl Default for FieldOptions {
+    /// `format` on and `escape` off: ACF's defaults for `get_field`.
+    fn default() -> Self {
+        Self {
+            format: true,
+            escape: false,
+        }
+    }
+}
+
+/// The value of the field `name` of `post`, decoded into `T`, as ACF's `get_field` with its
+/// defaults ([`FieldOptions::default`]): the formatted value, or `None` (ACF's `null`). See the
+/// [module](self) for how the field is resolved and [`get_field_with`] for the options.
 ///
 /// ```ignore
 /// use mission_control_core::types::get_field;
@@ -142,24 +169,11 @@ pub async fn get_field<T: DeserializeOwned>(
     post: impl FieldOwner,
     name: &str,
 ) -> Result<Option<T>, FieldError> {
-    let def = resolve_field(registry, name);
-    let stored = match &def {
-        // A repeater's rows are read from its sub-field values (see `field_storage`).
-        Some(def) if matches!(def.kind, FieldKindDef::Repeater(_)) => {
-            load_field(db, post.post_id(), def, "").await?
-        }
-        _ => get_post_meta(db, post.post_id(), name).await?,
-    };
-    let value = match stored {
-        Some(value) => value,
-        None => match def.and_then(|f| f.typed_default()) {
-            Some(default) => default,
-            None => return Ok(None),
-        },
-    };
-    if value.is_null() {
+    let Some(value) =
+        get_field_with(db, registry, post, name, FieldOptions::default()).await?
+    else {
         return Ok(None);
-    }
+    };
     serde_json::from_value(value)
         .map(Some)
         .map_err(|source| FieldError::Type {
@@ -169,14 +183,89 @@ pub async fn get_field<T: DeserializeOwned>(
         })
 }
 
+/// The value of the field `name` of `post` as JSON, read with `options`: the stored value, or the
+/// default of the field, then formatted and escaped as asked. `None` is ACF's `null`, and also
+/// `escape` without `format` (ACF's `false`, with a warning in the log).
+///
+/// # Errors
+///
+/// [`FieldError::InvalidJson`] when the stored text is not JSON; the database's error.
+pub async fn get_field_with(
+    db: &Database,
+    registry: &Registry,
+    post: impl FieldOwner,
+    name: &str,
+    options: FieldOptions,
+) -> Result<Option<Value>, FieldError> {
+    if options.escape && !options.format {
+        log::warn!("get_field(`{name}`): escape_html needs format_value, so there is no value");
+        return Ok(None);
+    }
+    let post_id = post.post_id();
+    let def = field_for(db, registry, post_id, name).await?;
+    let stored = match &def {
+        // A repeater's rows are read from its sub-field values (see `field_storage`).
+        Some(def) if matches!(def.kind, FieldKindDef::Repeater(_)) => {
+            load_field(db, post_id, def, "").await?
+        }
+        _ => get_post_meta(db, post_id, name).await?,
+    };
+    let value = match stored {
+        Some(value) => value,
+        None => match def.as_ref().and_then(FieldDef::typed_default) {
+            Some(default) => default,
+            None => return Ok(None),
+        },
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if !options.format {
+        return Ok(Some(value));
+    }
+    let value = match &def {
+        Some(def) => {
+            let home = home_url(db).await?;
+            format_value(db, &home, def, value).await?
+        }
+        None => value,
+    };
+    Ok(Some(match (&def, options.escape) {
+        (Some(def), true) => escape_value(def, value),
+        _ => value,
+    }))
+}
+
 /// The top-level field named `name` of the first group, in ACF's order of groups
 /// (`menu_order`, title, key), that has one: any group in use, as `acf_get_field($name)`
 /// searches by name.
 fn resolve_field(registry: &Registry, name: &str) -> Option<FieldDef> {
+    find_field(registry, |field| field.name == name)
+}
+
+/// The first top-level field that `matches`, in ACF's order of groups.
+fn find_field(registry: &Registry, matches: impl Fn(&FieldDef) -> bool) -> Option<FieldDef> {
     let mut groups = registry.all_field_groups();
     groups.sort_by(|a, b| (a.menu_order, &a.title, &a.key).cmp(&(b.menu_order, &b.title, &b.key)));
     groups
         .into_iter()
         .flat_map(|group| group.fields)
-        .find(|field| field.name == name)
+        .find(|field| matches(field))
+}
+
+/// The field `name` of `post` resolves to, as ACF's `acf_maybe_get_field` does: the field whose
+/// key the post's reference row `_name` holds, else the first field with the name.
+async fn field_for(
+    db: &Database,
+    registry: &Registry,
+    post_id: i64,
+    name: &str,
+) -> Result<Option<FieldDef>, FieldError> {
+    let reference = get_post_meta(db, post_id, &format!("_{name}")).await?;
+    if let Some(key) = reference.as_ref().and_then(Value::as_str) {
+        if let Some(def) = find_field(registry, |field| field.key == key) {
+            return Ok(Some(def));
+        }
+    }
+    Ok(resolve_field(registry, name))
 }

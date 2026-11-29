@@ -9,6 +9,7 @@
 pub mod code;
 pub mod definition;
 pub mod field_value;
+pub(crate) mod field_format;
 pub(crate) mod field_storage;
 pub mod location;
 pub mod registry;
@@ -23,7 +24,7 @@ pub use definition::{
     PostTypeDef, PostTypeLabels, Rewrite, RewriteRules, ShowInMenu, Support, TaxonomyCapabilities,
     TaxonomyDef, TaxonomyLabels,
 };
-pub use field_value::{FieldError, FieldOwner, get_field};
+pub use field_value::{FieldError, FieldOptions, FieldOwner, get_field, get_field_with};
 pub use location::{Rule, ScreenContext, matches};
 pub use registry::{Definition, DefinitionKind, Registry, RegistryError};
 pub use resource::{

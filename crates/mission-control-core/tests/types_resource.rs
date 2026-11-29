@@ -23,7 +23,8 @@ use mission_control_core::theme::PageTemplate;
 use mission_control_core::types::{
     FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule, MAX_OPTIONS, Origin,
     PostTypeDef, PostTypeResources, Registry, Support, TaxonomyDef, builtin_post_types,
-    create_auto_draft, get_field, post_type_resource, post_type_resource_with_templates,
+    FieldOptions, create_auto_draft, get_field, get_field_with, post_type_resource,
+    post_type_resource_with_templates,
 };
 use mission_control_core::users::{ADMINISTRATOR, IgniteUserRoles, UserCaps, UserRoles, has_cap};
 use mission_control_testing::{create_users_table, database, unique_email};
@@ -900,8 +901,24 @@ async fn a_field_group_field_is_stored_as_acf_meta_and_read_by_get_field() {
         .unwrap();
     assert_eq!(
         opens.as_deref(),
-        Some("20261115"),
-        "ACF's date_picker format"
+        Some("15/11/2026"),
+        "get_field formats by default: the date picker's d/m/Y, as ACF's"
+    );
+    assert_eq!(
+        get_field_with(
+            db,
+            &registry,
+            draft.id,
+            "opens",
+            FieldOptions {
+                format: false,
+                escape: false
+            }
+        )
+        .await
+        .unwrap(),
+        Some(json!("20261115")),
+        "the stored value, ACF's Ymd"
     );
     assert_eq!(
         get_post_meta(db, draft.id, "_venue").await.unwrap(),
