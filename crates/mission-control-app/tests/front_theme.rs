@@ -20,6 +20,7 @@ use mission_control_core::theme::{
     Manifest, NewMenuItem, Support, Theme, ThemeImageSize, add_menu_item, create_nav_menu,
     load_theme, set_menu_location, templates_for,
 };
+use mission_control_core::users::nicename::nicenames;
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
 use orbit_orm::{Database, raw};
 use rocket::http::Status;
@@ -42,6 +43,16 @@ fn theme() -> Theme {
 struct Site {
     test: TestDatabase,
     author: i64,
+}
+
+/// The author's nicename. The shared test database holds earlier users of the same name, so the
+/// nicename is read from the database, not assumed (`users::nicename`).
+async fn nicename_of(site: &Site) -> String {
+    nicenames(site.db())
+        .await
+        .unwrap()
+        .remove(&site.author)
+        .expect("the author has a nicename")
 }
 
 impl Site {
@@ -296,10 +307,11 @@ async fn front_single_has_the_title_the_author_and_the_content() {
         "{body}"
     );
     assert!(
-        body.contains(
-            "<div class=\"wp-block-post-author-name\"><a href=\"/author/ann/\" \
-             target=\"_self\" class=\"wp-block-post-author-name__link\">Ann &lt;b&gt;</a></div>"
-        ),
+        body.contains(&format!(
+            "<div class=\"wp-block-post-author-name\"><a href=\"/author/{}/\" \
+             target=\"_self\" class=\"wp-block-post-author-name__link\">Ann &lt;b&gt;</a></div>",
+            nicename_of(&site).await
+        )),
         "{body}"
     );
     // The post content is the one raw output.

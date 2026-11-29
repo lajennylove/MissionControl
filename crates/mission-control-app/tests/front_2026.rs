@@ -23,6 +23,7 @@ use mission_control_core::migrations::migrator;
 use mission_control_core::theme::load_theme;
 use mission_control_core::types::code::{PostType, Taxonomy as CodeTaxonomy};
 use mission_control_core::types::{Definition, Rewrite, RewriteRules};
+use mission_control_core::users::nicename::nicenames;
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
 use orbit_orm::{Database, raw};
 use rocket::http::Status;
@@ -39,6 +40,16 @@ fn shipped_themes() -> PathBuf {
 struct Site {
     test: TestDatabase,
     author: i64,
+}
+
+/// The author's nicename. The shared test database holds earlier users of the same name, so the
+/// nicename is read from the database, not assumed (`users::nicename`).
+async fn nicename_of(site: &Site) -> String {
+    nicenames(site.db())
+        .await
+        .unwrap()
+        .remove(&site.author)
+        .expect("the author has a nicename")
 }
 
 impl Site {
@@ -474,8 +485,10 @@ async fn the_author_shows_the_display_name_not_the_username() {
     let (_, body) = get(&client, "/hello/").await;
     assert!(
         main_of(&body).contains(
-            "<div class=\"wp-block-post-author-name\"><a href=\"/author/e2eadmin/\" \
-             target=\"_self\" class=\"wp-block-post-author-name__link\">e2eadmin</a></div>"
+            &format!(
+                "<div class=\"wp-block-post-author-name\"><a href=\"/author/{}/\" target=\"_self\" class=\"wp-block-post-author-name__link\">e2eadmin</a></div>",
+                nicename_of(&site).await
+            )
         ),
         "{body}"
     );
