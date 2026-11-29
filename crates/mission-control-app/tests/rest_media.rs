@@ -512,6 +512,96 @@ async fn a_multipart_upload_takes_its_fields() {
     assert_eq!(none, json!([]));
 }
 
+/// The uploads folder holds no file at all.
+fn nothing_stored(site: &Site) -> bool {
+    fn count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |entries| {
+            entries
+                .flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        count(&e.path())
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        })
+    }
+    count(site.uploads.path()) == 0
+}
+
+#[rocket::async_test]
+async fn a_type_outside_the_allowlist_is_refused_with_wordpresss_message_and_not_stored() {
+    let site = site().await;
+    // Script files, an executable, HTML and SVG: none is in WordPress's list of allowed types.
+    for name in [
+        "run.py",
+        "run.pl",
+        "run.rb",
+        "run.cgi",
+        "run.asp",
+        "run.jsp",
+        "run.sh",
+        "setup.exe",
+        "page.html",
+        "app.js",
+        "logo.svg",
+        "movie.swf",
+    ] {
+        let response = site
+            .upload_raw(
+                Some("author"),
+                name,
+                "application/octet-stream",
+                b"print(1)".to_vec(),
+                "",
+            )
+            .await;
+        let (status, json) = body(response).await;
+        assert_eq!(status, Status::BadRequest, "{name}: {json}");
+        assert_eq!(json["code"], "rest_upload_sideload_error", "{name}");
+        assert_eq!(
+            json["message"], "Sorry, you are not allowed to upload this file type.",
+            "{name}"
+        );
+    }
+    assert!(nothing_stored(&site), "a refused file is not stored");
+}
+
+#[rocket::async_test]
+async fn a_type_in_the_allowlist_uploads_and_is_stored() {
+    let site = site().await;
+    // Each is in WordPress's list and has no image processing: stored as sent.
+    for (name, bytes) in [
+        ("notes.txt", b"plain notes".to_vec()),
+        ("style.css", b"body { color: red }".to_vec()),
+        ("main.c", b"int main(void) { return 0; }".to_vec()),
+        ("archive.zip", b"PK\x03\x04rest".to_vec()),
+        ("macro.docm", b"PK\x03\x04rest".to_vec()),
+    ] {
+        let response = site
+            .upload_raw(
+                Some("author"),
+                name,
+                "application/octet-stream",
+                bytes.clone(),
+                "",
+            )
+            .await;
+        let (status, json) = body(response).await;
+        assert_eq!(status, Status::Created, "{name}: {json}");
+        let path = Site::path_of(&json["source_url"]);
+        let stored = site
+            .stored(
+                path.strip_prefix("/mc-content/uploads/")
+                    .expect("an upload URL"),
+            )
+            .unwrap_or_else(|| panic!("{name} is stored: {path}"));
+        assert_eq!(stored, bytes, "{name}");
+    }
+}
+
 #[rocket::async_test]
 async fn refused_uploads_get_wordpresss_codes() {
     let site = site().await;

@@ -5,7 +5,7 @@
 //!
 //! 1. [`validate`] checks the size, cleans the client's file name
 //!    ([`sanitize_file_name`], after WordPress's function of that name),
-//!    checks the extension against an allow-list, and checks that the bytes
+//!    checks the extension against the allowlist ([`super::mime_types`], WordPress's list), and checks that the bytes
 //!    really are that type (after `wp_check_filetype_and_ext`).
 //! 2. [`store`] picks a free name in the `YYYY/MM` folder (`name.jpg`,
 //!    `name-1.jpg`, ... as `wp_unique_filename` does) and writes it with
@@ -34,6 +34,7 @@ use std::fmt;
 
 use chrono::Datelike;
 
+use super::mime_types::{Check, allowed_type};
 use super::storage::{Storage, StorageError, upload_subdir};
 
 /// The longest file name [`sanitize_file_name`] returns, in bytes. Well under
@@ -59,308 +60,6 @@ const SPECIAL_CHARS: &[char] = &[
     ')', '|', '~', '`', '!', '{', '}', '%', '+', '\u{2019}', '\u{ab}', '\u{bb}', '\u{201d}',
     '\u{201c}',
 ];
-
-/// How the bytes of a type are checked.
-enum Check {
-    /// The magic numbers must be detected as one of these MIME types.
-    Magic(&'static [&'static str]),
-    /// A legacy Office file: an OLE compound file holding one of these
-    /// streams at its root (`WordDocument`, `Workbook`, ...). Checked by the
-    /// stream rather than the root class id, which writers other than
-    /// Microsoft Office often leave empty; an MSI installer, also an OLE
-    /// file, has none of these streams.
-    Ole(&'static [&'static str]),
-    /// No reliable magic numbers: the bytes must be UTF-8 text without NUL
-    /// that is not another text format (HTML, XML, a shell script).
-    Text,
-}
-
-/// One allowed type: its extensions, the MIME type stored for it, and how
-/// its bytes are checked.
-struct FileType {
-    extensions: &'static [&'static str],
-    mime_type: &'static str,
-    check: Check,
-}
-
-/// MIME types `infer` reports for ISO base media files (MP4, QuickTime,
-/// 3GP, M4A), which share one container and are told apart only loosely.
-const ISO_MEDIA: &[&str] = &["video/mp4", "video/x-m4v", "video/quicktime", "audio/m4a"];
-
-/// MIME types `infer` reports for Matroska files (MKV, WebM, MKA).
-const MATROSKA: &[&str] = &["video/x-matroska", "video/webm"];
-
-/// The allowed types: WordPress's default `get_allowed_mime_types` for
-/// images, documents, spreadsheets, text, audio and video, limited to the
-/// types whose bytes can be checked. No executables, archives, code, SVG,
-/// HTML, PHP or JavaScript.
-const ALLOWED_TYPES: &[FileType] = &[
-    // Images.
-    FileType {
-        extensions: &["jpg", "jpeg", "jpe"],
-        mime_type: "image/jpeg",
-        check: Check::Magic(&["image/jpeg"]),
-    },
-    FileType {
-        extensions: &["gif"],
-        mime_type: "image/gif",
-        check: Check::Magic(&["image/gif"]),
-    },
-    FileType {
-        extensions: &["png"],
-        mime_type: "image/png",
-        check: Check::Magic(&["image/png"]),
-    },
-    FileType {
-        extensions: &["bmp"],
-        mime_type: "image/bmp",
-        check: Check::Magic(&["image/bmp"]),
-    },
-    FileType {
-        extensions: &["tiff", "tif"],
-        mime_type: "image/tiff",
-        check: Check::Magic(&["image/tiff"]),
-    },
-    FileType {
-        extensions: &["webp"],
-        mime_type: "image/webp",
-        check: Check::Magic(&["image/webp"]),
-    },
-    FileType {
-        extensions: &["avif"],
-        mime_type: "image/avif",
-        check: Check::Magic(&["image/avif"]),
-    },
-    FileType {
-        extensions: &["ico"],
-        mime_type: "image/x-icon",
-        check: Check::Magic(&["image/vnd.microsoft.icon"]),
-    },
-    FileType {
-        extensions: &["heic"],
-        mime_type: "image/heic",
-        check: Check::Magic(&["image/heif"]),
-    },
-    FileType {
-        extensions: &["heif"],
-        mime_type: "image/heif",
-        check: Check::Magic(&["image/heif"]),
-    },
-    FileType {
-        extensions: &["psd"],
-        mime_type: "image/vnd.adobe.photoshop",
-        check: Check::Magic(&["image/vnd.adobe.photoshop"]),
-    },
-    // Video.
-    FileType {
-        extensions: &["asf", "asx"],
-        mime_type: "video/x-ms-asf",
-        check: Check::Magic(&["video/x-ms-wmv"]),
-    },
-    FileType {
-        extensions: &["wmv"],
-        mime_type: "video/x-ms-wmv",
-        check: Check::Magic(&["video/x-ms-wmv"]),
-    },
-    FileType {
-        extensions: &["avi"],
-        mime_type: "video/avi",
-        check: Check::Magic(&["video/x-msvideo"]),
-    },
-    FileType {
-        extensions: &["flv"],
-        mime_type: "video/x-flv",
-        check: Check::Magic(&["video/x-flv"]),
-    },
-    FileType {
-        extensions: &["mov", "qt"],
-        mime_type: "video/quicktime",
-        check: Check::Magic(ISO_MEDIA),
-    },
-    FileType {
-        extensions: &["mpeg", "mpg", "mpe"],
-        mime_type: "video/mpeg",
-        check: Check::Magic(&["video/mpeg"]),
-    },
-    FileType {
-        extensions: &["mp4", "m4v"],
-        mime_type: "video/mp4",
-        check: Check::Magic(ISO_MEDIA),
-    },
-    FileType {
-        extensions: &["ogv"],
-        mime_type: "video/ogg",
-        check: Check::Magic(&["audio/ogg"]),
-    },
-    FileType {
-        extensions: &["webm"],
-        mime_type: "video/webm",
-        check: Check::Magic(MATROSKA),
-    },
-    FileType {
-        extensions: &["mkv"],
-        mime_type: "video/x-matroska",
-        check: Check::Magic(MATROSKA),
-    },
-    FileType {
-        extensions: &["3gp", "3gpp"],
-        mime_type: "video/3gpp",
-        check: Check::Magic(ISO_MEDIA),
-    },
-    FileType {
-        extensions: &["3g2", "3gp2"],
-        mime_type: "video/3gpp2",
-        check: Check::Magic(ISO_MEDIA),
-    },
-    // Audio.
-    FileType {
-        extensions: &["mp3"],
-        mime_type: "audio/mpeg",
-        check: Check::Magic(&["audio/mpeg"]),
-    },
-    FileType {
-        extensions: &["m4a", "m4b"],
-        mime_type: "audio/mpeg",
-        check: Check::Magic(ISO_MEDIA),
-    },
-    FileType {
-        extensions: &["aac"],
-        mime_type: "audio/aac",
-        check: Check::Magic(&["audio/aac"]),
-    },
-    FileType {
-        extensions: &["wav"],
-        mime_type: "audio/wav",
-        check: Check::Magic(&["audio/x-wav"]),
-    },
-    FileType {
-        extensions: &["ogg", "oga"],
-        mime_type: "audio/ogg",
-        check: Check::Magic(&["audio/ogg", "audio/opus"]),
-    },
-    FileType {
-        extensions: &["flac"],
-        mime_type: "audio/flac",
-        check: Check::Magic(&["audio/x-flac"]),
-    },
-    FileType {
-        extensions: &["mid", "midi"],
-        mime_type: "audio/midi",
-        check: Check::Magic(&["audio/midi"]),
-    },
-    FileType {
-        extensions: &["wma"],
-        mime_type: "audio/x-ms-wma",
-        check: Check::Magic(&["video/x-ms-wmv"]),
-    },
-    FileType {
-        extensions: &["mka"],
-        mime_type: "audio/x-matroska",
-        check: Check::Magic(MATROSKA),
-    },
-    // Documents and spreadsheets.
-    FileType {
-        extensions: &["pdf"],
-        mime_type: "application/pdf",
-        check: Check::Magic(&["application/pdf"]),
-    },
-    FileType {
-        extensions: &["rtf"],
-        mime_type: "application/rtf",
-        check: Check::Magic(&["application/rtf"]),
-    },
-    FileType {
-        extensions: &["doc"],
-        mime_type: "application/msword",
-        check: Check::Ole(&["WordDocument"]),
-    },
-    FileType {
-        extensions: &["pot", "pps", "ppt"],
-        mime_type: "application/vnd.ms-powerpoint",
-        check: Check::Ole(&["PowerPoint Document"]),
-    },
-    FileType {
-        extensions: &["xla", "xls", "xlt", "xlw"],
-        mime_type: "application/vnd.ms-excel",
-        check: Check::Ole(&["Workbook", "Book"]),
-    },
-    FileType {
-        extensions: &["docx"],
-        mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        check: Check::Magic(&[
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        ]),
-    },
-    FileType {
-        extensions: &["xlsx"],
-        mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        check: Check::Magic(&["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]),
-    },
-    FileType {
-        extensions: &["pptx"],
-        mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        check: Check::Magic(&[
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        ]),
-    },
-    FileType {
-        extensions: &["odt"],
-        mime_type: "application/vnd.oasis.opendocument.text",
-        check: Check::Magic(&["application/vnd.oasis.opendocument.text"]),
-    },
-    FileType {
-        extensions: &["odp"],
-        mime_type: "application/vnd.oasis.opendocument.presentation",
-        check: Check::Magic(&["application/vnd.oasis.opendocument.presentation"]),
-    },
-    FileType {
-        extensions: &["ods"],
-        mime_type: "application/vnd.oasis.opendocument.spreadsheet",
-        check: Check::Magic(&["application/vnd.oasis.opendocument.spreadsheet"]),
-    },
-    // Text.
-    FileType {
-        extensions: &["txt", "asc", "srt"],
-        mime_type: "text/plain",
-        check: Check::Text,
-    },
-    FileType {
-        extensions: &["csv"],
-        mime_type: "text/csv",
-        check: Check::Text,
-    },
-    FileType {
-        extensions: &["tsv"],
-        mime_type: "text/tab-separated-values",
-        check: Check::Text,
-    },
-    FileType {
-        extensions: &["ics"],
-        mime_type: "text/calendar",
-        check: Check::Text,
-    },
-    FileType {
-        extensions: &["vtt"],
-        mime_type: "text/vtt",
-        check: Check::Text,
-    },
-];
-
-/// The allowed type for a (lowercase or not) extension.
-fn allowed_type(extension: &str) -> Option<&'static FileType> {
-    ALLOWED_TYPES.iter().find(|file_type| {
-        file_type
-            .extensions
-            .iter()
-            .any(|ext| ext.eq_ignore_ascii_case(extension))
-    })
-}
-
-/// The MIME type an allowed extension is stored with, or `None` when the
-/// extension is not allowed.
-pub fn mime_type_for(extension: &str) -> Option<&'static str> {
-    allowed_type(extension).map(|file_type| file_type.mime_type)
-}
 
 /// Why an upload was refused.
 #[derive(Debug)]
@@ -497,6 +196,10 @@ pub fn validate<'a>(
     let matches = match file_type.check {
         Check::Magic(accepted) => detected.is_some_and(|found| accepted.contains(&found)),
         Check::Ole(streams) => has_ole_stream(bytes, streams),
+        Check::OleFile => bytes.starts_with(OLE_MAGIC),
+        Check::Prefix(prefixes) => prefixes.iter().any(|prefix| bytes.starts_with(prefix)),
+        Check::Utf8 => !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok(),
+        Check::Unchecked => true,
         // Short binary signatures (`BM`, `MZ`, `ID3`) also start ordinary
         // text, so only a text format (HTML, XML, a script) is refused here;
         // real binary files fail the UTF-8 and NUL checks.

@@ -657,7 +657,7 @@ async fn a_page_with_a_custom_template_gets_its_body_classes() {
         site.db(),
         wide.id,
         "_wp_page_template",
-        &json!(format!("templates/full-width{}", concat!(".p", "hp"))),
+        &json!("templates/full-width.propel"),
     )
     .await
     .expect("sets the page template");
@@ -670,7 +670,7 @@ async fn a_page_with_a_custom_template_gets_its_body_classes() {
     assert!(
         body.contains(
             "class=\"page-template page-template-templates page-template-full-width \
-             page-template-templatesfull-width-php page"
+             page-template-templatesfull-width-propel page"
         ),
         "{body}"
     );

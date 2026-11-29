@@ -504,7 +504,7 @@ fn a_cut_that_exposes_an_inner_extension_is_defused() {
 
 #[test]
 fn unicode_lookalike_dots_are_kept_as_wordpress_does() {
-    // A fullwidth full stop is not a dot: the extension is `php．jpg`.
+    // A fullwidth full stop is not a dot: the extension is `exe．jpg`.
     assert_eq!(sanitize_file_name("x.exe\u{ff0e}jpg"), "x.exe\u{ff0e}jpg");
     assert!(matches!(
         validate("x.exe\u{ff0e}jpg", jpeg(), MAX),

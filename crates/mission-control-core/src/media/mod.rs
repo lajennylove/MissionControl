@@ -9,6 +9,7 @@
 //! `posts` row with its details ([`attachment`]).
 
 pub mod attachment;
+pub mod mime_types;
 pub mod sizes;
 pub mod storage;
 pub mod upload;
@@ -17,6 +18,7 @@ pub use attachment::{
     Attachment, AttachmentError, AttachmentTitle, create_attachment, create_attachment_titled,
     delete_attachment, get_attachment, update_attachment_details,
 };
+pub use mime_types::{allowed_mime_types, mime_type_for};
 pub use sizes::{
     AttachmentMetadata, ImageSize, ImageSizes, JPEG_QUALITY, MAX_DECODE_BYTES, MAX_IMAGE_DIMENSION,
     ResizeDimensions, SubSize, constrain_dimensions, create_image_subsizes,
@@ -24,6 +26,6 @@ pub use sizes::{
 };
 pub use storage::{LocalStorage, OpenedFile, Storage, StorageError, StorageResult, upload_subdir};
 pub use upload::{
-    MAX_FILE_NAME_BYTES, UploadError, ValidatedUpload, check_size, mime_type_for,
-    sanitize_file_name, store, validate,
+    MAX_FILE_NAME_BYTES, UploadError, ValidatedUpload, check_size, sanitize_file_name, store,
+    validate,
 };

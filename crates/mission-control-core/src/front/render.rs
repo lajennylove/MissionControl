@@ -1041,19 +1041,16 @@ fn post_class(post: &Post) -> String {
 }
 
 /// The `{type}-template...` classes of a singular post, as `get_body_class`: for a chosen
-/// template (`templates/full-width` with WordPress's script extension), `{type}-template`, one class
-/// per path part without that extension, and one for the whole name with `.` as `-`; otherwise `{type}-template-default`.
-/// The extension WordPress gives a template file, which `get_body_class` drops from a template's
-/// class. Built from two pieces so the source holds no file-name text of the script language.
-const TEMPLATE_FILE_EXTENSION: &str = concat!(".p", "hp");
-
+/// template (`templates/wide`), `{type}-template`, one class per path part, with its template
+/// file extension (`.propel`, the one WordPress's `get_body_class` drops from a template) removed, and one for the whole name with
+/// `.` as `-`; otherwise `{type}-template-default`. WordPress refuses no template name here.
 fn template_classes(post_type: &str, page_template: Option<&str>) -> Vec<String> {
     let post_type = html_class(post_type);
     match page_template.filter(|t| !t.is_empty() && *t != "default") {
         Some(template) => {
             let mut classes = vec![format!("{post_type}-template")];
             for part in template.split('/') {
-                let base = part.strip_suffix(TEMPLATE_FILE_EXTENSION).unwrap_or(part);
+                let base = part.strip_suffix(".propel").unwrap_or(part);
                 classes.push(format!(
                     "{post_type}-template-{}",
                     html_class(&base.replace(['.', '/'], "-"))
@@ -1656,15 +1653,12 @@ mod tests {
             ["page-template-default"]
         );
         assert_eq!(
-            template_classes(
-                "page",
-                Some(&format!("templates/full-width{TEMPLATE_FILE_EXTENSION}"))
-            ),
+            template_classes("page", Some("templates/full-width.propel")),
             [
                 "page-template",
                 "page-template-templates",
                 "page-template-full-width",
-                "page-template-templatesfull-width-php",
+                "page-template-templatesfull-width-propel",
             ]
         );
         assert_eq!(html_class("caf%c3%a9-x y"), "caf-xy");
