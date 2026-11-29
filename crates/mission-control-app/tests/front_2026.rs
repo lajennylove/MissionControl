@@ -1085,8 +1085,9 @@ async fn a_book_single_prints_the_acf_values_it_has() {
     let content = main.find("Body of Dune.").expect(main);
     let publisher = main.find("Penguin").expect(main);
     assert!(content < publisher, "{main}");
+    // A select prints its stored value by default, as ACF's `return_format` `value` does.
     for expected in [
-        "Hardcover",
+        "hardcover",
         "15/11/2026",
         "In stock",
         "Arrakis",
@@ -1109,7 +1110,7 @@ async fn a_book_with_no_acf_values_prints_none_of_them() {
     assert_eq!(status, Status::Ok, "{body}");
     let main = main_of(&body);
     assert!(main.contains("Body of Quiet."), "{main}");
-    assert!(!main.contains("book-fields"), "{main}");
-    assert!(!main.contains("book-chapters"), "{main}");
+    assert!(!main.contains("<dt>"), "{main}");
+    assert!(!main.contains("<li>"), "{main}");
     assert!(!main.contains("Publisher"), "{main}");
 }

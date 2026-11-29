@@ -94,10 +94,12 @@ use crate::seo::front::PageSchema;
 use crate::text::{escape_html, html_class, strip_all_tags};
 #[cfg(doc)]
 use crate::theme::NavMenuItem;
+use crate::theme::safe_url;
 use crate::theme::{
     NavMenu, PageRequest, SidebarView, Theme, ThemeError, ThemeLoader, font_faces,
     global_stylesheet, load_theme, templates_for, theme_json, theme_menus, theme_sidebars,
 };
+use crate::types::{FieldError, FieldOptions, ScreenContext, get_fields};
 use crate::users::profile::display_names;
 
 /// The front-end theme used when no theme is active or the active one cannot be loaded, as
@@ -998,12 +1000,46 @@ impl Frontend {
                     categories: Vec::new(),
                     tags: Vec::new(),
                     taxonomies: Vec::new(),
+                    fields: None,
                     previous: None,
                     next: None,
                 });
             }
         }
         Ok(views)
+    }
+
+    /// The custom field values a template reads (`post.fields`): each field of the groups that
+    /// show on the post's type, `null` when the post has no value for it (Propel reads a missing
+    /// name as an error, so every name the groups define is there), with each value formatted
+    /// (ACF's `get_fields`) and each URL made safe. `None` when no group applies, or without a
+    /// registry.
+    async fn template_fields(
+        &self,
+        source: &Post,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, FrontError> {
+        let Some(registry) = self.registry.as_deref() else {
+            return Ok(None);
+        };
+        let context = ScreenContext {
+            post_type: Some(source.post_type.clone()),
+            ..ScreenContext::default()
+        };
+        let mut fields = serde_json::Map::new();
+        for group in registry.groups_for(&context) {
+            for field in group.fields {
+                fields.entry(field.name).or_insert(serde_json::Value::Null);
+            }
+        }
+        match get_fields(&self.db, registry, source.id, FieldOptions::default()).await {
+            Ok(values) => fields.extend(values),
+            Err(FieldError::Database(e)) => return Err(e.into()),
+            Err(e) => log::warn!("the custom fields of post {} are unreadable: {e}", source.id),
+        }
+        for value in fields.values_mut() {
+            safe_urls(value);
+        }
+        Ok((!fields.is_empty()).then_some(fields))
     }
 
     /// What a singular request shows beyond the post's own fields: the featured image, the
@@ -1018,6 +1054,7 @@ impl Frontend {
     ) -> Result<(), FrontError> {
         let db = &*self.db;
         view.featured_image = featured_image(db, &options.home, source).await?;
+        view.fields = self.template_fields(source).await?;
         let mut terms: Vec<Term> = Vec::new();
         for taxonomy in [Taxonomy::CATEGORY, Taxonomy::POST_TAG] {
             if taxonomy.is_for(&source.post_type) {
@@ -1459,6 +1496,29 @@ pub fn theme_asset_dirs(theme: &Theme) -> Vec<(String, PathBuf)> {
 /// The URL prefix a theme's built assets are served under.
 fn asset_prefix(slug: &str) -> String {
     format!("/themes/{slug}/build")
+}
+
+/// Each `url` and `link` string in `value` made safe (`safe_url`), so a template that prints it
+/// with `{{ }}` never links to a `javascript:` or other unsafe address.
+fn safe_urls(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, inner) in map.iter_mut() {
+                match (key.as_str(), inner) {
+                    ("url" | "link", serde_json::Value::String(text)) => {
+                        *text = safe_url(text.as_str());
+                    }
+                    (_, inner) => safe_urls(inner),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                safe_urls(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The post of a singular request.
@@ -2030,6 +2090,10 @@ struct PostView {
     previous: Option<AdjacentView>,
     /// The next (newer) post of a single post, or `null`.
     next: Option<AdjacentView>,
+    /// The custom field values of a singular request's post by name, formatted as the fields say
+    /// (`post.fields.venue`), or `null` when no field group shows on it (a Propel map is always
+    /// true, so the template tests for `null`). URLs are made safe as `esc_url` makes them.
+    fields: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// A featured image as `get_the_post_thumbnail` outputs it.
@@ -2315,5 +2379,31 @@ mod tests {
         for truthy in [json!(1), json!("1"), json!(true), json!("yes")] {
             assert!(is_truthy(&truthy), "{truthy}");
         }
+    }
+}
+
+#[cfg(test)]
+mod field_url_tests {
+    use super::safe_urls;
+    use serde_json::json;
+
+    /// Q9: a URL in a field value is made safe before a template prints it with `{{ }}`, which
+    /// escapes the characters of HTML but not the scheme of a link.
+    #[test]
+    fn a_field_url_with_an_unsafe_scheme_is_emptied_and_the_rest_is_kept() {
+        let mut value = json!({
+            "title": "Read",
+            "url": "javascript:alert(1)",
+            "target": "_blank",
+            "cover": {"url": "https://example.com/a.jpg", "alt": "a"},
+            "rows": [{"link": " java\tscript:x"}, {"link": "/relative"}],
+        });
+        safe_urls(&mut value);
+        assert_eq!(value["url"], json!(""));
+        assert_eq!(value["title"], json!("Read"));
+        assert_eq!(value["target"], json!("_blank"));
+        assert_eq!(value["cover"]["url"], json!("https://example.com/a.jpg"));
+        assert_eq!(value["rows"][0]["link"], json!(""));
+        assert_eq!(value["rows"][1]["link"], json!("/relative"));
     }
 }
