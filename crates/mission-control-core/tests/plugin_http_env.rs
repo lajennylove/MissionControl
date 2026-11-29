@@ -10,7 +10,7 @@ use mission_control_core::migrations::migrator;
 use mission_control_core::plugins::{
     HostError, HostPattern, Manifest, Permission, PluginHost, check_http_target,
 };
-use mission_control_testing::database;
+use mission_control_testing::{create_users_table, database};
 
 fn sample(name: &str) -> Vec<u8> {
     let path = format!("{}/tests/plugins/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -27,6 +27,7 @@ fn manifest(slug: &str, extra: &str) -> Manifest {
 
 async fn host() -> (mission_control_testing::TestDatabase, PluginHost) {
     let test = database().await;
+    create_users_table(test.db()).await;
     migrator().unwrap().run(test.db()).await.expect("migrates");
     let host = PluginHost::new(Arc::new(Hooks::new()), test.shared()).expect("starts the host");
     (test, host)

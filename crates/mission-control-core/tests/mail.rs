@@ -10,7 +10,7 @@ use mission_control_core::mail::{
 };
 use mission_control_core::migrations::migrator;
 use mission_control_core::plugins::{Manifest, PluginHost};
-use mission_control_testing::database;
+use mission_control_testing::{create_users_table, database};
 
 fn message() -> MailMessage {
     MailMessage::text("ann@example.test", "Hello", "Hi Ann.")
@@ -132,6 +132,7 @@ fn manifest(slug: &str) -> Manifest {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
     let test = database().await;
+    create_users_table(test.db()).await;
     migrator().unwrap().run(test.db()).await.unwrap();
     let hooks = Arc::new(Hooks::new());
     let host = PluginHost::new(Arc::clone(&hooks), test.shared()).unwrap();
