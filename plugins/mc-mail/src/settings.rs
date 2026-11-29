@@ -54,11 +54,15 @@ pub enum Mailer {
     Smtp2Go,
     /// SparkPost.
     SparkPost,
+    /// Gmail, through the Gmail API with OAuth.
+    Gmail,
+    /// Outlook, through Microsoft Graph with OAuth.
+    Outlook,
 }
 
 impl Mailer {
     /// The names `MAIL_MAILER` takes (lowercase).
-    pub const NAMES: [&'static str; 14] = [
+    pub const NAMES: [&'static str; 16] = [
         "smtp",
         "emailit",
         "elasticemail",
@@ -73,6 +77,8 @@ impl Mailer {
         "brevo",
         "smtp2go",
         "sparkpost",
+        "gmail",
+        "outlook",
     ];
 
     /// The mailer a `MAIL_MAILER` name means (`sendinblue` is Brevo's old name).
@@ -92,6 +98,8 @@ impl Mailer {
             "brevo" | "sendinblue" => Self::Brevo,
             "smtp2go" => Self::Smtp2Go,
             "sparkpost" => Self::SparkPost,
+            "gmail" => Self::Gmail,
+            "outlook" => Self::Outlook,
             _ => return None,
         })
     }

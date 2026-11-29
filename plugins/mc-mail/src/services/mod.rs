@@ -5,10 +5,13 @@
 
 pub mod brevo;
 pub mod elasticemail;
+pub mod gmail;
 pub mod mailersend;
 pub mod mailgun;
 pub mod mailjet;
 pub mod mandrill;
+pub mod oauth;
+pub mod outlook;
 pub mod postmark;
 pub mod resend;
 pub mod sendgrid;
@@ -47,6 +50,8 @@ pub fn send(
         Mailer::Brevo => brevo::send(message_json, env, http),
         Mailer::Smtp2Go => smtp2go::send(message_json, env, http),
         Mailer::SparkPost => sparkpost::send(message_json, env, http),
+        Mailer::Gmail => gmail::send(message_json, env, http),
+        Mailer::Outlook => outlook::send(message_json, env, http),
         Mailer::Smtp | Mailer::Emailit => Err("this mailer is not an API transport".to_owned()),
     }
 }

@@ -10,6 +10,7 @@ pub mod api;
 pub mod emailit;
 pub mod http;
 pub mod message;
+pub mod mime;
 pub mod services;
 pub mod settings;
 pub mod smtp;

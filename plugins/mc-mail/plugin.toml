@@ -25,6 +25,10 @@ hosts = [
     "api.smtp2go.com",
     "api.sparkpost.com",
     "api.eu.sparkpost.com",
+    "oauth2.googleapis.com",
+    "gmail.googleapis.com",
+    "login.microsoftonline.com",
+    "graph.microsoft.com",
 ]
 # Secrets: read from the environment (.env) by config-get, never stored or shown.
 env = [
@@ -44,6 +48,8 @@ env = [
     "BREVO_API_KEY",
     "SMTP2GO_API_KEY",
     "SPARKPOST_API_KEY",
+    "GMAIL_CLIENT_SECRET",
+    "OUTLOOK_CLIENT_SECRET",
 ]
 # Non-secret settings: saved by the admin's Mail settings screen, in the database.
 settings = [
@@ -59,4 +65,8 @@ settings = [
     "MAILGUN_ENDPOINT",
     "SENDGRID_REGION",
     "SPARKPOST_REGION",
+    "GMAIL_CLIENT_ID",
+    "GMAIL_REFRESH_TOKEN",
+    "OUTLOOK_CLIENT_ID",
+    "OUTLOOK_REFRESH_TOKEN",
 ]
