@@ -10,9 +10,11 @@
 //! }
 //! ```
 
+mod feed;
 mod render;
 mod route;
 
+pub use feed::RSS2_CONTENT_TYPE;
 pub(crate) use render::trim_excerpt;
 pub use render::{
     ActiveThemeError, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,
@@ -20,8 +22,8 @@ pub use render::{
 };
 pub use route::{
     Archive, ArchiveRules, MAX_POSTS_PER_PAGE, MainQuery, Query, Resolved, TaxonomyRule,
-    author_link, post_links, query_posts, resolve, resolve_with_archives, term_links,
-    term_links_with,
+    author_link, canonical_slash, post_links, query_posts, resolve, resolve_with_archives,
+    term_links, term_links_with,
 };
 pub(crate) use route::{
     NON_PUBLIC_TYPES, SearchTerm, decode, escape_like, search_terms, visitor_readable,

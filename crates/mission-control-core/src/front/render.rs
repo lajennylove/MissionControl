@@ -69,10 +69,11 @@ use orbit_orm::{Database, Error, Model, raw};
 use propel_runtime::{AssetSource, Assets, RenderError, render_with_assets};
 use serde::Serialize;
 
+use super::feed;
 use super::route::{option, text};
 use super::{
-    Archive, ArchiveRules, MainQuery, Query, Resolved, author_link, post_links, query_posts,
-    resolve_with_archives, term_links_with,
+    Archive, ArchiveRules, MainQuery, Query, Resolved, author_link, canonical_slash, post_links,
+    query_posts, resolve_with_archives, term_links_with,
 };
 use crate::content::{
     MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta, make_slug,
@@ -117,6 +118,12 @@ pub enum Response {
         status: u16,
         /// The HTML.
         html: String,
+    },
+    /// A feed: the RSS 2.0 document, sent with its `Content-Type`
+    /// ([`RSS2_CONTENT_TYPE`](super::RSS2_CONTENT_TYPE)).
+    Feed {
+        /// The XML.
+        body: String,
     },
     /// A redirect, such as an old slug's 301.
     Redirect {
@@ -406,11 +413,21 @@ impl Frontend {
                     .await?
             }
         };
+        let query_string = Query::parse(query);
+        let resolved = match preview {
+            Some(_) => resolved,
+            None => canonical_slash(&options.structure, path, &query_string, resolved),
+        };
         if let Resolved::Redirect { location, status } = resolved {
             return Ok(Response::Redirect {
                 location: format!("{}{location}", options.home),
                 status,
             });
+        }
+        if let Resolved::Feed { comments, of } = &resolved {
+            return self
+                .feed(&options, *comments, of, &resolved, path, query)
+                .await;
         }
         let main = query_posts(db, &resolved).await?;
         let page_template = match singular_post(&resolved) {
@@ -444,6 +461,121 @@ impl Frontend {
             200
         };
         Ok(Response::Page { status, html })
+    }
+
+    /// The RSS 2.0 feed of `of` (`feed-rss2.php`), or the comments feed (`feed-rss2-comments.php`),
+    /// which has no items until Mission Control has comments.
+    async fn feed(
+        &self,
+        options: &Options,
+        comments: bool,
+        of: &Resolved,
+        resolved: &Resolved,
+        path: &str,
+        query: &str,
+    ) -> Result<Response, FrontError> {
+        let db = &*self.db;
+        let main = query_posts(db, resolved).await?;
+        let views = self.post_views(options, &main.posts).await?;
+        let mut items = Vec::new();
+        for (post, view) in main.posts.iter().zip(&views) {
+            let mut categories: Vec<String> = Vec::new();
+            for taxonomy in [Taxonomy::CATEGORY, Taxonomy::POST_TAG] {
+                if taxonomy.is_for(&post.post_type) {
+                    for term in post.terms(db, &taxonomy).await? {
+                        let name = crate::text::decode_entities(&term.name);
+                        if !categories.contains(&name) {
+                            categories.push(name);
+                        }
+                    }
+                }
+            }
+            let when = post.published_at.unwrap_or(post.modified_at);
+            items.push(feed::Item {
+                title: strip_all_tags(&view.title),
+                link: view.url.clone(),
+                creator: view.author.clone(),
+                pub_date: when.format("%a, %d %b %Y %H:%M:%S +0000").to_string(),
+                categories,
+                guid: format!("{}/?p={}", options.home, post.id),
+                description: view.excerpt.clone(),
+                content: if view.password_required {
+                    String::new()
+                } else {
+                    view.content.replace("]]>", "]]&gt;")
+                },
+            });
+        }
+        let archive = self.archive_view(of).await?;
+        // `wp_get_document_title` for a feed: the request's title, then the site's name.
+        let site_title = |what: Option<String>| {
+            let mut parts: Vec<String> = what.into_iter().collect();
+            parts.push(options.name.clone());
+            parts.retain(|part| !part.is_empty());
+            parts.join(TITLE_SEPARATOR)
+        };
+        let named = match of {
+            Resolved::Search { terms, .. } => Some(format!("Search Results for “{terms}”")),
+            Resolved::Archive { .. } => Some(archive.name.clone()),
+            Resolved::Home { page, .. } => Some(page.title.clone()),
+            _ => None,
+        };
+        let post = singular_post(of).filter(|_| comments);
+        let title = match (comments, post, of) {
+            (true, Some(post), _) => format!("Comments on: {}", strip_all_tags(&post.title)),
+            (true, None, Resolved::Search { terms, .. }) => {
+                format!("Comments for {} searching on {terms}", options.name)
+            }
+            (true, None, _) => format!("Comments for {}", site_title(named)),
+            (false, ..) => site_title(named),
+        };
+        let link = match post {
+            Some(post) => {
+                let links = post_links(db, &options.structure, std::slice::from_ref(post)).await?;
+                format!(
+                    "{}{}",
+                    options.home,
+                    links.first().cloned().unwrap_or_default()
+                )
+            }
+            None => options.home.clone(),
+        };
+        // `get_feed_build_date`: the newest change among the feed's posts, else of any post.
+        let newest = match main.posts.iter().map(|post| post.modified_at).max() {
+            Some(date) => Some(date),
+            None => {
+                let latest = query_posts(
+                    db,
+                    &Resolved::FrontPage {
+                        page: None,
+                        paged: 1,
+                    },
+                )
+                .await?;
+                latest.posts.first().map(|post| post.modified_at)
+            }
+        };
+        let channel = feed::Channel {
+            title,
+            self_link: format!(
+                "{}{path}{}",
+                options.home,
+                if query.is_empty() {
+                    String::new()
+                } else {
+                    format!("?{query}")
+                }
+            ),
+            link,
+            description: options.description.clone(),
+            build_date: newest
+                .map(|date| date.format("%a, %d %b %Y %H:%M:%S +0000").to_string())
+                .unwrap_or_default(),
+            language: (!comments).then(|| SITE_LANGUAGE.to_owned()),
+        };
+        Ok(Response::Feed {
+            body: feed::rss2(&channel, &items, comments),
+        })
     }
 
     /// The template context for a request.
@@ -785,7 +917,17 @@ impl Frontend {
                     _ => ("Year", year.to_string(), String::new()),
                 }
             }
-            Archive::PostType(post_type) => ("Archives", post_type.clone(), String::new()),
+            Archive::PostType(post_type) => {
+                // `post_type_archive_title`: the type's plural label, `labels->name`.
+                let label = self
+                    .registry
+                    .as_ref()
+                    .and_then(|registry| registry.post_type(post_type))
+                    .map(|def| def.labels.name)
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| post_type.clone());
+                ("Archives", label, String::new())
+            }
         };
         Ok(ArchiveView {
             title: format!("{prefix}: {name}"),
@@ -1145,7 +1287,7 @@ fn body_class(resolved: &Resolved, found_posts: i64, page_template: Option<&str>
             });
         }
         Resolved::NotFound => push("error404".to_owned()),
-        Resolved::Redirect { .. } => {}
+        Resolved::Redirect { .. } | Resolved::Feed { .. } => {}
     }
     let paged = paged_of(resolved);
     if paged > 1 {
@@ -1169,7 +1311,7 @@ fn document_title(options: &Options, resolved: &Resolved, archive: &ArchiveView)
         Resolved::Single(post) | Resolved::Page(post) | Resolved::Attachment(post) => {
             parts.push(post.title.clone());
         }
-        Resolved::Redirect { .. } => {}
+        Resolved::Redirect { .. } | Resolved::Feed { .. } => {}
     }
     let paged = paged_of(resolved);
     if paged > 1 && !matches!(resolved, Resolved::NotFound) {
@@ -1589,7 +1731,7 @@ impl Conditionals {
             }
             Resolved::Search { .. } => is.search = true,
             Resolved::NotFound => is.not_found = true,
-            Resolved::Redirect { .. } => {}
+            Resolved::Redirect { .. } | Resolved::Feed { .. } => {}
         }
         is
     }

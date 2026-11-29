@@ -37,10 +37,13 @@
 //! - Post type archives at a pretty path (`has_archive`), custom rewrite slugs and hierarchical
 //!   custom types need the post type registry; a custom type resolves at `{front}{type}/{slug}`,
 //!   `?{type}={slug}` and `?post_type={type}`, when the database has a post of that type.
-//! - Feeds, embeds, trackbacks, comment pages, `<!--nextpage-->` pages (`/post/2/`), attachment
-//!   pages under a post (`/post/photo/`), `wp_old_date_redirect`, and most canonical redirects
-//!   (trailing slashes, `/page/1/`, `?cat=` and `?author=` to their pretty links,
-//!   `redirect_guess_404_permalink`).
+//! - Embeds, trackbacks, comment pages, comments in feeds (there are no comments yet),
+//!   `<!--nextpage-->` pages (`/post/2/`), attachment pages under a post (`/post/photo/`),
+//!   `wp_old_date_redirect`, and the canonical redirects that are not yet made (`/page/1/`,
+//!   `?genre=` and `?taxonomy=&term=` to their pretty links, `?p=ID&feed=rss2` to the post's
+//!   comments feed link, the Atom, RDF and RSS 0.9x feeds). Feeds, the trailing slash (see [`canonical_slash`]), `?cat=`,
+//!   `?category_name=`, `?tag=` and `?author=` to their pretty links, and
+//!   `redirect_guess_404_permalink` are made.
 //! - The `timezone_string` option: dates use `gmt_offset` only.
 
 use std::collections::HashMap;
@@ -79,6 +82,8 @@ fn posts_per_page(value: Option<f64>) -> Option<i64> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     pairs: Vec<(String, String)>,
+    /// The query string as sent, without a leading `?`.
+    raw: String,
 }
 
 impl Query {
@@ -93,7 +98,29 @@ impl Query {
                 (decode(key, true), decode(value, true))
             })
             .collect();
-        Self { pairs }
+        Self {
+            pairs,
+            raw: query.trim_start_matches('?').to_owned(),
+        }
+    }
+
+    /// The query string as it was parsed, without a leading `?`.
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    /// The query string without the variables in `keys` (`remove_query_arg`), each remaining
+    /// pair as it was sent.
+    fn without(&self, keys: &[&str]) -> String {
+        self.raw
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter(|pair| {
+                let key = decode(pair.split_once('=').map_or(*pair, |(k, _)| k), true);
+                !keys.contains(&key.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("&")
     }
 
     /// The value of `key`, the last one when it repeats.
@@ -193,6 +220,16 @@ pub enum Resolved {
         location: String,
         /// The HTTP status: 301.
         status: u16,
+    },
+    /// A feed (`is_feed`): `comments` for a comments feed (`is_comment_feed`: a post's, or the
+    /// site's under `/comments/feed/`), otherwise the posts feed of `of`, the list the feed is
+    /// of (the site's latest posts, a category, a tag, an author, a search, a date, a type).
+    /// `of` is the post for a comments feed of one post.
+    Feed {
+        /// Whether it is a comments feed.
+        comments: bool,
+        /// What the feed is of.
+        of: Box<Resolved>,
     },
     /// Nothing is here (`is_404`).
     NotFound,
@@ -406,6 +443,49 @@ pub async fn resolve_with_archives(
     router.query(&vars).await
 }
 
+/// The trailing slash of `redirect_canonical`: under pretty permalinks, a found request whose
+/// path does not end as the structure's links do (`user_trailingslashit`: with a slash when the
+/// structure ends with one, without otherwise) is a 301 to the path that does, the query string
+/// kept. The front page, a search and a request that is not found or already redirects are
+/// left alone, as WordPress leaves them.
+///
+/// [`resolve`] reads the content a URL names whatever its slash; the front end applies this to
+/// its answer, as WordPress runs `redirect_canonical` after the query.
+pub fn canonical_slash(
+    structure: &PermalinkStructure,
+    path: &str,
+    query: &Query,
+    resolved: Resolved,
+) -> Resolved {
+    let searching = |r: &Resolved| matches!(r, Resolved::Search { .. });
+    let skip = match &resolved {
+        Resolved::NotFound | Resolved::Redirect { .. } => true,
+        Resolved::Feed { of, .. } => searching(of),
+        other => searching(other),
+    };
+    let trimmed = path.trim_end_matches('/');
+    if skip || structure.is_plain() || trimmed.is_empty() {
+        return resolved;
+    }
+    let wanted = if structure.uses_trailing_slash() {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    };
+    if wanted == path {
+        return resolved;
+    }
+    let location = if query.raw().is_empty() {
+        wanted
+    } else {
+        format!("{wanted}?{}", query.raw())
+    };
+    Resolved::Redirect {
+        location,
+        status: 301,
+    }
+}
+
 /// The posts a request shows, as WordPress's main `WP_Query` holds them after the request is
 /// resolved: the loop's posts, how many posts the whole list has and how many pages it fills.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -438,8 +518,27 @@ pub async fn query_posts(db: &Database, resolved: &Resolved) -> Result<MainQuery
         max_num_pages: 1,
     };
     let site = Site::load(db).await?;
+    // A feed lists `posts_per_rss` posts of the first page of what it is of; the comments feed
+    // of a post, and the site's, list comments, which do not exist yet.
+    let first;
+    let (site, resolved) = match resolved {
+        Resolved::Feed { comments: true, .. } => return Ok(MainQuery::default()),
+        Resolved::Feed { of, .. } => {
+            first = first_page(of);
+            (
+                Site {
+                    per_page: site.rss_per_page,
+                    ..site
+                },
+                &first,
+            )
+        }
+        other => (site, other),
+    };
     let (listing, paged) = match resolved {
-        Resolved::Redirect { .. } | Resolved::NotFound => return Ok(MainQuery::default()),
+        Resolved::Redirect { .. } | Resolved::NotFound | Resolved::Feed { .. } => {
+            return Ok(MainQuery::default());
+        }
         Resolved::Single(post) | Resolved::Page(post) | Resolved::Attachment(post) => {
             return Ok(singular(post));
         }
@@ -501,6 +600,19 @@ pub async fn query_posts(db: &Database, resolved: &Resolved) -> Result<MainQuery
         }
     };
     list_page(db, &site, &listing, paged).await
+}
+
+/// `resolved` as its first page.
+fn first_page(resolved: &Resolved) -> Resolved {
+    let mut first = resolved.clone();
+    match &mut first {
+        Resolved::FrontPage { paged, .. }
+        | Resolved::Home { paged, .. }
+        | Resolved::Archive { paged, .. }
+        | Resolved::Search { paged, .. } => *paged = 1,
+        _ => {}
+    }
+    first
 }
 
 /// The post types a taxonomy's archive lists, as the borrowed names a [`Listing`] takes; `post`
@@ -724,6 +836,8 @@ struct Site {
     posts_page: Option<i64>,
     /// `posts_per_page`; `None` shows every post on one page.
     per_page: Option<i64>,
+    /// `posts_per_rss`, how many posts a feed has.
+    rss_per_page: Option<i64>,
     /// `gmt_offset`, for the dates in URLs.
     offset: FixedOffset,
     /// `category_base`, empty for `category` under the front.
@@ -753,6 +867,8 @@ impl Site {
                 .as_ref()
                 .and_then(number),
         );
+        let rss_per_page =
+            posts_per_page(option(db, "posts_per_rss").await?.as_ref().and_then(number));
         let offset = crate::content::gmt_offset(db).await?;
         let base = async |name| -> Result<String, Error> {
             Ok(option(db, name)
@@ -766,6 +882,7 @@ impl Site {
             front_page,
             posts_page,
             per_page,
+            rss_per_page,
             offset,
             category_base: base("category_base").await?,
             tag_base: base("tag_base").await?,
@@ -883,14 +1000,40 @@ struct Vars {
     /// Whether `p` or `page_id` came from the query string, which `redirect_canonical` sends
     /// to the pretty link.
     id_in_query: bool,
+    /// A feed is asked for (`feed`): by the path (`/feed/`) or `?feed=rss2`.
+    feed: bool,
+    /// `withcomments`, or `/comments/feed/`: the comments feed of the site.
+    with_comments: bool,
+    /// A feed type this build does not serve (`atom`, `rdf`, `rss`).
+    feed_unsupported: bool,
+    /// The path was the site's root, so every variable came from the query string.
+    bare_path: bool,
+    /// `cat`, `category_name` or `tag` came from the query string, which `redirect_canonical`
+    /// sends to the pretty term link.
+    term_in_query: bool,
+    /// `author` came from the query string as digits, which `redirect_canonical` sends to the
+    /// pretty author link.
+    author_in_query: bool,
+    /// The request's query string, to keep what a redirect does not remove.
+    query: Query,
 }
 
 impl Vars {
     /// Sets the variables the query string gives, over the path's.
     fn overlay(&mut self, query: &Query) {
+        self.query = query.clone();
         for (key, value) in &query.pairs {
             let v = value.as_str();
             match key.as_str() {
+                "feed" => match v {
+                    "feed" | "rss2" => self.feed = true,
+                    "" => {}
+                    _ => {
+                        self.feed = true;
+                        self.feed_unsupported = true;
+                    }
+                },
+                "withcomments" => self.with_comments = !v.is_empty() && v != "0",
                 "p" => {
                     self.p = v.parse().ok();
                     self.id_in_query = true;
@@ -915,12 +1058,24 @@ impl Vars {
                 "minute" => self.minute = v.parse().ok(),
                 "second" => self.second = v.parse().ok(),
                 "m" => self.m = non_empty(v),
-                "category_name" => self.category_name = non_empty(v),
-                "cat" => self.cat = v.parse().ok(),
-                "tag" => self.tag = non_empty(v),
+                "category_name" => {
+                    self.category_name = non_empty(v);
+                    self.term_in_query |= self.category_name.is_some();
+                }
+                "cat" => {
+                    self.cat = v.parse().ok();
+                    self.term_in_query |= self.cat.is_some();
+                }
+                "tag" => {
+                    self.tag = non_empty(v);
+                    self.term_in_query |= self.tag.is_some();
+                }
                 "taxonomy" => self.taxonomy = non_empty(v),
                 "term" => self.term = non_empty(v),
-                "author" => self.author = v.parse().ok(),
+                "author" => {
+                    self.author = v.parse().ok();
+                    self.author_in_query = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+                }
                 "author_name" => self.author_name = non_empty(v),
                 "s" => self.s = Some(v.to_owned()),
                 "paged" => self.paged = v.parse().ok(),
@@ -1029,12 +1184,35 @@ impl Router<'_> {
             return Ok(None);
         }
         if rel.is_empty() {
-            return Ok(Some(Vars::default()));
+            return Ok(Some(Vars {
+                bare_path: true,
+                ..Vars::default()
+            }));
         }
         // Plain permalinks have no rewrite rules.
         if self.structure.is_plain() {
             return Ok(None);
         }
+        // The feed rules, `feed/(feed|rss2)/?$` and `(feed|rss2)/?$`, after the content's own.
+        let (rel, feed) = split_feed(rel);
+        let vars = match feed {
+            PathFeed::Unsupported => return Ok(None),
+            // `comments/feed/`: the comments of the whole site.
+            PathFeed::Rss2 if rel == "comments" => Some(Vars {
+                with_comments: true,
+                ..Vars::default()
+            }),
+            _ if rel.is_empty() => Some(Vars::default()),
+            _ => self.match_rules(rel).await?,
+        };
+        Ok(vars.map(|vars| Vars {
+            feed: feed == PathFeed::Rss2,
+            ..vars
+        }))
+    }
+
+    /// The query variables the rewrite rules give the non-empty `rel`, without its feed.
+    async fn match_rules(&self, rel: &str) -> Result<Option<Vars>, Error> {
         let (base, paged) = split_paged(rel);
         let mut vars = Vars {
             paged,
@@ -1208,8 +1386,39 @@ impl Router<'_> {
         }
     }
 
-    /// Turns the variables into the request's content, as `WP_Query` and `handle_404` do.
+    /// Turns the variables into the request's content, as `WP_Query` and `handle_404` do, and
+    /// into a feed of it when one is asked for.
     async fn query(&self, vars: &Vars) -> Result<Resolved, Error> {
+        if vars.feed_unsupported {
+            return Ok(Resolved::NotFound);
+        }
+        let resolved = self.query_content(vars).await?;
+        if !vars.feed {
+            return Ok(resolved);
+        }
+        Ok(match resolved {
+            Resolved::Redirect { .. } | Resolved::NotFound => resolved,
+            // A feed of one post is its comments (`is_comment_feed` for a singular request).
+            Resolved::Single(_) | Resolved::Page(_) | Resolved::Attachment(_) => Resolved::Feed {
+                comments: true,
+                of: Box::new(resolved),
+            },
+            // The static front page has no feed of its own: `/feed/` is the latest posts.
+            Resolved::FrontPage { page: Some(_), .. } => Resolved::Feed {
+                comments: vars.with_comments,
+                of: Box::new(Resolved::FrontPage {
+                    page: None,
+                    paged: 1,
+                }),
+            },
+            other => Resolved::Feed {
+                comments: vars.with_comments,
+                of: Box::new(other),
+            },
+        })
+    }
+
+    async fn query_content(&self, vars: &Vars) -> Result<Resolved, Error> {
         let paged = vars.paged.filter(|n| *n > 1).unwrap_or(1);
         // Singular queries.
         if let Some(id) = vars.attachment_id {
@@ -1269,6 +1478,10 @@ impl Router<'_> {
             let Some(tag) = tag.filter(|t| t.slug == *slug) else {
                 return Ok(Resolved::NotFound);
             };
+            if vars.term_in_query && vars.bare_path && !self.structure.is_plain() {
+                let link = self.list_link(&self.tag_prefix(), &tag.slug, 1);
+                return Ok(self.redirect_keeping_query(link, vars, &["tag"]));
+            }
             let listing = Listing {
                 term_taxonomy_ids: Some(vec![tag.term_taxonomy_id]),
                 ..Listing::default()
@@ -1297,12 +1510,45 @@ impl Router<'_> {
                 ..Listing::default()
             };
             let count = listing.count(self.db).await?;
+            // `?author=1` goes to the author's link when the user exists and has a published
+            // post (`redirect_canonical`).
+            if vars.author_in_query
+                && vars.author_name.is_none()
+                && exists > 0
+                && count > 0
+                && !self.structure.is_plain()
+                && let Some(link) = self.author_path(author).await?
+            {
+                return Ok(self.redirect_keeping_query(link, vars, &["author"]));
+            }
             return Ok(self.list(Archive::Author(author), count, paged, exists > 0));
         }
         if vars.has_date() {
             return self.date(vars, paged).await;
         }
         self.home(paged).await
+    }
+
+    /// A 301 to `path`, with the request's query string but the variables in `remove`.
+    fn redirect_keeping_query(&self, path: String, vars: &Vars, remove: &[&str]) -> Resolved {
+        let rest = vars.query.without(remove);
+        Resolved::Redirect {
+            location: if rest.is_empty() {
+                path
+            } else {
+                format!("{path}?{rest}")
+            },
+            status: 301,
+        }
+    }
+
+    /// The path of user `id`'s author archive, from the nicename (the user's name through
+    /// `make_slug`).
+    async fn author_path(&self, id: i64) -> Result<Option<String>, Error> {
+        let name: Option<(String,)> =
+            raw::fetch_optional(self.db, "SELECT name FROM users WHERE id = ?", &[id.into()])
+                .await?;
+        Ok(name.and_then(|(name,)| author_link(self.structure, id, &make_slug(&name))))
     }
 
     /// The custom taxonomy and term path the request names, when the taxonomy is known: the
@@ -1486,7 +1732,54 @@ impl Router<'_> {
         {
             return self.redirect_to(&post).await;
         }
+        if let Some(post) = self.guess_404(vars).await? {
+            return self.redirect_to(&post).await;
+        }
         Ok(Resolved::NotFound)
+    }
+
+    /// `redirect_guess_404_permalink`: a 404 on a name (the post's `name`, or the `pagename` a
+    /// page rule read) is sent to the first published post whose slug starts with it, of the
+    /// type the request names or of any public type, on the date the request names. The match
+    /// is the loose one (`post_name LIKE 'name%'`), compared without case on every database.
+    async fn guess_404(&self, vars: &Vars) -> Result<Option<Post>, Error> {
+        let Some(name) = vars.name.as_ref().or(vars.pagename.as_ref()) else {
+            return Ok(None);
+        };
+        let name = name.trim_matches('/');
+        if name.is_empty() {
+            return Ok(None);
+        }
+        if let Some(post_type) = &vars.post_type
+            && !is_public_type(post_type)
+        {
+            return Ok(None);
+        }
+        let like = format!("{}%", escape_like(&name.to_lowercase()));
+        let mut sql = String::from("SELECT id FROM posts WHERE LOWER(slug) LIKE ? ESCAPE '!'");
+        let mut binds: Vec<Sql> = vec![like.into()];
+        if let Some(post_type) = &vars.post_type {
+            sql.push_str(" AND post_type = ?");
+            binds.push(post_type.as_str().into());
+        }
+        sql.push_str(" AND status IN ('publish', 'inherit') ORDER BY id LIMIT 100");
+        let ids: Vec<(i64,)> = raw::fetch_all(self.db, &sql, &binds).await?;
+        for (id,) in ids {
+            let Some(post) = Post::query().find(self.db, id).await? else {
+                continue;
+            };
+            // The SQL compare ignores case on some databases: the slug must start with the name
+            // as written, so a case or padding variant is not guessed (see the module notes).
+            if post.slug.starts_with(name)
+                && is_public_type(&post.post_type)
+                && self.dates_match(vars, &post)
+                && self.can_link(&post)
+                && self.can_read(&post).await?
+            {
+                return Ok(Some(post));
+            }
+        }
+        Ok(None)
     }
 
     /// `?attachment_id=`.
@@ -1566,6 +1859,10 @@ impl Router<'_> {
         let Some(term) = term else {
             return Ok(Resolved::NotFound);
         };
+        if vars.term_in_query && vars.bare_path && !self.structure.is_plain() {
+            let link = self.list_link(&self.category_prefix(), &categories.path(&term), 1);
+            return Ok(self.redirect_keeping_query(link, vars, &["cat", "category_name"]));
+        }
         let listing = Listing {
             term_taxonomy_ids: Some(categories.with_descendants(&term)),
             ..Listing::default()
@@ -2155,6 +2452,35 @@ pub(crate) fn search_terms(s: &str) -> Vec<SearchTerm> {
         }];
     }
     terms
+}
+
+/// The feed a path ends with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathFeed {
+    /// No feed.
+    None,
+    /// `feed/`, `feed/feed/`, `feed/rss2/` or `rss2/`: the RSS 2.0 feed.
+    Rss2,
+    /// `rdf`, `rss` or `atom`, which WordPress serves and this build does not.
+    Unsupported,
+}
+
+/// `rel` without a trailing feed (`feed/(feed|rdf|rss|rss2|atom)` or the type alone, as
+/// WordPress's feed rewrite rules), and which feed it was.
+fn split_feed(rel: &str) -> (&str, PathFeed) {
+    let (head, last) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let kind = match last {
+        "feed" | "rss2" => PathFeed::Rss2,
+        "rdf" | "rss" | "atom" => PathFeed::Unsupported,
+        _ => return (rel, PathFeed::None),
+    };
+    // `feed/{type}`: the type after the word `feed`.
+    let (before, word) = head.rsplit_once('/').unwrap_or(("", head));
+    if word == "feed" && !head.is_empty() {
+        return (before, kind);
+    }
+    // The type alone is a rule only for `feed` and the types; a lone `rdf` is the type too.
+    (head, kind)
 }
 
 /// `rel` without a trailing `page/N` (WordPress's paged rules), and `N`.
