@@ -318,7 +318,7 @@ fn hostile_input_stays_linear() {
 fn caption_renders_wordpress_html5_figure() {
     let s = Arc::new(Shortcodes::new());
     s.register_core_shortcodes();
-    assert!(s.shortcode_exists("caption") && s.shortcode_exists("wp_caption"));
+    assert!(s.shortcode_exists("caption") && s.shortcode_exists("mc_caption"));
     let img = r#"<img src="/u/a-300x225.jpg" alt="x" width="300" height="225" class="size-medium wp-image-7" />"#;
 
     // What the editor's Add Media inserts: the caption after the image.
@@ -333,7 +333,7 @@ fn caption_renders_wordpress_html5_figure() {
     );
     // A link around the image stays with it; text before the image is dropped, as WordPress.
     let out = s.do_shortcodes(&format!(
-        r#"[wp_caption id="attachment_7" width="300px"]before <a href="/x">{img}</a>  Cap [/wp_caption]"#
+        r#"[mc_caption id="attachment_7" width="300px"]before <a href="/x">{img}</a>  Cap [/mc_caption]"#
     ));
     assert_eq!(
         out,

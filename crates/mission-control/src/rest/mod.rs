@@ -37,7 +37,7 @@ pub(crate) type Json = (Status, (ContentType, String));
 /// rank just above `rank`, after the posts routes and before the catch-alls. The users, media,
 /// types, taxonomies, statuses, settings and search routes rank first ([`FIXED_BASE_RANK`]).
 pub(crate) fn routes(rank: isize) -> Vec<Route> {
-    let mut routes = rocket::routes![wp_json, rest_route];
+    let mut routes = rocket::routes![mc_json, rest_route];
     for route in &mut routes {
         route.rank = rank;
     }
@@ -82,11 +82,11 @@ async fn answer(db: &Database, routes: &RestRoutes, meta_keys: &MetaKeys, route:
     }
 }
 
-/// `/mc-json`, with or without a trailing slash, and any path under it that no other REST route
+/// WordPress's `wp-json` (REST API root) route: `/mc-json`, with or without a trailing slash, and any path under it that no other REST route
 /// answers. The path is read from the request, not from a path guard, so a segment such as
 /// `.hidden` or `a:b` gets `rest_no_route` like any other unknown route.
 #[rocket::get("/mc-json/<_..>")]
-async fn wp_json(
+async fn mc_json(
     origin: &Origin<'_>,
     _auth: auth::RestAuth,
     db: &State<Arc<Database>>,

@@ -158,7 +158,7 @@ impl Shortcodes {
     /// [`register_the_content`](Self::register_the_content). A plugin may register the tag again
     /// to replace it.
     pub fn register_core_shortcodes(self: &Arc<Self>) {
-        for tag in ["caption", "wp_caption"] {
+        for tag in ["caption", "mc_caption"] {
             let weak = Arc::downgrade(self);
             self.add_shortcode(tag, crate::hooks::Owner::Core, move |atts, content| {
                 img_caption_shortcode(atts, content, &weak)
