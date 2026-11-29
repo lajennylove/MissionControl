@@ -444,7 +444,7 @@ pub(crate) async fn mount_panel(
     }
     let menu_types = menu_object_types(&resources, &registry);
     let menu_sources = menus::menu_sources(&menu_types, &resources, &registry);
-    let menus = match register_nav_menus_resource(theme, menu_types) {
+    let menus = match register_nav_menus_resource(theme, menu_types.clone()) {
         Ok(()) => true,
         Err(e) => {
             log::error!("The Menus screen is not served by this app: {e}");
@@ -512,6 +512,10 @@ pub(crate) async fn mount_panel(
         .attach(ThemesLabel {
             themes_dir: themes_dir.to_path_buf(),
         })
+        .attach(NavMenusTheme {
+            themes_dir: themes_dir.to_path_buf(),
+            types: menu_types,
+        })
         .manage(quick_draft::QuickDraftNotices::default())
         .attach(menus::MenuBuilderViews)
         .attach(theme_browser::ThemeBrowserViews)
@@ -577,6 +581,35 @@ impl Fairing for ThemesLabel {
         {
             log::error!("The Themes label could not be refreshed: {e}");
         }
+    }
+}
+
+/// Keeps the Menus screen on the active theme: before each request under the admin, when the
+/// active theme changed, the screen is registered again with that theme's locations, so a
+/// location saved after an activation goes under the theme shown now (WordPress's Menus screen
+/// does the same at once).
+struct NavMenusTheme {
+    themes_dir: std::path::PathBuf,
+    types: Vec<(MenuObjectType, String)>,
+}
+
+#[rocket::async_trait]
+impl Fairing for NavMenusTheme {
+    fn info(&self) -> Info {
+        Info {
+            name: "Mission Control Menus theme",
+            kind: Kind::Request,
+        }
+    }
+
+    async fn on_request(&self, request: &mut Request<'_>, _: &mut Data<'_>) {
+        if request.uri().path().segments().next() != Some(ADMIN_SEGMENT) {
+            return;
+        }
+        let Some(db) = request.rocket().state::<Arc<Database>>() else {
+            return;
+        };
+        mission_control_core::admin::refresh_nav_menus(db, &self.themes_dir, &self.types).await;
     }
 }
 
