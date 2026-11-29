@@ -387,6 +387,7 @@ impl Frontend {
             STYLES_PRIORITY,
         );
         crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
+        crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
     }
 
     /// This front end with the post types of `registry` deciding the archives: a type with
@@ -478,18 +479,28 @@ impl Frontend {
         self.hooks
             .mc_do_action(MC_TEMPLATE_REDIRECT, redirect.clone())
             .await;
+        let mut error_status = None;
         if let Some((location, status)) = redirect.take() {
-            let location = if location.starts_with('/') {
-                format!("{}{location}", options.home)
+            if matches!(status, 410 | 451) {
+                // An error page: the request is answered as not found, with this status.
+                error_status = Some(status);
             } else {
-                location
-            };
-            return Ok(Response::Redirect { location, status });
+                return Ok(Response::Redirect {
+                    location: if location.starts_with('/') {
+                        format!("{}{location}", options.home)
+                    } else {
+                        location
+                    },
+                    status,
+                });
+            }
         }
         let query_string = Query::parse(query);
-        let resolved = match preview {
-            Some(_) => resolved,
-            None => canonical_slash(&options.structure, path, &query_string, resolved),
+        let resolved = match (preview, error_status) {
+            // A 410 or 451 rule: the theme's not-found template, with the rule's status.
+            (_, Some(_)) => Resolved::NotFound,
+            (Some(_), None) => resolved,
+            (None, None) => canonical_slash(&options.structure, path, &query_string, resolved),
         };
         if let Resolved::Redirect { location, status } = resolved {
             return Ok(Response::Redirect {
@@ -529,10 +540,10 @@ impl Frontend {
             )
             .await?;
         let html = render_with_assets(&self.loader, &self.assets, &located.view, &context)?;
-        let status = if resolved == Resolved::NotFound {
-            404
-        } else {
-            200
+        let status = match (error_status, &resolved) {
+            (Some(status), _) => status,
+            (None, Resolved::NotFound) => 404,
+            (None, _) => 200,
         };
         Ok(Response::Page { status, html })
     }

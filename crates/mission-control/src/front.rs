@@ -79,6 +79,8 @@ impl<'r> Responder<'r, 'static> for Page {
             }
             Response::Redirect { location, status } => match status {
                 302 => Redirect::found(location),
+                307 => Redirect::temporary(location),
+                308 => Redirect::permanent(location),
                 _ => Redirect::moved(location),
             }
             .respond_to(request),

@@ -15,6 +15,7 @@
 //!   Rust for the theme's `breadcrumbs` variable, with settings per post type and per term.
 //! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
 //!   schema.
+//! - **Redirects** ([`redirects`]): the redirect manager, run on `mc_template_redirect`.
 
 pub mod auto;
 pub mod breadcrumbs;
@@ -22,6 +23,7 @@ pub mod context;
 pub mod front;
 pub mod local;
 pub mod preview;
+pub mod redirects;
 pub mod schema;
 pub mod terms;
 

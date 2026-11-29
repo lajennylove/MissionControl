@@ -991,8 +991,8 @@ async fn seo_screen_refusal(
         Ok(found) => found,
         Err(failed) => return Some(failed),
     };
-    let screen = PostScreen::parse(request.method().as_str(), rest);
-    authorize_seo_screen(&caps, screen).map(AdminRefusal::Refused)
+    let action = PostScreen::parse(request.method().as_str(), rest);
+    authorize_seo_screen(&caps, screen, action).map(AdminRefusal::Refused)
 }
 
 /// The fairing's answer for the Categories and Tags screens: their policy decides each action,
@@ -1143,6 +1143,8 @@ impl<'r> FromRequest<'r> for SeoSlug {
         let screen = request
             .routed_segment(0)
             .and_then(SeoScreen::from_slug)
+            // A table screen's list is Ignite's own.
+            .filter(|screen| !screen.is_table())
             .filter(|screen| {
                 request
                     .rocket()

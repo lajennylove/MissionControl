@@ -156,6 +156,21 @@ impl TemplateRedirect {
         }
     }
 
+    /// Answers the request with the theme's not-found page and `status` (410 Gone or 451
+    /// Unavailable For Legal Reasons) instead of the page it asked for, as WordPress's
+    /// `status_header()` and the 404 template do. Another status is refused and logged. The first
+    /// redirect or error page wins.
+    pub fn error_page(&self, status: u16) {
+        if !matches!(status, 410 | 451) {
+            log::warn!("mc_template_redirect: the error page with status {status} was refused");
+            return;
+        }
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some((String::new(), status));
+        }
+    }
+
     /// Whether a callback already redirected.
     pub fn redirected(&self) -> bool {
         self.slot

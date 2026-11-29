@@ -46,11 +46,27 @@ pub enum SeoScreen {
     Breadcrumbs,
     /// The business and its locations.
     Local,
+    /// The redirect rules: a list, as SEOPress PRO's Redirections.
+    Redirects,
+    /// The redirect tester and the CSV import and export.
+    RedirectTools,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 3] = [Self::Schemas, Self::Breadcrumbs, Self::Local];
+    pub const ALL: [Self; 5] = [
+        Self::Schemas,
+        Self::Breadcrumbs,
+        Self::Local,
+        Self::Redirects,
+        Self::RedirectTools,
+    ];
+
+    /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
+    /// one record.
+    pub const fn is_table(self) -> bool {
+        matches!(self, Self::Redirects)
+    }
 
     /// The resource's slug.
     pub const fn slug(self) -> &'static str {
@@ -58,6 +74,8 @@ impl SeoScreen {
             Self::Schemas => "seo-schemas",
             Self::Breadcrumbs => "seo-breadcrumbs",
             Self::Local => "seo-local",
+            Self::Redirects => "seo-redirects",
+            Self::RedirectTools => "seo-redirect-tools",
         }
     }
 
@@ -72,12 +90,16 @@ impl SeoScreen {
             Self::Schemas => "Automatic schemas",
             Self::Breadcrumbs => "Breadcrumbs",
             Self::Local => "Local SEO",
+            Self::Redirects => "Redirects",
+            Self::RedirectTools => "Redirect tools",
         }
     }
 
-    /// The option the screen's record is.
+    /// The option the screen's record is; empty for a table screen, whose records are rows.
     pub const fn option(self) -> &'static str {
         match self {
+            Self::Redirects => "",
+            Self::RedirectTools => super::seo_more::TOOLS_OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
             Self::Local => local::OPTION,
@@ -88,9 +110,16 @@ impl SeoScreen {
 /// Why `user` may not make the request `request` on the SEO screen: the capability, and only the
 /// record's list address (a redirect), edit form and save exist; New, create and Delete are
 /// an unknown admin page.
-pub fn authorize_seo_screen(user: &UserCaps, request: PostScreen) -> Option<Refusal> {
+pub fn authorize_seo_screen(
+    user: &UserCaps,
+    screen: SeoScreen,
+    request: PostScreen,
+) -> Option<Refusal> {
     if !can(user, MANAGE_OPTIONS, None) {
         return Some(Refusal::ManageOptions);
+    }
+    if screen.is_table() {
+        return None;
     }
     match request {
         PostScreen::New | PostScreen::Create | PostScreen::Delete(_) => Some(Refusal::NoSuchPage),
@@ -168,6 +197,8 @@ fn type_choices(registry: &Registry) -> (Choices, Choices) {
 /// start, as the Menus screen's object types are.
 pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
     match screen {
+        SeoScreen::Redirects => super::seo_more::redirect_fields(),
+        SeoScreen::RedirectTools => super::seo_more::tools_fields(),
         SeoScreen::Local => {
             let kinds: Choices = BUSINESS_KINDS
                 .iter()
@@ -325,6 +356,19 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
 fn layout(screen: SeoScreen) -> FormLayout {
     let sections = match screen {
         SeoScreen::Schemas => vec![Section::make("").schema(["rules"])],
+        SeoScreen::Redirects => vec![Section::make("Redirect").schema([
+            "source",
+            "match_type",
+            "target",
+            "status",
+            "category",
+            "enabled",
+        ])],
+        SeoScreen::RedirectTools => vec![
+            Section::make("URL tester").schema(["test_url", "test_result"]),
+            Section::make("Import").schema(["import_csv", "import_result"]),
+            Section::make("Export").schema(["export_csv"]),
+        ],
         SeoScreen::Breadcrumbs => vec![
             Section::make("Trail").schema([
                 "disabled",
@@ -357,23 +401,39 @@ fn layout(screen: SeoScreen) -> FormLayout {
 /// The resource of `screen`, under the SEO entry.
 pub fn seo_resource(screen: SeoScreen, registry: Arc<Registry>) -> RuntimeResource {
     let fields = seo_fields(screen, &registry);
-    let mut resource = super::stay_on_edit(RuntimeResource::new(
-        screen.slug(),
-        screen.title(),
-        screen.title(),
-        SeoData {
-            screen,
-            fields: fields.clone(),
-        },
-    ));
+    let mut resource = if screen.is_table() {
+        super::stay_on_edit(RuntimeResource::new(
+            screen.slug(),
+            screen.title(),
+            "Redirect",
+            super::seo_more::RedirectsData,
+        ))
+        .default_value("enabled", true)
+        .default_value("status", "301")
+        .default_value("match_type", "exact")
+    } else {
+        super::stay_on_edit(RuntimeResource::new(
+            screen.slug(),
+            screen.title(),
+            screen.title(),
+            SeoData {
+                screen,
+                fields: fields.clone(),
+            },
+        ))
+    };
     resource.fields = fields;
     resource.form_layout = layout(screen);
-    resource.columns = vec![ColumnDef {
-        key: COL_TITLE.to_owned(),
-        label: "Settings".to_owned(),
-        sortable: false,
-        searchable: false,
-    }];
+    resource.columns = if screen.is_table() {
+        super::seo_more::redirect_columns()
+    } else {
+        vec![ColumnDef {
+            key: COL_TITLE.to_owned(),
+            label: "Settings".to_owned(),
+            sortable: false,
+            searchable: false,
+        }]
+    };
     let index = SeoScreen::ALL
         .iter()
         .position(|s| *s == screen)
@@ -450,6 +510,8 @@ impl SeoData {
         row.insert("id".into(), json!(SEO_RECORD));
         row.insert(COL_TITLE.into(), json!(self.screen.title()));
         match self.screen {
+            SeoScreen::Redirects => {}
+            SeoScreen::RedirectTools => super::seo_more::tools_read(db, &mut row).await?,
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
             }
@@ -491,6 +553,8 @@ impl SeoData {
             return Err(Error::NotFound { table: "options" });
         }
         match self.screen {
+            SeoScreen::Redirects => {}
+            SeoScreen::RedirectTools => super::seo_more::tools_save(db, &input).await?,
             SeoScreen::Schemas => {
                 if let Some(value) = structured(&input, "rules") {
                     let Value::Array(items) = value else {

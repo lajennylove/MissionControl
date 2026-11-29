@@ -19,6 +19,7 @@ pub mod navigation;
 pub mod post_tools;
 pub mod posts;
 pub mod seo;
+pub mod seo_more;
 pub mod settings;
 pub mod terms;
 

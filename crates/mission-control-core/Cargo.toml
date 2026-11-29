@@ -46,6 +46,9 @@ orbit-orm.workspace = true
 propel_parser = "0.3.0"
 # Renders themes from disk, confined to the theme and its parent (MIT).
 propel_runtime = "0.3.0"
+# Matches the redirect manager's regular expressions in linear time (MIT OR Apache-2.0). Only the
+# standard library and Unicode: no performance extras.
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 # A plugin manifest's `version` and `requires` (the host API it needs), with Cargo's version and
 # requirement syntax (MIT OR Apache-2.0).
 semver = "1"
