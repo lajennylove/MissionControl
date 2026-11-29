@@ -42,6 +42,9 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # The SMTP client's TLS (MIT OR Apache-2.0): rustls over ring, the versions reqwest already locks,
 # with the web's root certificates (MPL-2.0 for webpki-roots' data, a CDLA-permissive list).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# AES-256-GCM and HKDF for the secrets stored in the database (MIT OR Apache-2.0/ ISC): the version
+# rustls already locks, so no new code is fetched.
+ring = "0.17"
 webpki-roots = "1"
 # The logging facade Rocket 0.5 logs through.
 log = "0.4"

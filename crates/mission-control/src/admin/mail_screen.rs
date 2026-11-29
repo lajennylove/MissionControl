@@ -770,7 +770,14 @@ async fn callback(
     .map_err(|_| unavailable("The connection could not be completed."))?;
     match refresh {
         Ok(token) => {
-            set_option(db, provider.refresh_option, &json!(token))
+            // The refresh token is stored encrypted, with the site's secret (IGNITE_SECRET_KEY).
+            let secret = std::env::var("IGNITE_SECRET_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| unavailable("The site secret (IGNITE_SECRET_KEY) is not set."))?;
+            let sealed = mission_control_core::secrets::seal(&secret, &token)
+                .map_err(|_| unavailable("The connection could not be saved."))?;
+            set_option(db, provider.refresh_option, &json!(sealed))
                 .await
                 .map_err(|_| unavailable("The connection could not be saved."))?;
             Ok(Redirect::to(mail_url(&format!(

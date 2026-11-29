@@ -3,6 +3,7 @@
 //! admin's authorization rules: the core of Mission Control.
 
 pub mod admin;
+mod api_base64;
 pub mod config;
 pub mod content;
 pub mod front;
@@ -16,6 +17,7 @@ pub mod migrations;
 pub mod plugins;
 pub mod rest;
 pub mod scheduler;
+pub mod secrets;
 pub mod seo;
 mod text;
 pub mod theme;

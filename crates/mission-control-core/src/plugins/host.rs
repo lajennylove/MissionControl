@@ -2359,6 +2359,12 @@ impl wit_config::Host for HostState {
                 .ok()
                 .flatten()?;
             return match value {
+                // A refresh token is stored sealed: it is opened here, with the site's secret, and
+                // is never returned sealed or in clear text from the database.
+                Value::String(s) if key.ends_with("_REFRESH_TOKEN") => {
+                    let secret = std::env::var("IGNITE_SECRET_KEY").ok()?;
+                    crate::secrets::open(&secret, &s).ok()
+                }
                 Value::String(s) => Some(s),
                 Value::Number(n) => Some(n.to_string()),
                 Value::Bool(b) => Some(b.to_string()),

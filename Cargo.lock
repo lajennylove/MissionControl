@@ -1836,6 +1836,7 @@ dependencies = [
  "propel_parser",
  "propel_runtime",
  "reqwest",
+ "ring",
  "rustls",
  "semver",
  "serde",
