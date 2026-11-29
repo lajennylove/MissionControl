@@ -146,8 +146,9 @@ pub struct Manifest {
     /// The environment variables the plugin may read with `env-get`, in the order written. Not
     /// empty exactly when [`Permission::Env`] is granted.
     pub env: Vec<String>,
-    /// The address of the plugin's own settings screen (`settings_url`), a path under the admin
-    /// (`/mc-admin/...`), which the Plugins screen links as "Settings".
+    /// The address of the plugin's own settings screen (`settings_url`), `/mc-admin/<name>` with
+    /// a name of lowercase letters, digits, `-` and `_`, which the Plugins screen links as
+    /// "Settings".
     pub settings_url: Option<String>,
 }
 
@@ -751,12 +752,17 @@ impl Manifest {
         }
         let settings_url = optional(raw.settings_url)
             .map(|url| {
+                // One admin screen of its own: `/mc-admin/<name>`. The Plugins screen links it
+                // from a template that encodes the name, so it has no `/` or `?` in it.
                 let valid = url.len() <= MAX_URI_LEN
-                    && url.starts_with("/mc-admin/")
-                    && !url.starts_with("/mc-admin//")
-                    && !url.contains("..")
-                    && !url.chars().any(|c| {
-                        c.is_whitespace() || c.is_control() || is_format_char(c) || c == '\\'
+                    && url.strip_prefix("/mc-admin/").is_some_and(|name| {
+                        !name.is_empty()
+                            && name.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'-'
+                                    || b == b'_'
+                            })
                     });
                 if valid {
                     Ok(url)

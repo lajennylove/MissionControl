@@ -38,7 +38,7 @@ pub use host::{
     is_denied_hook, resolve_hook_alias, with_current_user,
 };
 pub use lifecycle::{
-    ACTIVE_PLUGINS_OPTION, Deleted, InstallError, InstallLimits, LifecycleError,
+    ACTIVE_PLUGINS_OPTION, Deleted, InstallError, InstallLimits, InstalledPlugin, LifecycleError,
     MAX_ACTIVE_PLUGINS, MAX_NOTICE_CHARS, MAX_NOTICES, MAX_ZIP_PATH_BYTES, MAX_ZIP_PATH_DEPTH,
     MODULE_FILE, NOTICES_OPTION, Notice, Plugins,
 };

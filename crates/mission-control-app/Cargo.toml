@@ -52,3 +52,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 sha2 = "0.11"
 mission-control-testing = { path = "../mission-control-testing" }
 tempfile = "3"
+# Writes the plugin zips of the Plugins screen's tests, and compiles the sample plugins, written
+# in the component model's text format, to binary components (the versions the core's tests use).
+wat = "=1.261.0"
+zip = { version = "9.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }

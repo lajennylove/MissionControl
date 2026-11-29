@@ -771,7 +771,7 @@ fn env_names_follow_the_env_permission() {
 
 #[test]
 fn settings_url_stays_in_the_admin() {
-    for good in ["/mc-admin/acme", "/mc-admin/acme?tab=2"] {
+    for good in ["/mc-admin/acme", "/mc-admin/acme_2-x"] {
         let m = parse(&manifest(&format!("settings_url = \"{good}\""))).unwrap();
         assert_eq!(m.settings_url.as_deref(), Some(good));
     }
@@ -782,6 +782,9 @@ fn settings_url_stays_in_the_admin() {
         "javascript:alert(1)",
         "/other",
         "/mc-admin/../x",
+        "/mc-admin/a/b",
+        "/mc-admin/a?tab=2",
+        "/mc-admin/",
     ] {
         assert!(
             matches!(

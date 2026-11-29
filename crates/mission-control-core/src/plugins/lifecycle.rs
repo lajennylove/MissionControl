@@ -432,6 +432,15 @@ pub struct Notice {
     pub message: String,
 }
 
+/// An installed plugin, as the Plugins screen lists it.
+#[derive(Debug, Clone)]
+pub struct InstalledPlugin {
+    /// The plugin's manifest.
+    pub manifest: Manifest,
+    /// Whether it is listed in [`ACTIVE_PLUGINS_OPTION`].
+    pub active: bool,
+}
+
 /// What [`Plugins::delete`] did with a plugin's data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deleted {
@@ -615,6 +624,51 @@ impl Plugins {
         self.loaded()
             .get(slug)
             .is_some_and(|plugin| !plugin.trapped() && !plugin.deactivated())
+    }
+
+    /// The plugins installed in the plugins folder, sorted by name, each with whether it is
+    /// active (WordPress's `get_plugins()` and `is_plugin_active()`). A folder that is not a
+    /// plugin (no readable manifest, or one that does not parse) is left out and logged; a
+    /// missing plugins folder means none.
+    ///
+    /// # Errors
+    ///
+    /// [`LifecycleError::Database`] when the active plugins cannot be read.
+    pub async fn installed(&self) -> Result<Vec<InstalledPlugin>, LifecycleError> {
+        let active = self.active_slugs().await?;
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let read = read_capped(&entry.path().join(MANIFEST_FILE), MAX_MANIFEST_BYTES)
+                .and_then(|bytes| Manifest::parse_bytes(&bytes).map_err(LifecycleError::Manifest));
+            match read {
+                Ok(manifest) if manifest.slug == name => found.push(InstalledPlugin {
+                    active: active.contains(&name),
+                    manifest,
+                }),
+                Ok(_) => log::warn!(
+                    target: LOG_TARGET,
+                    "the folder `{}` is not listed: its manifest names another slug",
+                    clean(&name, 64)
+                ),
+                Err(e) => log::warn!(
+                    target: LOG_TARGET,
+                    "the folder `{}` is not listed: {e}",
+                    clean(&name, 64)
+                ),
+            }
+        }
+        found.sort_by_cached_key(|p| (p.manifest.name.to_lowercase(), p.manifest.slug.clone()));
+        Ok(found)
     }
 
     // ----- Installing -----

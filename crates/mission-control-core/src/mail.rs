@@ -71,7 +71,11 @@ pub struct MailMessage {
 
 impl MailMessage {
     /// A message to `to` with `subject` and a plain-text `text`.
-    pub fn text(to: impl Into<String>, subject: impl Into<String>, text: impl Into<String>) -> Self {
+    pub fn text(
+        to: impl Into<String>,
+        subject: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
         Self {
             to: vec![to.into()],
             subject: subject.into(),

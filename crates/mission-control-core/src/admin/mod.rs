@@ -16,6 +16,7 @@ pub mod managers;
 pub mod media;
 pub mod menus;
 pub mod navigation;
+pub mod plugins;
 pub mod post_tools;
 pub mod posts;
 pub mod seo;
@@ -36,6 +37,10 @@ pub use media::{
 pub use menus::{
     NAV_MENUS, NavMenusData, authorize_menus_screen, nav_menus_resource,
     register_nav_menus_resource,
+};
+pub use plugins::{
+    ACTIVATE_PLUGINS, DELETE_PLUGINS, INSTALL_PLUGINS, PLUGINS, plugins_resource,
+    register_plugins_resource,
 };
 pub use posts::{
     PostScreen, PostTypePolicy, Refusal, authorize_post_screen, may_use_post_screens,

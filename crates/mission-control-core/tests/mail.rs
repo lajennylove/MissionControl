@@ -33,11 +33,16 @@ async fn a_transport_that_answers_with_an_id_has_sent_the_mail() {
     let hooks = Hooks::new();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
-    hooks.add_filter(MAIL_TRANSPORT, DEFAULT_PRIORITY, Owner::Core, move |mut t| {
-        log.lock().unwrap().push(t.message.clone());
-        t.id = Some("fake-1".to_owned());
-        t
-    });
+    hooks.add_filter(
+        MAIL_TRANSPORT,
+        DEFAULT_PRIORITY,
+        Owner::Core,
+        move |mut t| {
+            log.lock().unwrap().push(t.message.clone());
+            t.id = Some("fake-1".to_owned());
+            t
+        },
+    );
     let id = mc_send_mail(&hooks, message()).await.expect("sent");
     assert_eq!(id, "fake-1");
     assert_eq!(seen.lock().unwrap().as_slice(), [message()]);
@@ -61,11 +66,16 @@ async fn a_message_that_cannot_be_sent_is_refused_before_any_transport() {
     let hooks = Hooks::new();
     let called = Arc::new(Mutex::new(0));
     let count = Arc::clone(&called);
-    hooks.add_filter(MAIL_TRANSPORT, DEFAULT_PRIORITY, Owner::Core, move |mut t| {
-        *count.lock().unwrap() += 1;
-        t.id = Some("x".to_owned());
-        t
-    });
+    hooks.add_filter(
+        MAIL_TRANSPORT,
+        DEFAULT_PRIORITY,
+        Owner::Core,
+        move |mut t| {
+            *count.lock().unwrap() += 1;
+            t.id = Some("x".to_owned());
+            t
+        },
+    );
     let mut no_recipient = message();
     no_recipient.to.clear();
     let mut injected = message();
@@ -92,11 +102,16 @@ async fn the_mc_mail_filter_may_change_the_message_first() {
     });
     let subject = Arc::new(Mutex::new(String::new()));
     let seen = Arc::clone(&subject);
-    hooks.add_filter(MAIL_TRANSPORT, DEFAULT_PRIORITY, Owner::Core, move |mut t| {
-        *seen.lock().unwrap() = t.message.subject.clone();
-        t.id = Some("1".to_owned());
-        t
-    });
+    hooks.add_filter(
+        MAIL_TRANSPORT,
+        DEFAULT_PRIORITY,
+        Owner::Core,
+        move |mut t| {
+            *seen.lock().unwrap() = t.message.subject.clone();
+            t.id = Some("1".to_owned());
+            t
+        },
+    );
     mc_send_mail(&hooks, message()).await.unwrap();
     assert_eq!(*subject.lock().unwrap(), "[Site] Hello");
 }
@@ -126,10 +141,7 @@ async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
         .unwrap();
     ok.init().unwrap();
     assert_eq!(MC_MAIL_TRANSPORT, MAIL_TRANSPORT.name());
-    assert_eq!(
-        mc_send_mail(&hooks, message()).await.unwrap(),
-        "wat-mail-1"
-    );
+    assert_eq!(mc_send_mail(&hooks, message()).await.unwrap(), "wat-mail-1");
 
     // Deactivated, the plugin no longer answers: the mail is refused again.
     ok.remove_hooks();

@@ -28,6 +28,10 @@ pub static LOCK: Mutex<()> = Mutex::new(());
 pub const PASSWORD: &str = "correct horse battery staple";
 
 fn config(database_url: &str) -> Config {
+    config_with_plugins(database_url, std::env::temp_dir().join("mc-unused-plugins"))
+}
+
+fn config_with_plugins(database_url: &str, plugins_dir: std::path::PathBuf) -> Config {
     Config {
         database_url: database_url.to_owned(),
         secret_key: "unused: Ignite reads IGNITE_SECRET_KEY".to_owned(),
@@ -35,7 +39,7 @@ fn config(database_url: &str) -> Config {
         upload_max_bytes: 1024,
         themes_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes"),
         uploads_dir: std::env::temp_dir().join("mc-unused-uploads"),
-        plugins_dir: std::env::temp_dir().join("mc-unused-plugins"),
+        plugins_dir,
         environment: Environment::Local,
         trusted_proxies: TrustedProxies::None,
     }
@@ -56,6 +60,33 @@ where
     F: FnOnce(Client, Arc<Database>) -> Fut,
     Fut: Future<Output = ()>,
 {
+    run_in(
+        label,
+        options,
+        std::env::temp_dir().join("mc-unused-plugins"),
+        flow,
+    );
+}
+
+/// [`run`], with the plugins installed in `plugins_dir`.
+pub fn run_with_plugins<F, Fut>(label: &str, plugins_dir: &Path, flow: F)
+where
+    F: FnOnce(Client, Arc<Database>) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    run_in(
+        label,
+        AppOptions::default(),
+        plugins_dir.to_path_buf(),
+        flow,
+    );
+}
+
+fn run_in<F, Fut>(label: &str, options: AppOptions, plugins_dir: std::path::PathBuf, flow: F)
+where
+    F: FnOnce(Client, Arc<Database>) -> Fut,
+    Fut: Future<Output = ()>,
+{
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -70,7 +101,7 @@ where
         run_migrations(&url).await.expect("migrates");
         let db = Arc::new(Database::connect(&url).await.expect("connects"));
         let client = Client::tracked(rocket_with_options(
-            config(&url),
+            config_with_plugins(&url, plugins_dir),
             AppOptions {
                 database: Some(Arc::clone(&db)),
                 ..options
