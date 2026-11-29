@@ -7,6 +7,7 @@ pub mod config;
 pub mod content;
 pub mod front;
 pub mod hooks;
+pub mod mail;
 pub mod media;
 pub mod migrations;
 pub mod plugins;
