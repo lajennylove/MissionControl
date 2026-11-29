@@ -40,10 +40,10 @@
 //! - Embeds, trackbacks, comment pages, comments in feeds (there are no comments yet),
 //!   `<!--nextpage-->` pages (`/post/2/`), attachment pages under a post (`/post/photo/`),
 //!   `wp_old_date_redirect`, and the canonical redirects that are not yet made (`/page/1/`,
-//!   `?genre=` and `?taxonomy=&term=` to their pretty links, `?p=ID&feed=rss2` to the post's
-//!   comments feed link, the Atom, RDF and RSS 0.9x feeds). Feeds, the trailing slash (see [`canonical_slash`]), `?cat=`,
-//!   `?category_name=`, `?tag=` and `?author=` to their pretty links, and
-//!   `redirect_guess_404_permalink` are made.
+//!   `?p=ID&feed=rss2` to the post's comments feed link). Feeds (RSS 2.0, Atom, RDF and
+//!   RSS 0.92), the trailing slash (see [`canonical_slash`]), `?cat=`, `?category_name=`, `?tag=`,
+//!   `?genre=` and `?taxonomy=&term=` (a custom taxonomy's query variable) and `?author=` to
+//!   their pretty links, and `redirect_guess_404_permalink` are made.
 //! - The `timezone_string` option: dates use `gmt_offset` only.
 
 use std::collections::HashMap;
@@ -52,6 +52,7 @@ use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, Timelike
 use orbit_orm::{Database, Error, Model, Value as Sql, raw};
 use serde_json::Value;
 
+use super::feed::FeedFormat;
 use crate::content::{
     MetaError, PermalinkContext, PermalinkStructure, Post, PostStatus, Segment, Tag, Taxonomy,
     Term, get_option, get_post_meta_values, make_slug, permalink,
@@ -230,6 +231,8 @@ pub enum Resolved {
         comments: bool,
         /// What the feed is of.
         of: Box<Resolved>,
+        /// The feed's format: RSS 2.0, Atom, RDF or RSS 0.92.
+        format: FeedFormat,
     },
     /// Nothing is here (`is_404`).
     NotFound,
@@ -440,7 +443,52 @@ pub async fn resolve_with_archives(
         return Ok(Resolved::NotFound);
     };
     vars.overlay(query);
-    router.query(&vars).await
+    let resolved = router.query(&vars).await?;
+    Ok(rss_to_default_feed(structure, path, &vars, resolved))
+}
+
+/// WordPress does not serve RSS 0.92: `redirect_canonical` sends `?feed=rss` and `/feed/rss/`
+/// (`canonical.php`: `'rss' === $feed` gives the format `rss2`, which is the default feed, so
+/// `feed/`) to the feed's own address with a 301, the other query variables kept. Under plain
+/// permalinks the address is `?feed=rss2` (`get_feed_link`).
+fn rss_to_default_feed(
+    structure: &PermalinkStructure,
+    path: &str,
+    vars: &Vars,
+    resolved: Resolved,
+) -> Resolved {
+    if vars.feed != Some(FeedFormat::Rss) || !matches!(resolved, Resolved::Feed { .. }) {
+        return resolved;
+    }
+    let mut base = path.trim_end_matches('/');
+    if let Some(head) = base.strip_suffix("/rss") {
+        base = head.strip_suffix("/feed").unwrap_or(head);
+    }
+    let rest = vars.query.without(&["feed"]);
+    let (path, query) = if structure.is_plain() {
+        let path = if base.is_empty() { "/" } else { base };
+        let query = if rest.is_empty() {
+            "feed=rss2".to_owned()
+        } else {
+            format!("feed=rss2&{rest}")
+        };
+        (path.to_owned(), query)
+    } else {
+        let feed = if structure.uses_trailing_slash() {
+            "feed/"
+        } else {
+            "feed"
+        };
+        (format!("{base}/{feed}"), rest)
+    };
+    Resolved::Redirect {
+        location: if query.is_empty() {
+            path
+        } else {
+            format!("{path}?{query}")
+        },
+        status: 301,
+    }
 }
 
 /// The trailing slash of `redirect_canonical`: under pretty permalinks, a found request whose
@@ -1000,11 +1048,13 @@ struct Vars {
     /// Whether `p` or `page_id` came from the query string, which `redirect_canonical` sends
     /// to the pretty link.
     id_in_query: bool,
-    /// A feed is asked for (`feed`): by the path (`/feed/`) or `?feed=rss2`.
-    feed: bool,
+    /// A feed is asked for (`feed`): by the path (`/feed/`, `/feed/atom/`) or `?feed=rss2`, and
+    /// its format.
+    feed: Option<FeedFormat>,
     /// `withcomments`, or `/comments/feed/`: the comments feed of the site.
     with_comments: bool,
-    /// A feed type this build does not serve (`atom`, `rdf`, `rss`).
+    /// A feed type that does not exist (`?feed=nothing`): WordPress's "not a valid feed
+    /// template", a 404.
     feed_unsupported: bool,
     /// The path was the site's root, so every variable came from the query string.
     bare_path: bool,
@@ -1025,14 +1075,24 @@ impl Vars {
         for (key, value) in &query.pairs {
             let v = value.as_str();
             match key.as_str() {
-                "feed" => match v {
-                    "feed" | "rss2" => self.feed = true,
-                    "" => {}
-                    _ => {
-                        self.feed = true;
-                        self.feed_unsupported = true;
+                "feed" => {
+                    // `comments-rss2`: the comments feed of the type (`WP_Query::parse_query`).
+                    let name = match v.strip_prefix("comments-") {
+                        Some(name) => {
+                            self.with_comments = true;
+                            name
+                        }
+                        None => v,
+                    };
+                    match FeedFormat::parse(name) {
+                        _ if name.is_empty() => {}
+                        Some(format) => self.feed = Some(format),
+                        None => {
+                            self.feed = Some(FeedFormat::Rss2);
+                            self.feed_unsupported = true;
+                        }
                     }
-                },
+                }
                 "withcomments" => self.with_comments = !v.is_empty() && v != "0",
                 "p" => {
                     self.p = v.parse().ok();
@@ -1196,19 +1256,15 @@ impl Router<'_> {
         // The feed rules, `feed/(feed|rss2)/?$` and `(feed|rss2)/?$`, after the content's own.
         let (rel, feed) = split_feed(rel);
         let vars = match feed {
-            PathFeed::Unsupported => return Ok(None),
             // `comments/feed/`: the comments of the whole site.
-            PathFeed::Rss2 if rel == "comments" => Some(Vars {
+            Some(_) if rel == "comments" => Some(Vars {
                 with_comments: true,
                 ..Vars::default()
             }),
             _ if rel.is_empty() => Some(Vars::default()),
             _ => self.match_rules(rel).await?,
         };
-        Ok(vars.map(|vars| Vars {
-            feed: feed == PathFeed::Rss2,
-            ..vars
-        }))
+        Ok(vars.map(|vars| Vars { feed, ..vars }))
     }
 
     /// The query variables the rewrite rules give the non-empty `rel`, without its feed.
@@ -1393,8 +1449,12 @@ impl Router<'_> {
             return Ok(Resolved::NotFound);
         }
         let resolved = self.query_content(vars).await?;
-        if !vars.feed {
+        let Some(format) = vars.feed else {
             return Ok(resolved);
+        };
+        // WordPress has comments feeds for RSS 2.0 and Atom only.
+        if vars.with_comments && matches!(format, FeedFormat::Rdf | FeedFormat::Rss) {
+            return Ok(Resolved::NotFound);
         }
         Ok(match resolved {
             Resolved::Redirect { .. } | Resolved::NotFound => resolved,
@@ -1402,6 +1462,7 @@ impl Router<'_> {
             Resolved::Single(_) | Resolved::Page(_) | Resolved::Attachment(_) => Resolved::Feed {
                 comments: true,
                 of: Box::new(resolved),
+                format,
             },
             // The static front page has no feed of its own: `/feed/` is the latest posts.
             Resolved::FrontPage { page: Some(_), .. } => Resolved::Feed {
@@ -1410,10 +1471,12 @@ impl Router<'_> {
                     page: None,
                     paged: 1,
                 }),
+                format,
             },
             other => Resolved::Feed {
                 comments: vars.with_comments,
                 of: Box::new(other),
+                format,
             },
         })
     }
@@ -1454,7 +1517,42 @@ impl Router<'_> {
             });
         }
         if let Some((taxonomy, path)) = self.taxonomy_request(vars) {
-            return self.taxonomy_archive(&taxonomy, &path, paged).await;
+            let resolved = self.taxonomy_archive(&taxonomy, &path, paged).await?;
+            // `?genre=fiction` and `?taxonomy=genre&term=fiction` go to the term's pretty link
+            // when the request is not already on it (`redirect_canonical`: is_tax, lines
+            // 336-392): the other query variables stay.
+            if vars.tax_path.is_none()
+                && vars.bare_path
+                && !self.structure.is_plain()
+                && let Resolved::Archive {
+                    archive: Archive::Taxonomy { term, .. },
+                    ..
+                } = &resolved
+            {
+                let links = term_links_with(
+                    self.db,
+                    self.structure,
+                    std::slice::from_ref(term),
+                    self.archives,
+                )
+                .await?;
+                // A taxonomy with no pretty link has only the query form: nothing to go to.
+                if let Some(Some(link)) = links
+                    .first()
+                    .filter(|l| l.as_ref().is_some_and(|l| !l.contains('?')))
+                {
+                    let mut remove = vec!["taxonomy", "term"];
+                    if let Some(var) = self
+                        .archives
+                        .taxonomy(&taxonomy)
+                        .and_then(|rule| rule.query_var.as_deref())
+                    {
+                        remove.push(var);
+                    }
+                    return Ok(self.redirect_keeping_query(link.clone(), vars, &remove));
+                }
+            }
+            return Ok(resolved);
         }
         if let Some(post_type) = vars.post_type.as_deref().filter(|t| *t != "post") {
             if !is_custom_type(post_type)
@@ -2454,33 +2552,20 @@ pub(crate) fn search_terms(s: &str) -> Vec<SearchTerm> {
     terms
 }
 
-/// The feed a path ends with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathFeed {
-    /// No feed.
-    None,
-    /// `feed/`, `feed/feed/`, `feed/rss2/` or `rss2/`: the RSS 2.0 feed.
-    Rss2,
-    /// `rdf`, `rss` or `atom`, which WordPress serves and this build does not.
-    Unsupported,
-}
-
 /// `rel` without a trailing feed (`feed/(feed|rdf|rss|rss2|atom)` or the type alone, as
 /// WordPress's feed rewrite rules), and which feed it was.
-fn split_feed(rel: &str) -> (&str, PathFeed) {
+fn split_feed(rel: &str) -> (&str, Option<FeedFormat>) {
     let (head, last) = rel.rsplit_once('/').unwrap_or(("", rel));
-    let kind = match last {
-        "feed" | "rss2" => PathFeed::Rss2,
-        "rdf" | "rss" | "atom" => PathFeed::Unsupported,
-        _ => return (rel, PathFeed::None),
+    let Some(kind) = FeedFormat::parse(last) else {
+        return (rel, None);
     };
     // `feed/{type}`: the type after the word `feed`.
     let (before, word) = head.rsplit_once('/').unwrap_or(("", head));
     if word == "feed" && !head.is_empty() {
-        return (before, kind);
+        return (before, Some(kind));
     }
     // The type alone is a rule only for `feed` and the types; a lone `rdf` is the type too.
-    (head, kind)
+    (head, Some(kind))
 }
 
 /// `rel` without a trailing `page/N` (WordPress's paged rules), and `N`.

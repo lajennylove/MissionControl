@@ -1,0 +1,886 @@
+//! The SEO screens that keep their records in tables or have their own logic: Redirects (a list
+//! of rules, SEOPress PRO's Redirections), 404 errors (the log of 404 addresses) and Redirect
+//! tools (the URL tester, the CSV import and export, and the 404 monitoring's settings).
+//! `seo.rs` registers them with the other SEO screens and routes their records here.
+//!
+//! The Redirects and 404 errors screens are Ignite's list, form and delete over the
+//! `redirects` and `not_found_logs` tables ([`RedirectsData`], [`NotFoundData`]); the 404 list's
+//! row action turns an address into a redirect. The tools screen is one record like the other
+//! settings screens, whose saves run an import and keep the 404 settings, and whose form shows
+//! the tester's answer and the export.
+
+use ignite_core::{
+    ActingUser, ActionResult, ColumnDef, Direction, FieldDef, FieldKindDef, ListQuery, Page, Row,
+    RuntimeData, RuntimeFuture, ValidationError,
+};
+use orbit_orm::{Database, Error};
+use serde_json::{Value, json};
+
+use super::managers::{flag, number, text};
+use super::settings::refused_save;
+use crate::content::{MetaError, get_option, set_option};
+use crate::seo::feeds;
+use crate::seo::not_found::{self, AutoRedirect, NotFound};
+use crate::seo::redirects::{self, Listing, MatchType, NewRedirect, Redirect};
+use crate::seo::robots::{self, SiteFiles};
+use crate::seo::sitemaps;
+
+/// The option the redirect tools screen keeps: the address last tested and the last import's
+/// report.
+pub const TOOLS_OPTION: &str = "mc_seo_redirect_tools";
+
+pub(super) fn field(name: &str, label: &str, kind: FieldKindDef) -> FieldDef {
+    FieldDef {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        kind,
+        required: false,
+    }
+}
+
+fn choices(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    pairs.to_vec()
+}
+
+/// The fields of the Redirects form.
+pub fn redirect_fields() -> Vec<FieldDef> {
+    let types: Vec<(String, String)> = MatchType::ALL
+        .iter()
+        .map(|m| (m.slug().to_owned(), m.label().to_owned()))
+        .collect();
+    let statuses: Vec<(String, String)> = [
+        (301, "301 Moved Permanently"),
+        (302, "302 Found (temporary)"),
+        (307, "307 Temporary Redirect"),
+        (410, "410 Gone"),
+        (451, "451 Unavailable For Legal Reasons"),
+    ]
+    .iter()
+    .map(|(code, label)| (code.to_string(), (*label).to_owned()))
+    .collect();
+    let mut source = field("source", "Source", FieldKindDef::Text);
+    source.required = true;
+    vec![
+        source,
+        field("match_type", "Match", FieldKindDef::Select(choices(&types))),
+        field(
+            "target",
+            "Target (not used by 410 and 451)",
+            FieldKindDef::Text,
+        ),
+        field("status", "Status", FieldKindDef::Select(statuses)),
+        field("category", "Category", FieldKindDef::Text),
+        field("enabled", "Enabled", FieldKindDef::Checkbox),
+    ]
+}
+
+/// The columns of the Redirects list.
+pub fn redirect_columns() -> Vec<ColumnDef> {
+    let column = |key: &str, label: &str, searchable: bool| ColumnDef {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        sortable: true,
+        searchable,
+    };
+    vec![
+        column("source", "Source", true),
+        column("target", "Target", true),
+        column("status", "Status", false),
+        column("match_type", "Match", false),
+        column("category", "Category", true),
+        column("hits", "Hits", false),
+        column("enabled", "Enabled", false),
+    ]
+}
+
+fn form_row(rule: &Redirect) -> Row {
+    let mut row = Row::new();
+    row.insert("id".into(), json!(rule.id));
+    row.insert("source".into(), json!(rule.source));
+    row.insert("match_type".into(), json!(rule.match_type.slug()));
+    row.insert("target".into(), json!(rule.target));
+    row.insert("status".into(), json!(rule.status.to_string()));
+    row.insert("category".into(), json!(rule.category));
+    row.insert("enabled".into(), json!(rule.enabled));
+    row
+}
+
+fn list_row(rule: &Redirect) -> Row {
+    let mut row = form_row(rule);
+    row.insert("match_type".into(), json!(rule.match_type.label()));
+    row.insert("hits".into(), json!(rule.hits));
+    row.insert(
+        "enabled".into(),
+        json!(if rule.enabled { "On" } else { "Off" }),
+    );
+    row
+}
+
+/// The rule a Redirects form describes. A field the form did not send keeps `base`'s value.
+fn rule_of(input: &Row, base: Option<&Redirect>) -> NewRedirect {
+    let keep = |name: &str, current: Option<String>| {
+        text(input, name).unwrap_or_else(|| current.unwrap_or_default())
+    };
+    NewRedirect {
+        source: keep("source", base.map(|r| r.source.clone())),
+        match_type: MatchType::parse(&keep(
+            "match_type",
+            base.map(|r| r.match_type.slug().to_owned()),
+        ))
+        .unwrap_or(MatchType::Exact),
+        target: keep("target", base.map(|r| r.target.clone())),
+        status: keep("status", base.map(|r| r.status.to_string()))
+            .parse()
+            .unwrap_or(0),
+        category: keep("category", base.map(|r| r.category.clone())),
+        enabled: flag(input, "enabled").unwrap_or_else(|| base.is_none_or(|r| r.enabled)),
+    }
+}
+
+fn refusal(problems: Vec<(&'static str, String)>) -> ValidationError {
+    ValidationError::with_messages(problems)
+}
+
+/// The records of the Redirects screen: the rows of `redirects`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RedirectsData;
+
+impl RedirectsData {
+    async fn create_checked(
+        &self,
+        db: &Database,
+        input: Row,
+    ) -> Result<Result<Row, ValidationError>, Error> {
+        let new = rule_of(&input, None);
+        let problems = new.problems();
+        if !problems.is_empty() {
+            return Ok(Err(refusal(problems)));
+        }
+        let id = redirects::insert(db, &new).await?;
+        let rule = redirects::find(db, id)
+            .await?
+            .ok_or(Error::NotFound { table: "redirects" })?;
+        Ok(Ok(form_row(&rule)))
+    }
+
+    async fn update_checked(
+        &self,
+        db: &Database,
+        id: i64,
+        input: Row,
+    ) -> Result<Result<Row, ValidationError>, Error> {
+        let Some(base) = redirects::find(db, id).await? else {
+            return Err(Error::NotFound { table: "redirects" });
+        };
+        let new = rule_of(&input, Some(&base));
+        let problems = new.problems();
+        if !problems.is_empty() {
+            return Ok(Err(refusal(problems)));
+        }
+        redirects::update(db, id, &new).await?;
+        let rule = redirects::find(db, id)
+            .await?
+            .ok_or(Error::NotFound { table: "redirects" })?;
+        Ok(Ok(form_row(&rule)))
+    }
+}
+
+impl RuntimeData for RedirectsData {
+    fn list<'a>(&'a self, db: &'a Database, query: &'a ListQuery) -> RuntimeFuture<'a, Page<Row>> {
+        Box::pin(async move {
+            let (sort, descending) = match &query.sort {
+                Some((column, direction)) => (Some(column.clone()), *direction == Direction::Desc),
+                None => (None, false),
+            };
+            let (rules, total) = redirects::list(
+                db,
+                &Listing {
+                    offset: query.offset(),
+                    limit: query.per_page,
+                    search: query.search.clone(),
+                    sort,
+                    descending,
+                },
+            )
+            .await?;
+            Ok(Page {
+                rows: rules.iter().map(list_row).collect(),
+                total,
+            })
+        })
+    }
+
+    fn find<'a>(&'a self, db: &'a Database, id: i64) -> RuntimeFuture<'a, Option<Row>> {
+        Box::pin(async move { Ok(redirects::find(db, id).await?.as_ref().map(form_row)) })
+    }
+
+    fn create<'a>(&'a self, db: &'a Database, input: Row) -> RuntimeFuture<'a, Row> {
+        Box::pin(async move {
+            match self.create_checked(db, input).await? {
+                Ok(row) => Ok(row),
+                Err(e) => Err(refused_save(&e.to_string())),
+            }
+        })
+    }
+
+    fn try_create_for<'a>(
+        &'a self,
+        db: &'a Database,
+        _user: &'a ActingUser,
+        input: Row,
+    ) -> RuntimeFuture<'a, Result<Row, ValidationError>> {
+        Box::pin(self.create_checked(db, input))
+    }
+
+    fn update<'a>(&'a self, db: &'a Database, id: i64, input: Row) -> RuntimeFuture<'a, Row> {
+        Box::pin(async move {
+            match self.update_checked(db, id, input).await? {
+                Ok(row) => Ok(row),
+                Err(e) => Err(refused_save(&e.to_string())),
+            }
+        })
+    }
+
+    fn try_update_for<'a>(
+        &'a self,
+        db: &'a Database,
+        _user: &'a ActingUser,
+        id: i64,
+        input: Row,
+    ) -> RuntimeFuture<'a, Result<Row, ValidationError>> {
+        Box::pin(self.update_checked(db, id, input))
+    }
+
+    fn delete<'a>(&'a self, db: &'a Database, id: i64) -> RuntimeFuture<'a, u64> {
+        Box::pin(async move { Ok(u64::from(redirects::delete(db, id).await?)) })
+    }
+}
+
+fn meta_error(e: MetaError) -> Error {
+    match e {
+        MetaError::Database(e) => e,
+        MetaError::InvalidJson(e) => {
+            Error::Database(orbit_orm::__sqlx::Error::Protocol(e.to_string()))
+        }
+    }
+}
+
+/// The fields of the 404 errors form.
+pub fn not_found_fields() -> Vec<FieldDef> {
+    vec![
+        field("url", "Address (read only)", FieldKindDef::Text),
+        field(
+            "redirect_to",
+            "Redirect to (used by the Redirect action; blank: the automatic redirect's address, \
+             else the home page)",
+            FieldKindDef::Text,
+        ),
+    ]
+}
+
+/// The columns of the 404 errors list.
+pub fn not_found_columns() -> Vec<ColumnDef> {
+    let column = |key: &str, label: &str, searchable: bool| ColumnDef {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        sortable: true,
+        searchable,
+    };
+    vec![
+        column("url", "Address", true),
+        column("hits", "Times asked for", false),
+        column("redirect_to", "Redirect to", false),
+        column("last_seen_at", "Last asked for", false),
+        column("first_seen_at", "First asked for", false),
+    ]
+}
+
+fn when(date: chrono::NaiveDateTime) -> String {
+    date.format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn not_found_row(entry: &NotFound) -> Row {
+    let mut row = Row::new();
+    row.insert("id".into(), json!(entry.id));
+    row.insert("url".into(), json!(entry.url));
+    row.insert("hits".into(), json!(entry.hits));
+    row.insert("redirect_to".into(), json!(entry.redirect_to));
+    row.insert("last_seen_at".into(), json!(when(entry.last_seen_at)));
+    row.insert("first_seen_at".into(), json!(when(entry.first_seen_at)));
+    row
+}
+
+/// The records of the 404 errors screen: the rows of `not_found_logs`. Only the redirect target
+/// can be edited; New is refused by the screen's authorization.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NotFoundData;
+
+impl RuntimeData for NotFoundData {
+    fn list<'a>(&'a self, db: &'a Database, query: &'a ListQuery) -> RuntimeFuture<'a, Page<Row>> {
+        Box::pin(async move {
+            let (sort, descending) = match &query.sort {
+                Some((column, direction)) => (Some(column.as_str()), *direction == Direction::Desc),
+                None => (None, false),
+            };
+            let (rows, total) = not_found::list(
+                db,
+                query.offset(),
+                query.per_page,
+                query.search.as_deref(),
+                sort,
+                descending,
+            )
+            .await?;
+            Ok(Page {
+                rows: rows.iter().map(not_found_row).collect(),
+                total,
+            })
+        })
+    }
+
+    fn find<'a>(&'a self, db: &'a Database, id: i64) -> RuntimeFuture<'a, Option<Row>> {
+        Box::pin(async move { Ok(not_found::find(db, id).await?.as_ref().map(not_found_row)) })
+    }
+
+    fn create<'a>(&'a self, _db: &'a Database, _input: Row) -> RuntimeFuture<'a, Row> {
+        Box::pin(async {
+            Err(Error::Unsupported {
+                operation: "adding a 404 address by hand",
+                driver: "Mission Control's 404 log",
+            })
+        })
+    }
+
+    fn update<'a>(&'a self, db: &'a Database, id: i64, input: Row) -> RuntimeFuture<'a, Row> {
+        Box::pin(async move {
+            match self.update_checked(db, id, input).await? {
+                Ok(row) => Ok(row),
+                Err(e) => Err(refused_save(&e.to_string())),
+            }
+        })
+    }
+
+    fn try_update_for<'a>(
+        &'a self,
+        db: &'a Database,
+        _user: &'a ActingUser,
+        id: i64,
+        input: Row,
+    ) -> RuntimeFuture<'a, Result<Row, ValidationError>> {
+        Box::pin(self.update_checked(db, id, input))
+    }
+
+    fn delete<'a>(&'a self, db: &'a Database, id: i64) -> RuntimeFuture<'a, u64> {
+        Box::pin(async move { Ok(u64::from(not_found::delete(db, id).await?)) })
+    }
+}
+
+impl NotFoundData {
+    async fn update_checked(
+        &self,
+        db: &Database,
+        id: i64,
+        input: Row,
+    ) -> Result<Result<Row, ValidationError>, Error> {
+        let Some(entry) = not_found::find(db, id).await? else {
+            return Err(Error::NotFound {
+                table: "not_found_logs",
+            });
+        };
+        let target = text(&input, "redirect_to").unwrap_or(entry.redirect_to);
+        if !target.is_empty() {
+            let probe = NewRedirect::permanent("/probe", target.clone());
+            if let Some(problem) = probe.problems().into_iter().find(|(f, _)| *f == "target") {
+                return Ok(Err(ValidationError::with_messages([(
+                    "redirect_to",
+                    problem.1,
+                )])));
+            }
+        }
+        not_found::set_target(db, id, &target).await?;
+        let entry = not_found::find(db, id).await?.ok_or(Error::NotFound {
+            table: "not_found_logs",
+        })?;
+        Ok(Ok(not_found_row(&entry)))
+    }
+}
+
+/// The 404 list's one-click action: the address becomes a 301 redirect and leaves the log.
+pub fn redirect_action() -> ignite_core::RowAction {
+    ignite_core::RowAction::make("redirect")
+        .label("Redirect")
+        .requires_confirmation()
+        .modal_description(
+            "Redirect this address with a 301 to the target typed for it, else to the automatic \
+             redirect's address, else to the home page, and take it off the log?",
+        )
+        .success_notification_title("The redirect was created.")
+        .action(|db, _user, id, _row| -> RuntimeFuture<'_, ActionResult> {
+            Box::pin(async move { Ok(not_found::make_redirect(db, id).await?.map(|_| ())) })
+        })
+}
+
+/// The fields of the redirect tools screen.
+pub fn tools_fields() -> Vec<FieldDef> {
+    let auto: Vec<(String, String)> = [
+        (
+            AutoRedirect::Off,
+            "No automatic redirect: show the 404 page",
+        ),
+        (AutoRedirect::Home, "Redirect every 404 to the home page"),
+        (
+            AutoRedirect::Custom,
+            "Redirect every 404 to the address below",
+        ),
+    ]
+    .iter()
+    .map(|(a, l)| (a.slug().to_owned(), (*l).to_owned()))
+    .collect();
+    let status = vec![
+        ("301".to_owned(), "301 Moved Permanently".to_owned()),
+        ("302".to_owned(), "302 Found (temporary)".to_owned()),
+    ];
+    vec![
+        field("test_url", "Address to test", FieldKindDef::Text),
+        field(
+            "test_result",
+            "What a visitor gets (change the address and save to test another)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "import_csv",
+            "Import: paste CSV rows (source,target,status,match,category,enabled)",
+            FieldKindDef::Textarea,
+        ),
+        field("import_result", "Last import", FieldKindDef::Textarea),
+        field(
+            "export_csv",
+            "Export: every redirect as CSV",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "log_404",
+            "Log the addresses that answer 404",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "max_404",
+            "Most addresses kept in the log",
+            FieldKindDef::Number,
+        ),
+        field("auto_404", "Automatic redirect", FieldKindDef::Select(auto)),
+        field(
+            "auto_404_target",
+            "Address for the automatic redirect",
+            FieldKindDef::Text,
+        ),
+        field(
+            "auto_404_status",
+            "Status of the automatic redirect",
+            FieldKindDef::Select(status),
+        ),
+        field(
+            "notify_404",
+            "Email me when a new address answers 404 (at most one email every ten minutes)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "notify_404_email",
+            "Send it to (blank: the site's admin email)",
+            FieldKindDef::Email,
+        ),
+    ]
+}
+
+async fn tools_stored(db: &Database) -> Result<Value, Error> {
+    match get_option(db, TOOLS_OPTION).await {
+        Ok(Some(value)) if value.is_object() => Ok(value),
+        Ok(_) | Err(MetaError::InvalidJson(_)) => Ok(json!({})),
+        Err(e) => Err(meta_error(e)),
+    }
+}
+
+/// The redirect tools record: the saved address, the tester's answer for it, the last import's
+/// report, the export and the 404 settings.
+pub async fn tools_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let stored = tools_stored(db).await?;
+    let url = stored["test_url"].as_str().unwrap_or_default().to_owned();
+    let result = if url.is_empty() {
+        String::new()
+    } else {
+        redirects::describe(redirects::test_url(db, &url).await?.as_ref())
+    };
+    row.insert("test_url".into(), json!(url));
+    row.insert("test_result".into(), json!(result));
+    row.insert("import_csv".into(), json!(""));
+    row.insert(
+        "import_result".into(),
+        json!(stored["import_result"].as_str().unwrap_or_default()),
+    );
+    row.insert(
+        "export_csv".into(),
+        json!(redirects::to_csv(&redirects::all(db).await?)),
+    );
+    let settings = not_found::Settings::load(db).await?;
+    row.insert("log_404".into(), json!(settings.log));
+    row.insert("max_404".into(), json!(settings.max_logs.to_string()));
+    row.insert("auto_404".into(), json!(settings.auto_redirect.slug()));
+    row.insert("auto_404_target".into(), json!(settings.auto_target));
+    row.insert(
+        "auto_404_status".into(),
+        json!(settings.auto_status.to_string()),
+    );
+    row.insert("notify_404".into(), json!(settings.notify));
+    row.insert("notify_404_email".into(), json!(settings.notify_email));
+    Ok(())
+}
+
+/// Saves the redirect tools record: remembers the address, imports the pasted rows and keeps the
+/// 404 settings.
+pub async fn tools_save(db: &Database, input: &Row) -> Result<Result<(), ValidationError>, Error> {
+    let mut stored = tools_stored(db).await?;
+    if input.contains_key("log_404") || input.contains_key("auto_404") {
+        let current = not_found::Settings::load(db).await?;
+        let settings = not_found::Settings {
+            log: flag(input, "log_404").unwrap_or(false),
+            max_logs: number(input, "max_404")
+                .filter(|n| *n > 0)
+                .unwrap_or(current.max_logs),
+            auto_redirect: match text(input, "auto_404").as_deref() {
+                Some("home") => AutoRedirect::Home,
+                Some("custom") => AutoRedirect::Custom,
+                _ => AutoRedirect::Off,
+            },
+            auto_target: text(input, "auto_404_target").unwrap_or_default(),
+            auto_status: if text(input, "auto_404_status").as_deref() == Some("302") {
+                302
+            } else {
+                301
+            },
+            notify: flag(input, "notify_404").unwrap_or(false),
+            notify_email: text(input, "notify_404_email").unwrap_or_default(),
+        };
+        let problems = settings.problems();
+        if !problems.is_empty() {
+            return Ok(Err(ValidationError::with_messages(problems)));
+        }
+        settings.save(db).await?;
+    }
+    if let Some(url) = text(input, "test_url") {
+        stored["test_url"] = json!(url);
+    }
+    if let Some(csv) = input
+        .get("import_csv")
+        .and_then(Value::as_str)
+        .filter(|c| !c.trim().is_empty())
+    {
+        stored["import_result"] = json!(redirects::import(db, csv).await?.summary());
+    }
+    set_option(db, TOOLS_OPTION, &stored)
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sitemaps
+
+/// The fields of the Sitemaps screen. `post_types` and `taxonomies` are the `(slug, label)` pairs
+/// the sitemaps can leave out or list.
+pub fn sitemaps_fields(
+    post_types: &[(String, String)],
+    taxonomies: &[(String, String)],
+) -> Vec<FieldDef> {
+    vec![
+        field("enabled", "Serve the XML sitemaps", FieldKindDef::Checkbox),
+        field(
+            "exclude_post_types",
+            "Leave these post types out",
+            FieldKindDef::CheckboxList(post_types.to_vec()),
+        ),
+        field(
+            "exclude_taxonomies",
+            "Leave these taxonomies out",
+            FieldKindDef::CheckboxList(taxonomies.to_vec()),
+        ),
+        field("video", "Serve the video sitemap", FieldKindDef::Checkbox),
+        field(
+            "news",
+            "Serve the Google News sitemap",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "news_name",
+            "Publication name for Google News (blank: the site title)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "news_post_types",
+            "Post types in the Google News sitemap (none ticked: posts)",
+            FieldKindDef::CheckboxList(post_types.to_vec()),
+        ),
+    ]
+}
+
+/// The Sitemaps record.
+pub async fn sitemaps_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let settings = sitemaps::Settings::load(db).await?;
+    row.insert("enabled".into(), json!(settings.enabled));
+    row.insert(
+        "exclude_post_types".into(),
+        json!(settings.exclude_post_types),
+    );
+    row.insert(
+        "exclude_taxonomies".into(),
+        json!(settings.exclude_taxonomies),
+    );
+    row.insert("video".into(), json!(settings.video));
+    row.insert("news".into(), json!(settings.news));
+    row.insert("news_name".into(), json!(settings.news_name));
+    row.insert("news_post_types".into(), json!(settings.news_post_types));
+    Ok(())
+}
+
+/// Saves the Sitemaps record.
+pub async fn sitemaps_save(db: &Database, input: &Row) -> Result<(), Error> {
+    let strings = |key: &str| -> Vec<String> {
+        super::managers::list(input, key)
+            .map(|items| super::managers::strings(&items))
+            .unwrap_or_default()
+    };
+    let current = sitemaps::Settings::load(db).await?;
+    let settings = sitemaps::Settings {
+        enabled: flag(input, "enabled").unwrap_or(false),
+        exclude_post_types: if input.contains_key("exclude_post_types") {
+            strings("exclude_post_types")
+        } else {
+            current.exclude_post_types
+        },
+        exclude_taxonomies: if input.contains_key("exclude_taxonomies") {
+            strings("exclude_taxonomies")
+        } else {
+            current.exclude_taxonomies
+        },
+        video: flag(input, "video").unwrap_or(false),
+        news: flag(input, "news").unwrap_or(false),
+        news_name: crate::content::sanitize_text_field(
+            &text(input, "news_name").unwrap_or_default(),
+        ),
+        news_post_types: if input.contains_key("news_post_types") {
+            strings("news_post_types")
+        } else {
+            current.news_post_types
+        },
+    };
+    settings.save(db).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// robots.txt and .htaccess
+
+/// What the robots screen needs besides the database: the site's files, and the admin's address
+/// for the default robots.txt.
+#[derive(Debug, Clone, Default)]
+pub struct SeoServices {
+    /// The site's folder and web server.
+    pub files: SiteFiles,
+    /// The admin's address (`/mc-admin`).
+    pub admin_path: String,
+}
+
+/// The fields of the robots.txt and .htaccess screen.
+pub fn robots_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "robots_txt",
+            "robots.txt (save the default text, or nothing, to go back to the default)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "htaccess_status",
+            ".htaccess: what happens when you save",
+            FieldKindDef::Textarea,
+        ),
+        field("htaccess", ".htaccess rules", FieldKindDef::Textarea),
+    ]
+}
+
+/// The robots record: the text served, the .htaccess status and rules.
+pub async fn robots_read(
+    db: &Database,
+    services: &SeoServices,
+    row: &mut Row,
+) -> Result<(), Error> {
+    let saved = robots::Settings::load(db).await?;
+    let robots_txt = if saved.robots_txt.trim().is_empty() {
+        robots::default_for_site(db, &services.admin_path).await?
+    } else {
+        saved.robots_txt.clone()
+    };
+    row.insert("robots_txt".into(), json!(robots_txt));
+    let (rewrites, generated) = robots::site_rules(db).await?;
+    row.insert(
+        "htaccess_status".into(),
+        json!(services.files.status(rewrites)),
+    );
+    row.insert(
+        "htaccess".into(),
+        json!(robots::htaccess_text(&saved.htaccess, &generated)),
+    );
+    Ok(())
+}
+
+/// Saves the robots record: the robots.txt text, and the .htaccess rules (written to the file when
+/// the site runs on Apache and its folder is writable).
+pub async fn robots_save(
+    db: &Database,
+    services: &SeoServices,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let mut saved = robots::Settings::load(db).await?;
+    if let Some(Value::String(text)) = input.get("robots_txt") {
+        let text = robots::normalize(text);
+        if text.len() > robots::MAX_BYTES || text.contains('\0') {
+            return Ok(Err(ValidationError::with_messages([(
+                "robots_txt",
+                "The robots.txt text is too long, or has a null character.",
+            )])));
+        }
+        let default = robots::default_for_site(db, &services.admin_path).await?;
+        saved.robots_txt = if text.trim().is_empty() || text.trim() == default.trim() {
+            String::new()
+        } else {
+            text
+        };
+    }
+    let mut rules = None;
+    if let Some(Value::String(text)) = input.get("htaccess") {
+        let text = robots::normalize(text);
+        if text.len() > robots::MAX_BYTES || text.contains('\0') {
+            return Ok(Err(ValidationError::with_messages([(
+                ".htaccess",
+                "The .htaccess rules are too long, or have a null character.",
+            )])));
+        }
+        // The rules shown are the managed block; text equal to what WordPress would write goes
+        // back to following the site's settings. Every save writes the block (WordPress writes
+        // on each permalink save): a file that already has it is left as it is.
+        let (rewrites, generated) = robots::site_rules(db).await?;
+        saved.htaccess = if text.trim() == generated.trim() {
+            String::new()
+        } else {
+            text.clone()
+        };
+        rules = Some((rewrites, text));
+    }
+    if let Some((rewrites, rules)) = rules {
+        match services.files.write_rules(&rules, rewrites) {
+            Ok(_) => {}
+            Err(e) => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "htaccess",
+                    format!("The file was not written: {e}."),
+                )])));
+            }
+        }
+    }
+    saved.save(db).await?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feeds
+
+/// The fields of the RSS feeds screen. `posts_per_rss` and `rss_use_excerpt` are WordPress's
+/// Settings > Reading options: this screen reads and writes the same two.
+pub fn feeds_fields() -> Vec<FieldDef> {
+    let mut count = field(
+        "posts_per_rss",
+        "Syndication feeds show the most recent (items)",
+        FieldKindDef::Number,
+    );
+    count.required = true;
+    vec![
+        count,
+        field(
+            "rss_use_excerpt",
+            "For each post in a feed, include",
+            FieldKindDef::Radio(vec![
+                ("0".to_owned(), "Full text".to_owned()),
+                ("1".to_owned(), "Excerpt".to_owned()),
+            ]),
+        ),
+        field(
+            "links",
+            "Print the feed link tags (RSS 2.0, comments, Atom and RDF) in the page head",
+            FieldKindDef::Checkbox,
+        ),
+    ]
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64() != Some(0),
+        Value::String(s) => !matches!(s.as_str(), "" | "0"),
+        _ => false,
+    }
+}
+
+/// The RSS feeds record.
+pub async fn feeds_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let option = |name: &'static str| async move {
+        match get_option(db, name).await {
+            Ok(value) => Ok(value),
+            Err(MetaError::InvalidJson(_)) => Ok(None),
+            Err(MetaError::Database(e)) => Err(e),
+        }
+    };
+    let count = option("posts_per_rss")
+        .await?
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .filter(|n| *n > 0)
+        .unwrap_or(10);
+    let excerpt = option("rss_use_excerpt").await?.is_some_and(|v| truthy(&v));
+    row.insert("posts_per_rss".into(), json!(count.to_string()));
+    row.insert(
+        "rss_use_excerpt".into(),
+        json!(if excerpt { "1" } else { "0" }),
+    );
+    row.insert(
+        "links".into(),
+        json!(feeds::Settings::load(db).await?.links),
+    );
+    Ok(())
+}
+
+/// Saves the RSS feeds record.
+pub async fn feeds_save(db: &Database, input: &Row) -> Result<Result<(), ValidationError>, Error> {
+    let count = number(input, "posts_per_rss");
+    if input.contains_key("posts_per_rss") && count.is_none_or(|n| n < 1) {
+        return Ok(Err(ValidationError::with_messages([(
+            "posts_per_rss",
+            "Enter a whole number of at least 1.",
+        )])));
+    }
+    if let Some(count) = count {
+        let count = count.clamp(1, crate::front::MAX_POSTS_PER_PAGE);
+        set_option(db, "posts_per_rss", &json!(count))
+            .await
+            .map_err(meta_error)?;
+    }
+    if let Some(choice) = number(input, "rss_use_excerpt") {
+        set_option(db, "rss_use_excerpt", &json!(i64::from(choice != 0)))
+            .await
+            .map_err(meta_error)?;
+    }
+    feeds::Settings {
+        links: flag(input, "links").unwrap_or(false),
+    }
+    .save(db)
+    .await?;
+    Ok(Ok(()))
+}

@@ -176,6 +176,23 @@ async fn get(client: &Client, uri: &str) -> (Status, String) {
     (status, response.into_string().await.unwrap_or_default())
 }
 
+/// `get`, following a 301 to the site's own address: the query forms of a term (`?genre=x`,
+/// `?taxonomy=genre&term=x`) are redirects to its pretty link, as WordPress's (MC-T17b).
+async fn get_after_redirect(client: &Client, uri: &str) -> (Status, String) {
+    let response = client.get(uri.to_owned()).dispatch().await;
+    if response.status() != Status::MovedPermanently {
+        let status = response.status();
+        return (status, response.into_string().await.unwrap_or_default());
+    }
+    let to = response
+        .headers()
+        .get_one("Location")
+        .unwrap_or_default()
+        .to_owned();
+    let path = to.strip_prefix("https://example.test").unwrap_or(&to);
+    get(client, path).await
+}
+
 /// The `<main>` of a page: the theme's styles and the header are left out, so a check looks at
 /// the template's own markup.
 fn main_of(body: &str) -> &str {
@@ -551,7 +568,7 @@ async fn a_custom_taxonomy_term_archive_lists_its_posts() {
         "/?taxonomy=genre&term=science-fiction",
         "/genre/science-fiction/",
     ] {
-        let (status, body) = get(&client, uri).await;
+        let (status, body) = get_after_redirect(&client, uri).await;
         assert_eq!(status, Status::Ok, "{uri}: {body}");
         let page = main_of(&body);
         assert!(page.contains("data-template=\"archive\""), "{uri}: {page}");
@@ -574,7 +591,7 @@ async fn a_custom_taxonomy_term_archive_lists_its_posts() {
         "/?taxonomy=genre&term=fiction",
         "/genre/fiction/",
     ] {
-        let (status, body) = get(&client, uri).await;
+        let (status, body) = get_after_redirect(&client, uri).await;
         assert_eq!(status, Status::Ok, "{uri}: {body}");
         assert!(
             main_of(&body).contains("<h1 class=\"wp-block-query-title\">Genre: Fiction</h1>"),
@@ -630,7 +647,7 @@ async fn a_taxonomys_rewrite_slug_and_query_var_follow_its_definition() {
     assert!(main_of(&body).contains("Walden"), "{body}");
     let (status, _) = get(&client, "/mood/calm/").await;
     assert_eq!(status, Status::NotFound);
-    let (status, body) = get(&client, "/?mood=calm").await;
+    let (status, body) = get_after_redirect(&client, "/?mood=calm").await;
     assert_eq!(status, Status::Ok, "{body}");
     assert!(main_of(&body).contains("Walden"), "{body}");
 

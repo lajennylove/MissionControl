@@ -126,9 +126,18 @@ pub enum Response {
         /// The HTML.
         html: String,
     },
-    /// A feed: the RSS 2.0 document, sent with its `Content-Type`
-    /// ([`RSS2_CONTENT_TYPE`](super::RSS2_CONTENT_TYPE)).
+    /// A feed: the RSS 2.0, Atom, RDF or RSS 0.92 document, sent with its `Content-Type`
+    /// ([`FeedFormat::content_type`](super::FeedFormat::content_type)).
     Feed {
+        /// The XML.
+        body: String,
+        /// The `Content-Type`.
+        content_type: &'static str,
+    },
+    /// An XML sitemap, the sitemap index or a sitemap stylesheet, sent with its `Content-Type`.
+    Document {
+        /// The `Content-Type`.
+        content_type: &'static str,
         /// The XML.
         body: String,
     },
@@ -298,6 +307,8 @@ pub struct Frontend {
     /// end prints the page's copy ([`PageInfo::theme_head`]), so one set of hooks serves a
     /// front end for any theme (a preview, see [`for_preview`](Self::for_preview)).
     head_styles: Arc<str>,
+    /// Sends the email of a new 404 address, when the site has a mailer.
+    notifier: Option<Arc<dyn crate::seo::not_found::Notifier>>,
 }
 
 /// The `mc_head` callback of the front end itself: the robots meta tag at priority 1, as
@@ -379,6 +390,7 @@ impl Frontend {
             global_styles,
             theme_json: json,
             head_styles: Arc::from(""),
+            notifier: None,
         };
         frontend.head_styles = frontend.head().into();
         frontend
@@ -414,6 +426,9 @@ impl Frontend {
             STYLES_PRIORITY,
         );
         crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
+        crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
+        crate::seo::feeds::register_head(&self.hooks, Arc::clone(&self.db));
+        crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db), self.notifier.clone());
     }
 
     /// This front end with the post types of `registry` deciding the archives: a type with
@@ -424,6 +439,15 @@ impl Frontend {
     pub fn with_registry(mut self, registry: Arc<crate::types::Registry>) -> Self {
         self.registry = Some(registry);
         // The SEO callback holds the registry: register it again.
+        self.register_head();
+        self
+    }
+
+    /// This front end with `notifier` sending the email of a new 404 address (when the 404
+    /// settings ask for it).
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn crate::seo::not_found::Notifier>) -> Self {
+        self.notifier = Some(notifier);
         self.register_head();
         self
     }
@@ -482,7 +506,32 @@ impl Frontend {
                     .with_taxonomies(&registry.all_taxonomies())
             })
             .unwrap_or_default();
+        // The sitemaps (`wp-sitemap.xml` and the sitemaps under it), before the path is resolved.
+        let mut sitemap_missing = false;
+        if preview.is_none() {
+            let site = crate::seo::sitemaps::Site {
+                db,
+                registry: self.registry.as_deref(),
+                home: &options.home,
+                structure: &options.structure,
+                offset: options.offset,
+                name: &options.name,
+                language: SITE_LANGUAGE,
+                public: options.public,
+            };
+            match crate::seo::sitemaps::respond(&site, path, &Query::parse(query)).await? {
+                crate::seo::sitemaps::Answer::Document(doc) => {
+                    return Ok(Response::Document {
+                        content_type: doc.content_type,
+                        body: doc.body,
+                    });
+                }
+                crate::seo::sitemaps::Answer::NotFound => sitemap_missing = true,
+                crate::seo::sitemaps::Answer::Other => {}
+            }
+        }
         let resolved = match preview {
+            _ if sitemap_missing => Resolved::NotFound,
             Some(id) => preview_resolved(db, id).await?,
             None => {
                 resolve_with_archives(db, path, &Query::parse(query), &options.structure, &rules)
@@ -497,18 +546,28 @@ impl Frontend {
         self.hooks
             .mc_do_action(MC_TEMPLATE_REDIRECT, redirect.clone())
             .await;
+        let mut error_status = None;
         if let Some((location, status)) = redirect.take() {
-            let location = if location.starts_with('/') {
-                format!("{}{location}", options.home)
+            if matches!(status, 410 | 451) {
+                // An error page: the request is answered as not found, with this status.
+                error_status = Some(status);
             } else {
-                location
-            };
-            return Ok(Response::Redirect { location, status });
+                return Ok(Response::Redirect {
+                    location: if location.starts_with('/') {
+                        format!("{}{location}", options.home)
+                    } else {
+                        location
+                    },
+                    status,
+                });
+            }
         }
         let query_string = Query::parse(query);
-        let resolved = match preview {
-            Some(_) => resolved,
-            None => canonical_slash(&options.structure, path, &query_string, resolved),
+        let resolved = match (preview, error_status) {
+            // A 410 or 451 rule: the theme's not-found template, with the rule's status.
+            (_, Some(_)) => Resolved::NotFound,
+            (Some(_), None) => resolved,
+            (None, None) => canonical_slash(&options.structure, path, &query_string, resolved),
         };
         if let Resolved::Redirect { location, status } = resolved {
             return Ok(Response::Redirect {
@@ -516,9 +575,14 @@ impl Frontend {
                 status,
             });
         }
-        if let Resolved::Feed { comments, of } = &resolved {
+        if let Resolved::Feed {
+            comments,
+            of,
+            format,
+        } = &resolved
+        {
             return self
-                .feed(&options, *comments, of, &resolved, path, query)
+                .feed(&options, *comments, *format, of, &resolved, path, query)
                 .await;
         }
         let main = query_posts(db, &resolved).await?;
@@ -548,20 +612,22 @@ impl Frontend {
             )
             .await?;
         let html = render_with_assets(&self.loader, &self.assets, &located.view, &context)?;
-        let status = if resolved == Resolved::NotFound {
-            404
-        } else {
-            200
+        let status = match (error_status, &resolved) {
+            (Some(status), _) => status,
+            (None, Resolved::NotFound) => 404,
+            (None, _) => 200,
         };
         Ok(Response::Page { status, html })
     }
 
     /// The RSS 2.0 feed of `of` (`feed-rss2.php`), or the comments feed (`feed-rss2-comments.php`),
     /// which has no items until Mission Control has comments.
+    #[allow(clippy::too_many_arguments)]
     async fn feed(
         &self,
         options: &Options,
         comments: bool,
+        format: feed::FeedFormat,
         of: &Resolved,
         resolved: &Resolved,
         path: &str,
@@ -570,6 +636,10 @@ impl Frontend {
         let db = &*self.db;
         let main = query_posts(db, resolved).await?;
         let views = self.post_views(options, &main.posts).await?;
+        // `rss_use_excerpt`: the feeds show the excerpt of each post, not its text.
+        let excerpts = option(db, "rss_use_excerpt")
+            .await?
+            .is_some_and(|v| is_truthy(&v));
         let mut items = Vec::new();
         for (post, view) in main.posts.iter().zip(&views) {
             let mut categories: Vec<String> = Vec::new();
@@ -592,11 +662,15 @@ impl Frontend {
                 categories,
                 guid: format!("{}/?p={}", options.home, post.id),
                 description: view.excerpt.clone(),
-                content: if view.password_required {
-                    String::new()
-                } else {
-                    view.content.replace("]]>", "]]&gt;")
-                },
+                content: (!excerpts).then(|| {
+                    if view.password_required {
+                        String::new()
+                    } else {
+                        view.content.replace("]]>", "]]&gt;")
+                    }
+                }),
+                published: when.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                updated: post.modified_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             });
         }
         let archive = self.archive_view(of).await?;
@@ -677,10 +751,26 @@ impl Frontend {
             build_date: newest
                 .map(|date| date.format("%a, %d %b %Y %H:%M:%S +0000").to_string())
                 .unwrap_or_default(),
-            language: (!comments).then(|| SITE_LANGUAGE.to_owned()),
+            language: (!comments || format == feed::FeedFormat::Atom)
+                .then(|| SITE_LANGUAGE.to_owned()),
+            updated: newest
+                .map(|date| date.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                .unwrap_or_default(),
+            atom_url: if options.structure.is_plain() {
+                format!("{}/?feed=atom", options.home)
+            } else {
+                format!("{}/feed/atom/", options.home)
+            },
+        };
+        let body = match format {
+            feed::FeedFormat::Rss2 => feed::rss2(&channel, &items, comments),
+            feed::FeedFormat::Atom => feed::atom(&channel, &items, comments),
+            feed::FeedFormat::Rdf => feed::rdf(&channel, &items),
+            feed::FeedFormat::Rss => feed::rss092(&channel, &items),
         };
         Ok(Response::Feed {
-            body: feed::rss2(&channel, &items, comments),
+            body,
+            content_type: format.content_type(),
         })
     }
 
@@ -1573,6 +1663,7 @@ fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) ->
         description: options.description.clone(),
         language: SITE_LANGUAGE.to_owned(),
         public: options.public,
+        plain_permalinks: options.structure.is_plain(),
         is: Conditionals::of(resolved),
         post_id: post.map(|p| p.id),
         post_type: post.map(|p| p.post_type.clone()),

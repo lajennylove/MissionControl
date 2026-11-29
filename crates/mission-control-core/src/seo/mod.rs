@@ -15,14 +15,27 @@
 //!   Rust for the theme's `breadcrumbs` variable, with settings per post type and per term.
 //! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
 //!   schema.
+//! - **Redirects** ([`redirects`]): the redirect manager, run on `mc_template_redirect`.
+//! - **Feeds** ([`feeds`]): the feed link tags of `mc_head` and the feed options.
+//! - **robots.txt and .htaccess** ([`robots`]): the text `/robots.txt` serves and the Apache rules
+//!   file.
+//! - **Sitemaps** ([`sitemaps`]): the XML sitemap index, the post and term sitemaps, the Video
+//!   sitemap and the Google News sitemap, mounted as WordPress's `wp-sitemap.xml`.
+//! - **404 monitoring** ([`not_found`]): the log of 404 addresses, one-click redirects, an
+//!   optional automatic redirect and an email notice.
 
 pub mod auto;
 pub mod breadcrumbs;
 pub mod context;
+pub mod feeds;
 pub mod front;
 pub mod local;
+pub mod not_found;
 pub mod preview;
+pub mod redirects;
+pub mod robots;
 pub mod schema;
+pub mod sitemaps;
 pub mod terms;
 
 pub use context::SchemaContext;

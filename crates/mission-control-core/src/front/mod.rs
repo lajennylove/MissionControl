@@ -15,7 +15,7 @@ mod helpers;
 mod render;
 mod route;
 
-pub use feed::RSS2_CONTENT_TYPE;
+pub use feed::{ATOM_CONTENT_TYPE, FeedFormat, RDF_CONTENT_TYPE, RSS2_CONTENT_TYPE};
 pub use helpers::{
     DEFAULT_TITLE_SEPARATOR, HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class,
     mc_body_open, mc_document_title, mc_footer, mc_get_title_rss, mc_head, mc_post_class,
