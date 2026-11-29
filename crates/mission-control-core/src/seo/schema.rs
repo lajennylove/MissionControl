@@ -542,7 +542,47 @@ pub fn editor_fields() -> Vec<FieldDef> {
         "No breadcrumbs for this page",
         FieldKindDef::Checkbox,
     ));
+    fields.push(videos_field());
     fields
+}
+
+/// The key of the field that names a post's videos for the video sitemap.
+pub const VIDEOS_FIELD_KEY: &str = "field_mc_seo_videos";
+
+/// The videos of a post, for the video sitemap: an address, and a title, description, thumbnail
+/// and length (in seconds) when the post's own are not right. YouTube addresses and `<video>`
+/// elements in the content are found without a row.
+fn videos_field() -> FieldDef {
+    let sub = |name: &str, label: &str, kind: FieldKindDef| FieldDef::new(name, name, label, kind);
+    FieldDef::new(
+        VIDEOS_FIELD_KEY,
+        super::sitemaps::VIDEOS_META,
+        "Videos for the video sitemap",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![
+        sub(
+            "url",
+            "Video address (a file or a YouTube address)",
+            FieldKindDef::Url,
+        ),
+        sub(
+            "title",
+            "Title (blank: the post's title)",
+            FieldKindDef::Text,
+        ),
+        sub(
+            "description",
+            "Description (blank: the post's excerpt)",
+            FieldKindDef::Textarea,
+        ),
+        sub(
+            "thumbnail",
+            "Thumbnail address (blank: YouTube's, or the featured image)",
+            FieldKindDef::Url,
+        ),
+        sub("duration", "Length in seconds", FieldKindDef::Number),
+    ])
 }
 
 /// The field group of the SEO box, which the post screens show below the content: the schema

@@ -132,6 +132,13 @@ pub enum Response {
         /// The XML.
         body: String,
     },
+    /// An XML sitemap, the sitemap index or a sitemap stylesheet, sent with its `Content-Type`.
+    Document {
+        /// The `Content-Type`.
+        content_type: &'static str,
+        /// The XML.
+        body: String,
+    },
     /// A redirect, such as an old slug's 301.
     Redirect {
         /// The `Location`: the site address (the `home` option) and the path, or the path from
@@ -477,7 +484,32 @@ impl Frontend {
                     .with_taxonomies(&registry.all_taxonomies())
             })
             .unwrap_or_default();
+        // The sitemaps (`wp-sitemap.xml` and the sitemaps under it), before the path is resolved.
+        let mut sitemap_missing = false;
+        if preview.is_none() {
+            let site = crate::seo::sitemaps::Site {
+                db,
+                registry: self.registry.as_deref(),
+                home: &options.home,
+                structure: &options.structure,
+                offset: options.offset,
+                name: &options.name,
+                language: SITE_LANGUAGE,
+                public: options.public,
+            };
+            match crate::seo::sitemaps::respond(&site, path, &Query::parse(query)).await? {
+                crate::seo::sitemaps::Answer::Document(doc) => {
+                    return Ok(Response::Document {
+                        content_type: doc.content_type,
+                        body: doc.body,
+                    });
+                }
+                crate::seo::sitemaps::Answer::NotFound => sitemap_missing = true,
+                crate::seo::sitemaps::Answer::Other => {}
+            }
+        }
         let resolved = match preview {
+            _ if sitemap_missing => Resolved::NotFound,
             Some(id) => preview_resolved(db, id).await?,
             None => {
                 resolve_with_archives(db, path, &Query::parse(query), &options.structure, &rules)

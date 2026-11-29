@@ -77,6 +77,11 @@ impl<'r> Responder<'r, 'static> for Page {
                 response.set_header(Header::new("Content-Type", RSS2_CONTENT_TYPE));
                 Ok(response)
             }
+            Response::Document { content_type, body } => {
+                let mut response = RawXml(body).respond_to(request)?;
+                response.set_header(Header::new("Content-Type", content_type));
+                Ok(response)
+            }
             Response::Redirect { location, status } => match status {
                 302 => Redirect::found(location),
                 307 => Redirect::temporary(location),
@@ -108,7 +113,9 @@ async fn front(
         Ok(response) => {
             // Not worth failing a page for: without the home option the header is left out.
             let api = match &response {
-                Response::Feed { .. } | Response::Redirect { .. } => None,
+                Response::Feed { .. } | Response::Document { .. } | Response::Redirect { .. } => {
+                    None
+                }
                 Response::Page { .. } => match discovery::home_address(db).await {
                     Ok(home) => Some(discovery::index_url(&home)),
                     Err(e) => {

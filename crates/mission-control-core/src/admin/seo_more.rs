@@ -21,6 +21,7 @@ use super::settings::refused_save;
 use crate::content::{MetaError, get_option, set_option};
 use crate::seo::not_found::{self, AutoRedirect, NotFound};
 use crate::seo::redirects::{self, Listing, MatchType, NewRedirect, Redirect};
+use crate::seo::sitemaps;
 
 /// The option the redirect tools screen keeps: the address last tested and the last import's
 /// report.
@@ -577,4 +578,97 @@ pub async fn tools_save(db: &Database, input: &Row) -> Result<Result<(), Validat
         .await
         .map_err(meta_error)?;
     Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sitemaps
+
+/// The fields of the Sitemaps screen. `post_types` and `taxonomies` are the `(slug, label)` pairs
+/// the sitemaps can leave out or list.
+pub fn sitemaps_fields(
+    post_types: &[(String, String)],
+    taxonomies: &[(String, String)],
+) -> Vec<FieldDef> {
+    vec![
+        field("enabled", "Serve the XML sitemaps", FieldKindDef::Checkbox),
+        field(
+            "exclude_post_types",
+            "Leave these post types out",
+            FieldKindDef::CheckboxList(post_types.to_vec()),
+        ),
+        field(
+            "exclude_taxonomies",
+            "Leave these taxonomies out",
+            FieldKindDef::CheckboxList(taxonomies.to_vec()),
+        ),
+        field("video", "Serve the video sitemap", FieldKindDef::Checkbox),
+        field(
+            "news",
+            "Serve the Google News sitemap",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "news_name",
+            "Publication name for Google News (blank: the site title)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "news_post_types",
+            "Post types in the Google News sitemap (none ticked: posts)",
+            FieldKindDef::CheckboxList(post_types.to_vec()),
+        ),
+    ]
+}
+
+/// The Sitemaps record.
+pub async fn sitemaps_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let settings = sitemaps::Settings::load(db).await?;
+    row.insert("enabled".into(), json!(settings.enabled));
+    row.insert(
+        "exclude_post_types".into(),
+        json!(settings.exclude_post_types),
+    );
+    row.insert(
+        "exclude_taxonomies".into(),
+        json!(settings.exclude_taxonomies),
+    );
+    row.insert("video".into(), json!(settings.video));
+    row.insert("news".into(), json!(settings.news));
+    row.insert("news_name".into(), json!(settings.news_name));
+    row.insert("news_post_types".into(), json!(settings.news_post_types));
+    Ok(())
+}
+
+/// Saves the Sitemaps record.
+pub async fn sitemaps_save(db: &Database, input: &Row) -> Result<(), Error> {
+    let strings = |key: &str| -> Vec<String> {
+        super::managers::list(input, key)
+            .map(|items| super::managers::strings(&items))
+            .unwrap_or_default()
+    };
+    let current = sitemaps::Settings::load(db).await?;
+    let settings = sitemaps::Settings {
+        enabled: flag(input, "enabled").unwrap_or(false),
+        exclude_post_types: if input.contains_key("exclude_post_types") {
+            strings("exclude_post_types")
+        } else {
+            current.exclude_post_types
+        },
+        exclude_taxonomies: if input.contains_key("exclude_taxonomies") {
+            strings("exclude_taxonomies")
+        } else {
+            current.exclude_taxonomies
+        },
+        video: flag(input, "video").unwrap_or(false),
+        news: flag(input, "news").unwrap_or(false),
+        news_name: crate::content::sanitize_text_field(
+            &text(input, "news_name").unwrap_or_default(),
+        ),
+        news_post_types: if input.contains_key("news_post_types") {
+            strings("news_post_types")
+        } else {
+            current.news_post_types
+        },
+    };
+    settings.save(db).await
 }

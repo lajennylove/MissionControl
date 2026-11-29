@@ -52,14 +52,17 @@ pub enum SeoScreen {
     RedirectTools,
     /// The log of addresses that answered 404.
     NotFound,
+    /// The XML sitemaps: the index, post and term sitemaps, video and news.
+    Sitemaps,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Schemas,
         Self::Breadcrumbs,
         Self::Local,
+        Self::Sitemaps,
         Self::Redirects,
         Self::NotFound,
         Self::RedirectTools,
@@ -80,6 +83,7 @@ impl SeoScreen {
             Self::Redirects => "seo-redirects",
             Self::RedirectTools => "seo-redirect-tools",
             Self::NotFound => "seo-404",
+            Self::Sitemaps => "seo-sitemaps",
         }
     }
 
@@ -97,6 +101,7 @@ impl SeoScreen {
             Self::Redirects => "Redirects",
             Self::RedirectTools => "Redirect tools",
             Self::NotFound => "404 errors",
+            Self::Sitemaps => "XML sitemaps",
         }
     }
 
@@ -105,6 +110,7 @@ impl SeoScreen {
         match self {
             Self::Redirects | Self::NotFound => "",
             Self::RedirectTools => super::seo_more::TOOLS_OPTION,
+            Self::Sitemaps => crate::seo::sitemaps::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
             Self::Local => local::OPTION,
@@ -213,6 +219,10 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::Redirects => super::seo_more::redirect_fields(),
         SeoScreen::RedirectTools => super::seo_more::tools_fields(),
         SeoScreen::NotFound => super::seo_more::not_found_fields(),
+        SeoScreen::Sitemaps => {
+            let (types, taxonomies) = type_choices(registry);
+            super::seo_more::sitemaps_fields(&types, &taxonomies)
+        }
         SeoScreen::Local => {
             let kinds: Choices = BUSINESS_KINDS
                 .iter()
@@ -378,6 +388,15 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::Sitemaps => vec![
+            Section::make("XML sitemaps").schema([
+                "enabled",
+                "exclude_post_types",
+                "exclude_taxonomies",
+            ]),
+            Section::make("Video sitemap").schema(["video"]),
+            Section::make("Google News sitemap").schema(["news", "news_name", "news_post_types"]),
+        ],
         SeoScreen::NotFound => vec![Section::make("404 error").schema(["url", "redirect_to"])],
         SeoScreen::RedirectTools => vec![
             Section::make("URL tester").schema(["test_url", "test_result"]),
@@ -546,6 +565,7 @@ impl SeoData {
         match self.screen {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
             SeoScreen::RedirectTools => super::seo_more::tools_read(db, &mut row).await?,
+            SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
             }
@@ -588,6 +608,7 @@ impl SeoData {
         }
         match self.screen {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
+            SeoScreen::Sitemaps => super::seo_more::sitemaps_save(db, &input).await?,
             SeoScreen::RedirectTools => {
                 if let Err(refusal) = super::seo_more::tools_save(db, &input).await? {
                     return Ok(Err(refusal));
