@@ -52,7 +52,9 @@ use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
 use mission_control_core::content::is_email;
 use mission_control_core::content::set_user_meta;
-use mission_control_core::users::profile::{INVALID_EMAIL, INVALID_USERNAME, validate_username};
+use mission_control_core::users::profile::{
+    EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
+};
 use mission_control_core::users::{
     ADMINISTRATOR, IGNITE_SUPER_ADMIN, WORDPRESS_ROLES, default_role, new_user_default_role,
 };
@@ -145,10 +147,13 @@ pub(crate) fn users_screen() -> RuntimeResource {
     resource.data = Arc::new(McUsersData);
     resource.fields = vec![
         field("name", "Username", FieldKindDef::Text, true),
-        field("email", "Email", FieldKindDef::Email, true),
+        // Text, not Ignite's Email and URL kinds: they refuse with Ignite's own wording ("Email
+        // must be a valid email address."), and `refused_fields` checks both as `edit_user`
+        // does, with WordPress's messages.
+        field("email", "Email", FieldKindDef::Text, true),
         field(FIRST_NAME, "First Name", FieldKindDef::Text, false),
         field(LAST_NAME, "Last Name", FieldKindDef::Text, false),
-        field(URL, "Website", FieldKindDef::Url, false),
+        field(URL, "Website", FieldKindDef::Text, false),
         field("password", "Password", FieldKindDef::Password, true),
         field(ROLE, "Role", FieldKindDef::Lookup, false),
     ];
@@ -420,7 +425,13 @@ impl McUsersData {
             (URL, USER_URL),
         ] {
             if let Some(Value::String(text)) = input.get(field) {
-                set_user_meta(db, id, key, &json!(text.trim()))
+                // The website as `edit_user` cleans it (checked before, by `refused_fields`).
+                let text = if field == URL {
+                    normalize_url(text).unwrap_or_else(|_| text.trim().to_owned())
+                } else {
+                    text.trim().to_owned()
+                };
+                set_user_meta(db, id, key, &json!(text))
                     .await
                     .map_err(|e| match e {
                         mission_control_core::content::MetaError::Database(e) => e,
@@ -485,7 +496,27 @@ impl McUsersData {
         if !email.is_empty() && !is_email(email) {
             refused.push(("email", INVALID_EMAIL));
         }
+        // The website: `edit_user` cleans it (`example.com` is `http://example.com`); one it
+        // cannot make an address of is refused.
+        if let Err(message) = normalize_url(text_of(input, URL)) {
+            refused.push((URL, message));
+        }
         (!refused.is_empty()).then(|| ValidationError::with_messages(refused))
+    }
+
+    /// WordPress's "This email is already registered. Please choose another one." when another
+    /// user than `id` (0 for a new user) has the form's email (`edit_user`'s `email_exists`).
+    async fn email_refusal(
+        db: &Database,
+        input: &Row,
+        id: i64,
+    ) -> Result<Option<ValidationError>, Error> {
+        let email = text_of(input, "email").trim();
+        if email.is_empty() || !is_email(email) {
+            return Ok(None);
+        }
+        let taken = ignite_panel::users::email_taken(db, email, id).await?;
+        Ok(taken.then(|| ValidationError::with_messages([("email", EMAIL_EXISTS)])))
     }
 
     /// The roles the Role select offers: WordPress's five in their order, then the others, but
@@ -630,6 +661,9 @@ impl RuntimeData for McUsersData {
             if let Some(refused) = Self::refused_fields(&input, true) {
                 return Ok(Err(refused));
             }
+            if let Some(refused) = Self::email_refusal(db, &input, 0).await? {
+                return Ok(Err(refused));
+            }
             if Self::username_taken(db, text_of(&input, "name"), 0).await? {
                 return Ok(Err(ValidationError::with_messages([(
                     "name",
@@ -658,6 +692,9 @@ impl RuntimeData for McUsersData {
             // The username is not changed (the field is disabled on the edit form).
             input.remove("name");
             if let Some(refused) = Self::refused_fields(&input, false) {
+                return Ok(Err(refused));
+            }
+            if let Some(refused) = Self::email_refusal(db, &input, id).await? {
                 return Ok(Err(refused));
             }
             Self::roles_input(db, &mut input, Some(id)).await?;
@@ -725,6 +762,25 @@ fn with_generate_password(html: &str) -> Option<String> {
     ))
 }
 
+/// The Edit User form with the username read only and WordPress's note under it, as
+/// `user-edit` shows it ("Usernames cannot be changed."). The server ignores a name sent anyway.
+fn with_read_only_username(html: &str) -> String {
+    const INPUT: &str = "id=\"name\" name=\"name\"";
+    let Some(start) = html.find(INPUT) else {
+        return html.to_owned();
+    };
+    let Some(end) = html[start..].find('>').map(|end| start + end + 1) else {
+        return html.to_owned();
+    };
+    format!(
+        "{}{INPUT} readonly aria-describedby=\"name-description\"{}<p class=\"mt-1.5 mb-0 text-sm\" \
+         id=\"name-description\">Usernames cannot be changed.</p>{}",
+        &html[..start],
+        &html[start + INPUT.len()..end],
+        &html[end..]
+    )
+}
+
 /// Add New User's form with the Role select at `default` and without its blank placeholder.
 fn with_default_role(html: &str, default: Option<&str>) -> String {
     super::forms::edit_select(html, ROLE, |options| {
@@ -747,9 +803,20 @@ impl Fairing for UserFormViews {
     }
 
     async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
-        if request.method() != Method::Get
-            || response.status() != Status::Ok
-            || response.content_type() != Some(ContentType::HTML)
+        // The form, or the Edit form again after a refused save (422).
+        let refused = request.method() == Method::Post
+            && response.status() == Status::UnprocessableEntity
+            && request
+                .uri()
+                .path()
+                .as_str()
+                .rsplit('/')
+                .next()
+                .is_some_and(|id| id.parse::<i64>().is_ok());
+        if !refused
+            && (request.method() != Method::Get
+                || response.status() != Status::Ok
+                || response.content_type() != Some(ContentType::HTML))
         {
             return;
         }
@@ -769,6 +836,7 @@ impl Fairing for UserFormViews {
         };
         let new = rest == "new";
         let form = new
+            || refused
             || rest
                 .strip_suffix("/edit")
                 .is_some_and(|id| id.parse::<i64>().is_ok());
@@ -779,6 +847,10 @@ impl Fairing for UserFormViews {
             return;
         };
         let mut html = with_generate_password(&html).unwrap_or(html);
+        // The username is not changed (`user-edit` shows it read only).
+        if !new {
+            html = with_read_only_username(&html);
+        }
         // Add New User's Role starts at the site's New User Default Role, as `user-new`
         // selects `get_option( 'default_role' )`, and offers no blank choice.
         if new && let Some(db) = request.rocket().state::<Arc<Database>>() {

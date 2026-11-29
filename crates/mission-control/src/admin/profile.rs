@@ -975,7 +975,92 @@ async fn fill_ignite(request: &Request<'_>, html: &str) -> Option<String> {
     if let Some(message) = context["message"].as_str().filter(|m| !m.is_empty()) {
         html = with_notice(&html, message);
     }
+    html = with_wordpress_messages(&html);
     Some(with_picker(&html))
+}
+
+/// Ignite's own messages of the profile form, in WordPress's words (`edit_user`): "Enter an
+/// email address." and "Email is required." become "The email address is not correct." and
+/// "Please enter an email address."; "Another user already has this email." becomes "This email
+/// is already registered. Please choose another one.". Ignite checks the email first and shows
+/// only that error, so the nickname and website messages (`ProfileForm::read`'s) are checked on
+/// the values the page shows back and added under their fields.
+fn with_wordpress_messages(html: &str) -> String {
+    const IGNITE_INVALID: &str = "Enter an email address.";
+    const IGNITE_EMPTY: &str = "Email is required.";
+    let mut html = html.replace("Another user already has this email.", EMAIL_EXISTS);
+    if !html.contains(IGNITE_INVALID) && !html.contains(IGNITE_EMPTY) {
+        return html;
+    }
+    let echoed = |name: &str| echoed_value(&html, name).unwrap_or_default();
+    let (email, nickname, url) = (echoed("email"), echoed("nickname"), echoed("url"));
+    let read = ProfileForm::read(
+        |name| match name {
+            "email" => Some(email.clone()),
+            "nickname" => Some(nickname.clone()),
+            "url" => Some(url.clone()),
+            _ => None,
+        },
+        &Profile::default(),
+    );
+    for (field, message) in read.errors {
+        match field {
+            "email" => {
+                html = html
+                    .replace(IGNITE_INVALID, message)
+                    .replace(IGNITE_EMPTY, message);
+            }
+            "nickname" | "url" => html = with_field_error(&html, field, message),
+            _ => {}
+        }
+    }
+    html
+}
+
+/// The value of the text input `name` of `html`, as the page shows it back (unescaped).
+fn echoed_value(html: &str, name: &str) -> Option<String> {
+    let at = html.find(&format!("name=\"{name}\" type=\"text\""))
+        .or_else(|| html.find(&format!("name=\"{name}\"")))?;
+    let tag = &html[at..at + html[at..].find('>')?];
+    let value = &tag[tag.find("value=\"")? + "value=\"".len()..];
+    let value = &value[..value.find('"')?];
+    Some(
+        value
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
+/// `html` with `message` as the error of field `name` (Ignite's markup of an error), unless the
+/// field already shows one.
+fn with_field_error(html: &str, name: &str, message: &str) -> String {
+    let marker = format!("<div data-ignite-field=\"{name}\"");
+    let Some(start) = html.find(&marker) else {
+        return html.to_owned();
+    };
+    let Some(end) = block_end(html, start) else {
+        return html.to_owned();
+    };
+    let block = &html[start..end];
+    if block.contains("text-error-emphasis") {
+        return html.to_owned();
+    }
+    let close = end - "</div>".len();
+    let escaped = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    format!(
+        "{}<p class=\"mt-1.5 mb-0 text-sm text-error-emphasis\">{escaped}</p>\n{}",
+        &html[..close],
+        &html[close..]
+    )
 }
 
 /// Where the field block that starts at `start` (`<div data-ignite-field="...">`) ends.
