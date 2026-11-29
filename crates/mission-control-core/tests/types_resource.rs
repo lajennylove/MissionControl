@@ -202,7 +202,8 @@ fn title_and_content_in_supports_make_those_fields() {
             // The schema editor (SEO), on every type that has pages on the site.
             "field_mc_seo_schemas",
             "field_mc_seo_breadcrumb_title",
-            "field_mc_seo_breadcrumb_hidden"
+            "field_mc_seo_breadcrumb_hidden",
+            "field_mc_seo_videos"
         ]
     );
     assert_eq!(field(&resource, "title").kind, FieldKindDef::Text);
@@ -226,7 +227,8 @@ fn title_and_content_in_supports_make_those_fields() {
             "password",
             "field_mc_seo_schemas",
             "field_mc_seo_breadcrumb_title",
-            "field_mc_seo_breadcrumb_hidden"
+            "field_mc_seo_breadcrumb_hidden",
+            "field_mc_seo_videos"
         ]
     );
 }
@@ -255,7 +257,8 @@ fn the_builtin_types_have_wordpress_s_boxes() {
             "tax_input_post_tag",
             "field_mc_seo_schemas",
             "field_mc_seo_breadcrumb_title",
-            "field_mc_seo_breadcrumb_hidden"
+            "field_mc_seo_breadcrumb_hidden",
+            "field_mc_seo_videos"
         ]
     );
     assert_eq!(field(&post, "author").kind, FieldKindDef::User);
@@ -303,7 +306,8 @@ fn the_builtin_types_have_wordpress_s_boxes() {
             "password",
             "field_mc_seo_schemas",
             "field_mc_seo_breadcrumb_title",
-            "field_mc_seo_breadcrumb_hidden"
+            "field_mc_seo_breadcrumb_hidden",
+            "field_mc_seo_videos"
         ]
     );
     assert_eq!(field(&page, "parent").kind, FieldKindDef::PostObject);
@@ -787,7 +791,8 @@ async fn a_field_group_field_is_stored_as_acf_meta_and_read_by_get_field() {
             "field_ok",
             "field_mc_seo_schemas",
             "field_mc_seo_breadcrumb_title",
-            "field_mc_seo_breadcrumb_hidden"
+            "field_mc_seo_breadcrumb_hidden",
+            "field_mc_seo_videos"
         ]
     );
     assert_eq!(field(&resource, "field_venue_name").label, "Venue");
