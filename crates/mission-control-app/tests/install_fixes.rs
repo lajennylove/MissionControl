@@ -32,6 +32,20 @@ use rocket::http::{ContentType, Status};
 use rocket::local::asynchronous::{Client, LocalResponse};
 use serde_json::json;
 
+/// The start-up restore for `config`, with the binary's bundle, on the installed database.
+async fn restore_at_start(config: &Config) {
+    let db = Database::connect(&config.database_url).await.unwrap();
+    mission_control_core::bundle::restore(
+        &db,
+        &config.themes_dir,
+        &config.plugins_dir,
+        &mission_control_app::install::bundle::embedded(),
+    )
+    .await
+    .expect("the start-up restore");
+    db.close().await;
+}
+
 /// The administrator password the tests type.
 const ADMIN_PASSWORD: &str = "admin-pw-Install-Fix-5519";
 
@@ -348,7 +362,7 @@ async fn an_install_without_its_themes_folder_gets_them_at_start_up() {
     let dir = tempfile::tempdir().unwrap();
     let (_, config) = install(dir.path(), "Old Site").await;
     std::fs::remove_dir_all(dir.path().join("themes")).unwrap();
-    mission_control_app::install::themes::restore_at_start(&config.themes_dir);
+    restore_at_start(&config).await;
     for slug in ["twentytwentysix", "default"] {
         assert!(
             dir.path()
@@ -381,7 +395,7 @@ async fn a_theme_folder_that_exists_is_never_touched_at_start_up() {
     .unwrap();
     // A bundled theme that is missing is restored; the existing one is left as it is.
     std::fs::remove_dir_all(themes.join("default")).unwrap();
-    mission_control_app::install::themes::restore_at_start(&config.themes_dir);
+    restore_at_start(&config).await;
     assert_eq!(
         std::fs::read_to_string(themes.join("twentytwentysix").join("owner-marker.txt")).unwrap(),
         "keep me"
@@ -433,5 +447,154 @@ async fn a_fresh_install_activates_no_bundled_plugin() {
     assert!(
         active.is_none() || active == Some(json!([])),
         "no plugin is active after the install: {active:?}"
+    );
+}
+
+/// A bundled theme and a bundled plugin the tests use as the bundle, so that a restore is
+/// checked on folders the binary does not ship.
+const FAKE_THEME: &[(&str, &[u8])] = &[("fake-theme/theme.toml", b"name = \"Fake\"\n")];
+const FAKE_PLUGIN: &[(&str, &[u8])] = &[
+    ("fake-plugin/plugin.toml", b"name = \"Fake plugin\"\n"),
+    ("fake-plugin/src/lib.rs", b"// fake\n"),
+];
+
+fn fake_bundle() -> mission_control_core::bundle::Bundle {
+    mission_control_core::bundle::Bundle {
+        themes: FAKE_THEME,
+        plugins: FAKE_PLUGIN,
+    }
+}
+
+#[rocket::async_test]
+async fn a_bundled_item_the_owner_deleted_is_not_restored_at_start_up() {
+    use mission_control_core::bundle;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Deleted Items").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    // The fake items are taken, then the owner deletes them.
+    let taken = bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    assert_eq!(taken, vec!["theme:fake-theme", "plugin:fake-plugin"]);
+    std::fs::remove_dir_all(config.themes_dir.join("fake-theme")).unwrap();
+    std::fs::remove_dir_all(config.plugins_dir.join("fake-plugin")).unwrap();
+    bundle::record_deleted(&db, "theme", "fake-theme")
+        .await
+        .unwrap();
+    bundle::record_deleted(&db, "plugin", "fake-plugin")
+        .await
+        .unwrap();
+
+    let again = bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    assert!(!config.themes_dir.join("fake-theme").exists());
+    assert!(!config.plugins_dir.join("fake-plugin").exists());
+    db.close().await;
+}
+
+#[rocket::async_test]
+async fn a_missing_bundled_item_that_was_never_deleted_is_restored() {
+    use mission_control_core::bundle;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Missing Items").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    // The folder goes (by hand, say), but the owner never deleted the item.
+    std::fs::remove_dir_all(config.themes_dir.join("fake-theme")).unwrap();
+    let restored = bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    assert_eq!(restored, vec!["theme:fake-theme"]);
+    assert!(
+        config
+            .themes_dir
+            .join("fake-theme")
+            .join("theme.toml")
+            .is_file()
+    );
+    db.close().await;
+}
+
+#[rocket::async_test]
+async fn a_new_bundled_item_after_install_is_restored_and_recorded() {
+    use mission_control_core::bundle;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Upgraded Site").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    // The fake items were not in the bundle when the install was made: they are new.
+    let state = bundle::state(&db).await.unwrap();
+    assert!(!state.installed.contains("theme:fake-theme"));
+    let restored = bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    assert_eq!(restored.len(), 2);
+    let state = bundle::state(&db).await.unwrap();
+    assert!(state.installed.contains("theme:fake-theme"));
+    assert!(state.installed.contains("plugin:fake-plugin"));
+    db.close().await;
+}
+
+#[rocket::async_test]
+async fn an_existing_bundled_folder_is_never_overwritten() {
+    use mission_control_core::bundle;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Owner Folders").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    let theme = config.themes_dir.join("fake-theme");
+    std::fs::write(theme.join("theme.toml"), "name = \"Owner\"\n").unwrap();
+    std::fs::write(theme.join("owner-marker.txt"), "keep me").unwrap();
+    let restored = bundle::restore(&db, &config.themes_dir, &config.plugins_dir, &fake_bundle())
+        .await
+        .unwrap();
+    assert!(restored.is_empty(), "{restored:?}");
+    assert_eq!(
+        std::fs::read_to_string(theme.join("theme.toml")).unwrap(),
+        "name = \"Owner\"\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(theme.join("owner-marker.txt")).unwrap(),
+        "keep me"
+    );
+    db.close().await;
+}
+
+#[rocket::async_test]
+async fn an_empty_bundle_restores_nothing_and_the_app_restores_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Empty Bundle").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    let none = mission_control_core::bundle::restore(
+        &db,
+        &config.themes_dir,
+        &config.plugins_dir,
+        &mission_control_core::bundle::Bundle::default(),
+    )
+    .await
+    .unwrap();
+    assert!(none.is_empty());
+    db.close().await;
+
+    // The app restores its bundle when it starts: the fake theme is missing, so it is restored.
+    let options = mission_control::AppOptions {
+        bundled: Some(fake_bundle()),
+        ..mission_control::AppOptions::default()
+    };
+    let client = Client::tracked(rocket_with_options(config.clone(), options))
+        .await
+        .expect("the app starts");
+    drop(client);
+    assert!(
+        config
+            .themes_dir
+            .join("fake-theme")
+            .join("theme.toml")
+            .is_file()
     );
 }

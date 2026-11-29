@@ -1440,6 +1440,18 @@ async fn install_database(
     let created = create_administrator(db, admin).await?;
     let uncategorized = default_category(db).await?;
     store("default_category", &json!(uncategorized)).await?;
+    // The bundled themes and plugins the install took: the start-up restore brings back only
+    // the ones missing that the owner did not delete.
+    mission_control_core::bundle::record_installed(db, &crate::install::bundle::embedded())
+        .await
+        .map_err(|e| {
+            log::error!("The installer could not record the bundled items: {e}");
+            Refusal::failed(
+                "Mission Control created its tables but could not record its bundled themes. \
+                 Nothing was written to .env, so you can fix the problem (the log has the details) \
+                 and submit the form again.",
+            )
+        })?;
     store(marker, marker_value).await?;
     Ok(created)
 }

@@ -1,26 +1,22 @@
-//! The bundled themes, copied into the install folder's `themes/` folder by the installer and at
-//! start-up (WordPress ships its default themes in the install). The copy is [`bundle`]'s: a
-//! theme folder that exists is never overwritten.
+//! The bundled themes, copied into the install folder's `themes/` folder by the installer
+//! (WordPress ships its default themes in the install). The copy and the start-up restore are
+//! `mission_control_core::bundle`'s: a theme folder that exists is never overwritten.
 
 use std::io;
 use std::path::Path;
 
-use super::bundle;
+use mission_control_core::bundle;
 
 include!(concat!(env!("OUT_DIR"), "/bundled_themes.rs"));
 
-/// Copies each bundled theme that `themes_dir` does not have yet (see [`bundle::copy_missing`]).
+/// Copies each bundled theme that `themes_dir` does not have yet (see
+/// [`bundle::copy_missing`]).
 ///
 /// # Errors
 ///
 /// Fails with the first file-system error.
 pub fn copy_missing(themes_dir: &Path) -> io::Result<Vec<String>> {
     bundle::copy_missing(BUNDLED_THEMES, themes_dir, "theme")
-}
-
-/// The start-up repair for themes (see [`bundle::restore_at_start`]).
-pub fn restore_at_start(themes_dir: &Path) {
-    bundle::restore_at_start(BUNDLED_THEMES, themes_dir, "theme");
 }
 
 #[cfg(test)]

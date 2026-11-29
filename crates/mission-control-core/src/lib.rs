@@ -3,6 +3,7 @@
 //! admin's authorization rules: the core of Mission Control.
 
 pub mod admin;
+pub mod bundle;
 pub mod config;
 pub mod content;
 pub mod front;

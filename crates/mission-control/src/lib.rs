@@ -90,6 +90,7 @@ use std::time::Duration;
 
 use admin::AdminMode;
 use mission_control_core::admin::apply_media_sizes;
+use mission_control_core::bundle::{self, Bundle};
 use mission_control_core::config::Config;
 use mission_control_core::content::{
     Shortcodes, register_delete_auto_drafts, register_publish_future_post,
@@ -184,6 +185,10 @@ pub struct AppOptions {
     /// .htaccess). `None` is the folder named by `MC_SITE_ROOT` (else the working directory) and
     /// the web server named by `SERVER_SOFTWARE`.
     pub site_files: Option<SiteFiles>,
+    /// The bundled themes and plugins (the binary's own folders), restored at start-up when the
+    /// install is missing them, except those the owner deleted (see `mission_control_core::bundle`).
+    /// `None` restores nothing.
+    pub bundled: Option<Bundle>,
 }
 
 /// The Mission Control app for `config`. The database at `config.database_url` is opened at
@@ -214,6 +219,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         definitions,
         mailer,
         site_files,
+        bundled,
     } = options;
     // Design 5.7: theme templates are capped in size and render work. Propel's defaults: a
     // template of at most 1 MiB, and a budget of 100,000 loop iterations and template entries
@@ -284,7 +290,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         .attach(rest::auth::RestAuthFairing)
         .attach(hooks::RequestHooks::default())
         .attach(AdHoc::try_on_ignite("Mission Control", move |rocket| {
-            ignite(rocket, config, db, hooks, types, mailer)
+            ignite(rocket, config, db, hooks, types, mailer, bundled)
         }))
         .attach(AdHoc::on_liftoff("Mission Control scheduler", |rocket| {
             Box::pin(async move {
@@ -403,6 +409,7 @@ async fn ignite(
     hooks: Arc<Hooks>,
     types: Types,
     mailer: Option<Arc<dyn ignite_panel::Mailer>>,
+    bundled: Option<Bundle>,
 ) -> Result<Rocket<Build>, Rocket<Build>> {
     let db = match db {
         Some(db) => db,
@@ -416,6 +423,18 @@ async fn ignite(
             }
         },
     };
+    // The bundled themes and plugins the install is missing, before the front end loads its
+    // theme. A failure is logged; the front end then falls back, or stops with its own error.
+    if let Some(bundle) = &bundled {
+        match bundle::restore(&db, &config.themes_dir, &config.plugins_dir, bundle).await {
+            Ok(restored) => {
+                if !restored.is_empty() {
+                    log::info!("Restored the bundled items: {}.", restored.join(", "));
+                }
+            }
+            Err(e) => log::error!("The bundled themes and plugins could not be restored: {e}"),
+        }
+    }
     types.load(&db).await;
     // The site's own definitions, after the stored ones, which they override.
     types.register_code();

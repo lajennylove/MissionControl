@@ -1045,6 +1045,11 @@ impl Plugins {
                 );
             }
         }
+        // Recorded before the folder goes: a bundled plugin the owner deleted is never restored
+        // at start-up (see `bundle`). A failure here leaves the plugin installed.
+        crate::bundle::record_deleted(&self.db, "plugin", slug)
+            .await
+            .map_err(|e| LifecycleError::Database(e.to_string()))?;
         {
             // No install of the slug may run while its folder goes.
             let _install = self.installs.lock().unwrap_or_else(|e| e.into_inner());

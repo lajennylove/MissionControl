@@ -16,6 +16,7 @@
 //! --name ...`, `ignite user role add <email> administrator` and the others `ignite` lists. It
 //! reads `DATABASE_URL` from the environment or `.env`, and exits with the command's status.
 
+use mission_control::AppOptions;
 use mission_control_app::restart::{Action, RestartHandle, RestartMethod, action, restart};
 use mission_control_app::setup::{Mode, setup_rocket_with_restart};
 
@@ -70,15 +71,13 @@ async fn run(hook: test_hook::Hook) {
     let handle = RestartHandle::new();
     let rocket = match Mode::from_environment() {
         Ok(Mode::Normal(config)) => {
-            let themes_dir = config.themes_dir.clone();
-            let plugins_dir = config.plugins_dir.clone();
-            // Building Rocket starts the logger, so the restore's log lines are kept. The
-            // restore runs before launch, when the front end loads its theme. A restored plugin
-            // stays inactive until it is activated.
-            let rocket = mission_control::rocket(config);
-            mission_control_app::install::themes::restore_at_start(&themes_dir);
-            mission_control_app::install::plugins::restore_at_start(&plugins_dir);
-            rocket
+            // The bundled themes and plugins the install is missing are restored when the app
+            // starts (except those the owner deleted); a restored plugin stays inactive.
+            let options = AppOptions {
+                bundled: Some(mission_control_app::install::bundle::embedded()),
+                ..AppOptions::default()
+            };
+            mission_control::rocket_with_options(config, options)
         }
         Ok(Mode::Setup) => {
             test_hook::attach(hook, setup_rocket_with_restart(".", &handle), &handle)
