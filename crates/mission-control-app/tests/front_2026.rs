@@ -1004,16 +1004,11 @@ async fn a_page_shows_its_featured_image_between_the_title_and_the_content() {
     assert!(!main_of(&body).contains("<figure"), "{body}");
 }
 
-// MC-T09: the ACF values of the Book single, as the twentytwentysix theme prints them.
+// MC-T09: the ACF fields of a single post, as the theme prints them. Each field is built here at
+// run time through the public field API; the code names none of them.
 
-/// The "Book details" group the Book single prints: a text, a select, a date, a true/false, an
-/// image and a repeater of two sub-fields (decision Q4: the names are placeholders until the owner
-/// gives the real ones; `publisher` and `format` are the names the field-group tests use).
-fn book_details_group() -> FieldGroupDef {
-    let choices = vec![
-        ("hardcover".to_owned(), "Hardcover".to_owned()),
-        ("paperback".to_owned(), "Paperback".to_owned()),
-    ];
+/// A group on `book`: a text, a date, a repeater of a title and pages, an image and a link.
+fn details_group() -> FieldGroupDef {
     let chapters = FieldDef::new(
         "field_chapters",
         "chapters",
@@ -1027,45 +1022,38 @@ fn book_details_group() -> FieldGroupDef {
     FieldGroupDef {
         origin: Origin::Code,
         fields: vec![
-            FieldDef::new("field_publisher", "publisher", "Publisher", FieldKindDef::Text),
-            FieldDef::new("field_format", "format", "Format", FieldKindDef::Select(choices)),
+            FieldDef::new("field_subtitle", "subtitle", "Subtitle", FieldKindDef::Text),
             FieldDef::new("field_published", "published", "Published", FieldKindDef::Date),
-            FieldDef::new("field_in_stock", "in_stock", "In stock", FieldKindDef::Checkbox),
-            FieldDef::new("field_cover", "cover", "Cover", FieldKindDef::Image),
             chapters,
+            FieldDef::new("field_cover", "cover", "Cover", FieldKindDef::Image),
+            FieldDef::new("field_website", "website", "Website", FieldKindDef::Link),
         ],
         location: vec![vec![LocationRule {
             param: LocationParam::PostType,
             operator: LocationOperator::Is,
             value: "book".into(),
         }]],
-        ..FieldGroupDef::new("group_book_details", "Book details")
+        ..FieldGroupDef::new("group_details", "Details")
     }
 }
 
-/// The Book definitions with the "Book details" group.
-fn book_with_details_definitions() -> Vec<Definition> {
+/// The Book definitions with the details group.
+fn details_definitions() -> Vec<Definition> {
     let mut definitions = book_definitions();
-    definitions.push(book_details_group().into());
+    definitions.push(details_group().into());
     definitions
 }
 
 #[rocket::async_test]
-async fn a_book_single_prints_the_acf_values_it_has() {
+async fn a_single_prints_each_field_of_its_groups_that_has_a_value() {
     let site = Site::new().await;
     let book = site.post("book", "Dune", "dune", 3).await;
     let registry = Registry::default();
-    registry.register(book_details_group()).unwrap();
-    update_field(site.db(), &registry, book.id, "publisher", json!("Penguin"))
-        .await
-        .unwrap();
-    update_field(site.db(), &registry, book.id, "format", json!("hardcover"))
+    registry.register(details_group()).unwrap();
+    update_field(site.db(), &registry, book.id, "subtitle", json!("Messiah"))
         .await
         .unwrap();
     update_field(site.db(), &registry, book.id, "published", json!("20261115"))
-        .await
-        .unwrap();
-    update_field(site.db(), &registry, book.id, "in_stock", json!(true))
         .await
         .unwrap();
     update_field(
@@ -1077,47 +1065,46 @@ async fn a_book_single_prints_the_acf_values_it_has() {
     )
     .await
     .unwrap();
-    let client = site.client(book_with_details_definitions()).await;
+    let client = site.client(details_definitions()).await;
 
     let (status, body) = get(&client, "/book/dune/").await;
     assert_eq!(status, Status::Ok, "{body}");
     let main = main_of(&body);
-    // The content comes first, then the ACF values in the order the template names them.
+    // The content, then the group's title, then its fields in the order of the group.
     let content = main.find("Body of Dune.").expect(main);
-    let publisher = main.find("Penguin").expect(main);
-    assert!(content < publisher, "{main}");
-    // A select prints its stored value by default, as ACF's `return_format` `value` does.
-    for expected in [
-        "hardcover",
-        "15/11/2026",
-        "In stock",
-        "Arrakis",
-        "40",
-        "Spice",
-        "52",
-    ] {
-        assert!(main.contains(expected), "{expected} is missing: {main}");
-    }
-    assert!(main.find("Arrakis").unwrap() < main.find("Spice").unwrap(), "{main}");
+    let group = main.find("<h2>Details</h2>").expect(main);
+    let subtitle = main.find("<dt>Subtitle</dt>").expect(main);
+    let published = main.find("15/11/2026").expect(main);
+    let arrakis = main.find("Arrakis").expect(main);
+    let spice = main.find("Spice").expect(main);
+    assert!(
+        content < group && group < subtitle && subtitle < published && published < arrakis,
+        "{main}"
+    );
+    assert!(arrakis < spice, "{main}");
+    assert!(main.contains("Messiah"), "{main}");
+    assert!(main.contains("52"), "the second row's pages: {main}");
+    // A field with no value prints nothing.
+    assert!(!main.contains("<dt>Cover</dt>"), "{main}");
+    assert!(!main.contains("<dt>Website</dt>"), "{main}");
 }
 
 #[rocket::async_test]
-async fn a_book_with_no_acf_values_prints_none_of_them() {
+async fn a_single_with_no_field_values_prints_no_group() {
     let site = Site::new().await;
     site.post("book", "Quiet", "quiet-book", 4).await;
-    let client = site.client(book_with_details_definitions()).await;
+    let client = site.client(details_definitions()).await;
 
     let (status, body) = get(&client, "/book/quiet-book/").await;
     assert_eq!(status, Status::Ok, "{body}");
     let main = main_of(&body);
     assert!(main.contains("Body of Quiet."), "{main}");
-    assert!(!main.contains("<dt>"), "{main}");
-    assert!(!main.contains("<li>"), "{main}");
-    assert!(!main.contains("Publisher"), "{main}");
+    assert!(!main.contains("post-fields"), "{main}");
+    assert!(!main.contains("<h2>Details</h2>"), "{main}");
 }
 
 #[rocket::async_test]
-async fn a_book_single_prints_its_cover_image_from_the_media_library() {
+async fn an_image_field_prints_its_image_from_the_media_library() {
     let site = Site::new().await;
     let book = site.post("book", "Cover", "cover-book", 5).await;
     site.feature(&book).await;
@@ -1127,17 +1114,40 @@ async fn a_book_single_prints_its_cover_image_from_the_media_library() {
         .and_then(|value| value.as_i64())
         .expect("the image the feature helper attached");
     let registry = Registry::default();
-    registry.register(book_details_group()).unwrap();
+    registry.register(details_group()).unwrap();
     update_field(site.db(), &registry, book.id, "cover", json!(image))
         .await
         .unwrap();
-    let client = site.client(book_with_details_definitions()).await;
+    let client = site.client(details_definitions()).await;
 
     let (status, body) = get(&client, "/book/cover-book/").await;
     assert_eq!(status, Status::Ok, "{body}");
-    let main = main_of(&body);
     assert!(
-        main.contains("src=\"/mc-content/uploads/2026/03/rocket.jpg\""),
-        "the cover's url, as the image format gives it: {main}"
+        main_of(&body).contains("src=\"/mc-content/uploads/2026/03/rocket.jpg\""),
+        "the image's url, as the image format gives it: {body}"
     );
+}
+
+#[rocket::async_test]
+async fn a_link_field_prints_its_text_and_never_an_unsafe_address() {
+    let site = Site::new().await;
+    let book = site.post("book", "Linked", "linked-book", 6).await;
+    let registry = Registry::default();
+    registry.register(details_group()).unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        book.id,
+        "website",
+        json!({"title": "The publisher", "url": "javascript:alert(1)", "target": ""}),
+    )
+    .await
+    .unwrap();
+    let client = site.client(details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/linked-book/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    assert!(main.contains("The publisher"), "{main}");
+    assert!(!main.contains("javascript:"), "{main}");
 }
