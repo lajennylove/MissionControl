@@ -169,6 +169,7 @@ mod post_tools;
 mod profile;
 mod quick_draft;
 mod seo;
+mod theme_browser;
 mod users;
 mod wordpress_theme;
 
@@ -502,6 +503,7 @@ pub(crate) async fn mount_panel(
         })
         .manage(quick_draft::QuickDraftNotices::default())
         .attach(menus::MenuBuilderViews)
+        .attach(theme_browser::ThemeBrowserViews)
         .attach(forms::FormViews)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
@@ -517,6 +519,7 @@ pub(crate) async fn mount_panel(
         .mount(ADMIN_PATH, post_tools::routes())
         .mount(ADMIN_PATH, seo::routes())
         .mount(ADMIN_PATH, menus::routes())
+        .mount(ADMIN_PATH, theme_browser::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)
         .mount(ADMIN_PATH, settings_routes())

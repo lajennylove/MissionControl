@@ -1,0 +1,58 @@
+/* The theme browser in the WordPress admin theme: the look of wp-admin's themes screen. */
+.theme-browser { margin-top: 20px; }
+.theme-browser .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 25px; }
+.theme-browser .theme { position: relative; display: flex; flex-direction: column; background: #fff; border: 1px solid #c3c4c7; box-shadow: 0 1px 1px rgba(0, 0, 0, .04); overflow: hidden; }
+.theme-browser .theme.active { border-color: #2271b1; box-shadow: 0 0 0 1px #2271b1; }
+.theme-browser .theme-screenshot { position: relative; aspect-ratio: 4 / 3; background: #f0f0f1; overflow: hidden; border-bottom: 1px solid #dcdcde; }
+.theme-browser .theme-screenshot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.theme-browser .theme-screenshot.blank { display: flex; align-items: center; justify-content: center; }
+.theme-browser .no-screenshot { color: #787c82; font-size: 13px; }
+.theme-browser .more-details { position: absolute; top: 0; left: 0; right: 0; height: calc(100% - 100px); display: flex; align-items: center; justify-content: center; background: rgba(29, 35, 39, .75); color: #fff; font-size: 15px; text-decoration: none; opacity: 0; transition: opacity .1s ease-in-out; }
+.theme-browser .theme:hover .more-details, .theme-browser .more-details:focus { opacity: 1; }
+.theme-browser .theme-author { padding: 8px 15px 0; color: #50575e; font-size: 13px; }
+.theme-browser .theme-id-container { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 15px 12px; }
+.theme-browser .theme-name { margin: 0; padding: 0; font-size: 15px; font-weight: 600; line-height: 1.6; color: #1d2327; }
+.theme-browser .theme.active .theme-name { color: #2271b1; }
+.theme-browser .theme.active .theme-name span { font-weight: 400; color: #50575e; }
+.theme-browser .theme-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.theme-browser .theme-actions form, .theme-overlay .theme-actions form, .wp-full-overlay-header form { display: inline; margin: 0; }
+.theme-browser .theme-actions .button, .theme-overlay .theme-actions .button { min-height: 28px; line-height: 2; padding: 0 10px; }
+.theme-overlay { display: none; position: fixed; inset: 0; z-index: 160000; }
+.theme-overlay:target { display: block; }
+.theme-overlay .theme-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, .7); }
+.theme-overlay .theme-wrap { position: absolute; top: 5%; bottom: 5%; left: 50%; transform: translateX(-50%); width: min(960px, 92%); overflow: auto; background: #fff; box-shadow: 0 3px 6px rgba(0, 0, 0, .3); }
+.theme-overlay .theme-header { display: flex; justify-content: flex-end; align-items: center; height: 48px; padding: 0 12px; background: #f6f7f7; border-bottom: 1px solid #dcdcde; position: sticky; top: 0; }
+.theme-overlay .theme-header a { display: inline-block; min-width: 40px; text-align: center; color: #50575e; font-size: 22px; line-height: 48px; text-decoration: none; }
+.theme-overlay .theme-header a:hover { background: #dcdcde; color: #1d2327; }
+.theme-overlay .theme-header .left { margin-right: auto; }
+.theme-overlay .theme-header .right { margin-right: 0; }
+.theme-overlay .theme-header .left + .right, .theme-overlay .theme-header .right + .close { margin-left: 0; }
+.theme-overlay .theme-about { display: flex; flex-wrap: wrap; gap: 30px; padding: 30px; }
+.theme-overlay .theme-screenshots { flex: 1 1 320px; max-width: 520px; }
+.theme-overlay .screenshot { aspect-ratio: 4 / 3; border: 1px solid #dcdcde; background: #f0f0f1; overflow: hidden; }
+.theme-overlay .screenshot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.theme-overlay .theme-info { flex: 1 1 320px; min-width: 0; }
+.theme-overlay .current-label { display: inline-block; margin-bottom: 8px; padding: 2px 8px; background: #50575e; color: #fff; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+.theme-overlay .theme-name { margin: 0 0 6px; font-size: 24px; font-weight: 400; color: #1d2327; }
+.theme-overlay .theme-name .theme-version { margin-left: 10px; font-size: 13px; color: #646970; }
+.theme-overlay .theme-description { font-size: 15px; line-height: 1.6; color: #3c434a; }
+.theme-overlay .theme-tags span:first-child, .theme-overlay .theme-features span:first-child { font-weight: 600; }
+.theme-overlay .theme-tag, .theme-overlay .theme-feature { display: inline-block; margin: 0 4px 4px 0; padding: 1px 8px; background: #f0f0f1; border: 1px solid #dcdcde; border-radius: 3px; font-size: 12px; }
+.theme-overlay .theme-widget-areas h3 { margin: 18px 0 6px; font-size: 14px; }
+.theme-overlay .theme-widget-areas ul { margin: 0; padding-left: 18px; list-style: disc; }
+.theme-overlay .theme-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 30px; background: #f6f7f7; border-top: 1px solid #dcdcde; }
+.wp-full-overlay { position: fixed; inset: 0; z-index: 500000; display: flex; background: #f0f0f1; }
+.wp-full-overlay-sidebar { flex: 0 0 300px; display: flex; flex-direction: column; background: #f0f0f1; border-right: 1px solid #dcdcde; }
+.wp-full-overlay-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 15px; min-height: 45px; background: #fff; border-bottom: 1px solid #dcdcde; }
+.wp-full-overlay-sidebar-content { flex: 1; padding: 20px 15px; overflow: auto; }
+.wp-full-overlay .preview-label { display: block; color: #50575e; font-size: 13px; }
+.wp-full-overlay .theme-name { margin: 4px 0 8px; font-size: 20px; font-weight: 600; color: #1d2327; }
+.wp-full-overlay .preview-note { color: #646970; font-style: italic; }
+.wp-full-overlay-main { flex: 1; min-width: 0; background: #fff; }
+.wp-full-overlay-main iframe { display: block; width: 100%; height: 100%; border: 0; }
+@media (max-width: 782px) {
+  .wp-full-overlay { flex-direction: column; }
+  .wp-full-overlay-sidebar { flex: 0 0 auto; border-right: 0; border-bottom: 1px solid #dcdcde; }
+  .wp-full-overlay-sidebar-content { display: none; }
+  .theme-overlay .theme-wrap { top: 0; bottom: 0; width: 100%; }
+}

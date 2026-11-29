@@ -1,0 +1,40 @@
+{{-- The Themes screen's theme browser in Ignite's admin theme: a responsive grid of Ignite cards (`ig-card`, `ig-btn`, `ig-badge`), a details panel per theme (opened by its link with the CSS `:target`, so it needs no script) and the Live Preview, a full-screen frame with the theme's name, Activate and Cancel. Rendered by `admin::theme_browser`, which puts it in place of the list's table. --}}<style>{!! $css !!}</style>
+<div class="mc-tb" id="mc-theme-browser">
+<h2 class="sr-only">Installed themes</h2>
+<div class="mc-tb-grid">
+@foreach (card in cards)<article class="ig-card mc-tb-card@if (card.active) mc-tb-active@endif" id="theme-{{ $card.slug }}" data-slug="{{ $card.slug }}">
+<a class="mc-tb-shot" href="#theme-details-{{ $card.slug }}" aria-label="View Theme Details for {{ $card.name }}">@if (card.has_screenshot)<img src="{{ $card.screenshot_url }}" alt="">@else<span class="mc-tb-blank">No screenshot</span>@endif</a>
+<div class="mc-tb-body">
+<div class="mc-tb-title"><h3 class="mc-tb-name">{{ $card.name }}</h3>@if (card.active)<span class="ig-badge ig-badge-success">Active</span>@endif</div>
+<p class="mc-tb-meta">Version {{ $card.version }} &middot; By {{ $card.author }}</p>
+<div class="mc-tb-actions">@if (card.show_activate)<form method="post" action="{{ $card.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="ig-btn ig-btn-primary px-3 py-1.5" aria-label="Activate {{ $card.name }}">Activate</button></form>@endif@if (card.show_preview)<a class="ig-btn ig-btn-outline px-3 py-1.5" href="{{ $card.preview_url }}" aria-label="Live Preview {{ $card.name }}">Live Preview</a>@endif<a class="ig-btn ig-btn-ghost px-3 py-1.5" href="#theme-details-{{ $card.slug }}" aria-label="View Theme Details for {{ $card.name }}">Details</a></div>
+</div>
+</article>
+@endforeach</div>
+@foreach (card in cards)<div class="mc-tb-overlay" id="theme-details-{{ $card.slug }}" role="dialog" aria-label="Theme Details">
+<a class="mc-tb-backdrop" href="#mc-theme-browser" tabindex="-1" aria-hidden="true"></a>
+<div class="ig-card mc-tb-panel">
+<div class="mc-tb-panel-bar">@if (card.has_prev)<a class="ig-btn ig-btn-ghost px-3 py-1" href="#theme-details-{{ $card.prev_id }}">&lsaquo;<span class="sr-only">Show previous theme</span></a>@endif@if (card.has_next)<a class="ig-btn ig-btn-ghost px-3 py-1" href="#theme-details-{{ $card.next_id }}">&rsaquo;<span class="sr-only">Show next theme</span></a>@endif<a class="ig-btn ig-btn-ghost px-3 py-1 mc-tb-close" href="#mc-theme-browser">&times;<span class="sr-only">Close details dialog</span></a></div>
+<div class="mc-tb-panel-grid">
+<div class="mc-tb-panel-shot">@if (card.has_screenshot)<img src="{{ $card.screenshot_url }}" alt="">@else<span class="mc-tb-blank">No screenshot</span>@endif</div>
+<div class="mc-tb-panel-info">
+@if (card.active)<span class="ig-badge ig-badge-success">Active Theme</span>@endif
+<h3 class="mc-tb-panel-name">{{ $card.name }}</h3>
+<p class="mc-tb-meta">Version: {{ $card.version }}</p>
+<p class="mc-tb-meta">By @if (card.has_author_uri)<a href="{{ $card.author_uri }}">{{ $card.author }}</a>@else{{ $card.author }}@endif</p>
+<p>{{ $card.description }}</p>
+@if (card.has_parent)<p class="mc-tb-meta">This is a child theme of <strong>{{ $card.parent }}</strong>.</p>@endif
+@if (card.has_tags)<p class="mc-tb-chips"><span class="mc-tb-label">Tags:</span> @foreach (tag in card.tags)<span class="ig-badge ig-badge-info">{{ $tag }}</span> @endforeach</p>@endif
+@if (card.has_features)<p class="mc-tb-chips"><span class="mc-tb-label">Features:</span> @foreach (feature in card.features)<span class="mc-tb-chip">{{ $feature }}</span> @endforeach</p>@endif
+<h4 class="mc-tb-label">Widget areas</h4>
+@if (card.has_areas)<ul class="mc-tb-areas">@foreach (area in card.areas)<li><span>{{ $area.name }}</span> <code>{{ $area.id }}</code></li>@endforeach</ul>@else<p class="mc-tb-meta">This theme declares no widget areas.</p>@endif
+<div class="mc-tb-actions">@if (card.show_preview)<a class="ig-btn ig-btn-outline px-3 py-1.5" href="{{ $card.preview_url }}" aria-label="Live Preview {{ $card.name }}">Live Preview</a>@endif@if (card.show_activate)<form method="post" action="{{ $card.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="ig-btn ig-btn-primary px-3 py-1.5" aria-label="Activate {{ $card.name }}">Activate</button></form>@endif</div>
+</div>
+</div>
+</div>
+</div>
+@endforeach@if (has_preview)<div class="mc-tb-preview" id="mc-theme-preview" role="dialog" aria-label="Live Preview">
+<header class="mc-tb-preview-bar"><div><span class="mc-tb-label">You are previewing</span> <strong>{{ $preview.name }}</strong> <span class="mc-tb-meta">Version {{ $preview.version }} &middot; By {{ $preview.author }}</span></div><div class="mc-tb-actions"><a class="ig-btn ig-btn-outline px-3 py-1.5" href="{{ $back }}">Cancel</a>@if (preview.show_activate)<form method="post" action="{{ $preview.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="ig-btn ig-btn-primary px-3 py-1.5">Activate</button></form>@endif</div></header>
+<iframe id="mc-theme-preview-frame" src="{{ $preview.frame_url }}" title="Live Preview of {{ $preview.name }}"></iframe>
+</div>@endif
+</div>

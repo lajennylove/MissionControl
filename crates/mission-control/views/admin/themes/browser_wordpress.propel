@@ -1,0 +1,42 @@
+{{-- The Themes screen's theme browser in the WordPress admin theme: wp-admin's `themes.php` grid (`.theme-browser`, `.themes`, one `.theme` card each with its screenshot, "Theme Details", author, name and actions), the Theme Details dialog (`.theme-overlay`, opened by its `#theme-details-{slug}` link with the CSS `:target`, so it needs no script) and the Live Preview, a full-screen overlay (`.wp-full-overlay`) with the framed site. Rendered by `admin::theme_browser`, which puts it in place of the list's table. --}}<style>{!! $css !!}</style>
+<div class="theme-browser rendered" id="mc-theme-browser">
+<h2 class="screen-reader-text">Installed themes list</h2>
+<div class="themes wp-clearfix">
+@foreach (card in cards)<div class="theme@if (card.active) active@endif" id="theme-{{ $card.slug }}" data-slug="{{ $card.slug }}">
+@if (card.has_screenshot)<div class="theme-screenshot"><img src="{{ $card.screenshot_url }}" alt=""></div>@else<div class="theme-screenshot blank"><span class="no-screenshot">No screenshot</span></div>@endif
+<a class="more-details" href="#theme-details-{{ $card.slug }}" aria-label="View Theme Details for {{ $card.name }}">Theme Details</a>
+<div class="theme-author">By {{ $card.author }}<span class="theme-version"> &middot; Version {{ $card.version }}</span></div>
+<div class="theme-id-container">
+<h2 class="theme-name" id="theme-{{ $card.slug }}-name">@if (card.active)<span>Active:</span> @endif{{ $card.name }}</h2>
+<div class="theme-actions">@if (card.show_activate)<form class="theme-activate" method="post" action="{{ $card.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="button activate" aria-label="Activate {{ $card.name }}">Activate</button></form> @endif@if (card.show_preview)<a class="button button-primary load-customize" href="{{ $card.preview_url }}" aria-label="Live Preview {{ $card.name }}">Live Preview</a>@endif</div>
+</div>
+</div>
+@endforeach</div>
+</div>
+@foreach (card in cards)<div class="theme-overlay" id="theme-details-{{ $card.slug }}" role="dialog" aria-label="Theme Details">
+<a class="theme-backdrop" href="#mc-theme-browser" tabindex="-1" aria-hidden="true"></a>
+<div class="theme-wrap wp-clearfix" role="document">
+<div class="theme-header">@if (card.has_prev)<a class="left" href="#theme-details-{{ $card.prev_id }}"><span class="screen-reader-text">Show previous theme</span>&lsaquo;</a>@endif@if (card.has_next)<a class="right" href="#theme-details-{{ $card.next_id }}"><span class="screen-reader-text">Show next theme</span>&rsaquo;</a>@endif<a class="close" href="#mc-theme-browser"><span class="screen-reader-text">Close details dialog</span>&times;</a></div>
+<div class="theme-about wp-clearfix">
+<div class="theme-screenshots">@if (card.has_screenshot)<div class="screenshot"><img src="{{ $card.screenshot_url }}" alt=""></div>@else<div class="screenshot blank"></div>@endif</div>
+<div class="theme-info">
+@if (card.active)<span class="current-label">Active Theme</span>@endif
+<h2 class="theme-name">{{ $card.name }}<span class="theme-version">Version: {{ $card.version }}</span></h2>
+<p class="theme-author">By @if (card.has_author_uri)<a href="{{ $card.author_uri }}">{{ $card.author }}</a>@else{{ $card.author }}@endif</p>
+<p class="theme-description">{{ $card.description }}</p>
+@if (card.has_parent)<p class="parent-theme">This is a child theme of <strong>{{ $card.parent }}</strong>.</p>@endif
+@if (card.has_tags)<p class="theme-tags"><span>Tags:</span> @foreach (tag in card.tags)<span class="theme-tag">{{ $tag }}</span> @endforeach</p>@endif
+@if (card.has_features)<p class="theme-features"><span>Features:</span> @foreach (feature in card.features)<span class="theme-feature">{{ $feature }}</span> @endforeach</p>@endif
+<div class="theme-widget-areas"><h3>Widget areas</h3>@if (card.has_areas)<ul>@foreach (area in card.areas)<li><span class="area-name">{{ $area.name }}</span> <code>{{ $area.id }}</code></li>@endforeach</ul>@else<p>This theme declares no widget areas.</p>@endif</div>
+</div>
+</div>
+<div class="theme-actions">@if (card.show_preview)<a class="button button-primary load-customize" href="{{ $card.preview_url }}" aria-label="Live Preview {{ $card.name }}">Live Preview</a> @endif@if (card.show_activate)<form class="theme-activate" method="post" action="{{ $card.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="button activate" aria-label="Activate {{ $card.name }}">Activate</button></form>@endif</div>
+</div>
+</div>
+@endforeach@if (has_preview)<div class="wp-full-overlay expanded" id="mc-theme-preview" role="dialog" aria-label="Live Preview">
+<div class="wp-full-overlay-sidebar">
+<div class="wp-full-overlay-header"><a class="button" href="{{ $back }}">Cancel</a>@if (preview.show_activate)<form class="theme-activate" method="post" action="{{ $preview.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="button button-primary activate">Activate</button></form>@endif</div>
+<div class="wp-full-overlay-sidebar-content"><div class="preview-info"><span class="preview-label">You are previewing</span><h2 class="theme-name">{{ $preview.name }}</h2><p>Version {{ $preview.version }} &middot; By {{ $preview.author }}</p>@if (preview.active)<p class="preview-note">This is the active theme.</p>@else<p class="preview-note">The site keeps its theme until you click Activate.</p>@endif</div></div>
+</div>
+<div class="wp-full-overlay-main"><iframe id="mc-theme-preview-frame" src="{{ $preview.frame_url }}" title="Live Preview of {{ $preview.name }}"></iframe></div>
+</div>@endif
