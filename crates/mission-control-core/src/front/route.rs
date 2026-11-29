@@ -40,10 +40,10 @@
 //! - Embeds, trackbacks, comment pages, comments in feeds (there are no comments yet),
 //!   `<!--nextpage-->` pages (`/post/2/`), attachment pages under a post (`/post/photo/`),
 //!   `wp_old_date_redirect`, and the canonical redirects that are not yet made (`/page/1/`,
-//!   `?genre=` and `?taxonomy=&term=` to their pretty links, `?p=ID&feed=rss2` to the post's
-//!   comments feed link, the Atom, RDF and RSS 0.9x feeds). Feeds, the trailing slash (see [`canonical_slash`]), `?cat=`,
-//!   `?category_name=`, `?tag=` and `?author=` to their pretty links, and
-//!   `redirect_guess_404_permalink` are made.
+//!   `?p=ID&feed=rss2` to the post's comments feed link). Feeds (RSS 2.0, Atom, RDF and
+//!   RSS 0.92), the trailing slash (see [`canonical_slash`]), `?cat=`, `?category_name=`, `?tag=`,
+//!   `?genre=` and `?taxonomy=&term=` (a custom taxonomy's query variable) and `?author=` to
+//!   their pretty links, and `redirect_guess_404_permalink` are made.
 //! - The `timezone_string` option: dates use `gmt_offset` only.
 
 use std::collections::HashMap;
@@ -1472,7 +1472,42 @@ impl Router<'_> {
             });
         }
         if let Some((taxonomy, path)) = self.taxonomy_request(vars) {
-            return self.taxonomy_archive(&taxonomy, &path, paged).await;
+            let resolved = self.taxonomy_archive(&taxonomy, &path, paged).await?;
+            // `?genre=fiction` and `?taxonomy=genre&term=fiction` go to the term's pretty link
+            // when the request is not already on it (`redirect_canonical`: is_tax, lines
+            // 336-392): the other query variables stay.
+            if vars.tax_path.is_none()
+                && vars.bare_path
+                && !self.structure.is_plain()
+                && let Resolved::Archive {
+                    archive: Archive::Taxonomy { term, .. },
+                    ..
+                } = &resolved
+            {
+                let links = term_links_with(
+                    self.db,
+                    self.structure,
+                    std::slice::from_ref(term),
+                    self.archives,
+                )
+                .await?;
+                // A taxonomy with no pretty link has only the query form: nothing to go to.
+                if let Some(Some(link)) = links
+                    .first()
+                    .filter(|l| l.as_ref().is_some_and(|l| !l.contains('?')))
+                {
+                    let mut remove = vec!["taxonomy", "term"];
+                    if let Some(var) = self
+                        .archives
+                        .taxonomy(&taxonomy)
+                        .and_then(|rule| rule.query_var.as_deref())
+                    {
+                        remove.push(var);
+                    }
+                    return Ok(self.redirect_keeping_query(link.clone(), vars, &remove));
+                }
+            }
+            return Ok(resolved);
         }
         if let Some(post_type) = vars.post_type.as_deref().filter(|t| *t != "post") {
             if !is_custom_type(post_type)
