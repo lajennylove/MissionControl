@@ -245,17 +245,25 @@ fn resolve_field(registry: &Registry, name: &str) -> Option<FieldDef> {
 
 /// The first top-level field that `matches`, in ACF's order of groups.
 fn find_field(registry: &Registry, matches: impl Fn(&FieldDef) -> bool) -> Option<FieldDef> {
+    top_level_fields(registry)
+        .into_iter()
+        .find(|field| matches(field))
+}
+
+/// Every top-level field of the groups in use, in ACF's order of groups (`menu_order`, title,
+/// key).
+pub(crate) fn top_level_fields(registry: &Registry) -> Vec<FieldDef> {
     let mut groups = registry.all_field_groups();
     groups.sort_by(|a, b| (a.menu_order, &a.title, &a.key).cmp(&(b.menu_order, &b.title, &b.key)));
     groups
         .into_iter()
         .flat_map(|group| group.fields)
-        .find(|field| matches(field))
+        .collect()
 }
 
 /// The field `name` of `post` resolves to, as ACF's `acf_maybe_get_field` does: the field whose
 /// key the post's reference row `_name` holds, else the first field with the name.
-async fn field_for(
+pub(crate) async fn field_for(
     db: &Database,
     registry: &Registry,
     post_id: i64,

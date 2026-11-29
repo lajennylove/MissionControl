@@ -91,7 +91,7 @@ async fn delete_row(
 
 /// Removes the field `def` with the `prefix` of its row, with its reference row and, for a
 /// repeater, every row it holds.
-async fn delete_field(
+pub(crate) async fn delete_field(
     db: &orbit_orm::Database,
     post_id: i64,
     def: &FieldDef,

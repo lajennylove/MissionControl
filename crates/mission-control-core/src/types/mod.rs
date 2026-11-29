@@ -10,6 +10,7 @@ pub mod code;
 pub mod definition;
 pub mod field_value;
 pub(crate) mod field_format;
+pub mod field_methods;
 pub(crate) mod field_storage;
 pub mod location;
 pub mod registry;
@@ -25,6 +26,10 @@ pub use definition::{
     TaxonomyDef, TaxonomyLabels,
 };
 pub use field_value::{FieldError, FieldOptions, FieldOwner, get_field, get_field_with};
+pub use field_methods::{
+    FieldObject, FieldRow, FieldRows, add_row, delete_row, get_field_object, get_fields, get_rows,
+    update_field, update_row,
+};
 pub use location::{Rule, ScreenContext, matches};
 pub use registry::{Definition, DefinitionKind, Registry, RegistryError};
 pub use resource::{
