@@ -8,6 +8,7 @@ pub mod content;
 pub mod front;
 pub mod hooks;
 pub mod mail;
+pub mod mail_oauth;
 pub mod media;
 pub mod migrations;
 pub mod plugins;
