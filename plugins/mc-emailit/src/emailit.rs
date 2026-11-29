@@ -203,6 +203,22 @@ pub fn send_message(
     read_response(&response)
 }
 
+/// The filter's handler, as the glue calls it: a message for `FILTER` is sent and its Emailit id
+/// is returned as JSON text; any other filter's value is returned unchanged. The value is
+/// `value_json` (the message object). An error keeps the value as it was, the site's rule.
+pub fn apply_filter(
+    name: &str,
+    value_json: &str,
+    env_get: &dyn Fn(&str) -> Option<String>,
+    http: &dyn Fn(HttpRequest) -> Result<HttpResponse, String>,
+) -> Result<String, String> {
+    if name != FILTER {
+        return Ok(value_json.to_owned());
+    }
+    let id = send_message(value_json, env_get, http)?;
+    Ok(json!(id).to_string())
+}
+
 /// The settings description the plugin gives: whether the key is set, never its value.
 pub fn settings_description(env_get: &dyn Fn(&str) -> Option<String>) -> String {
     let set = env_get(API_KEY_ENV).is_some_and(|k| !k.trim().is_empty());
@@ -366,6 +382,32 @@ mod tests {
         ] {
             assert!(request_body(&m).is_err(), "{m}");
         }
+    }
+
+    #[test]
+    fn the_filter_returns_the_emailit_id_as_json_and_passes_other_filters_through() {
+        let id = apply_filter(
+            FILTER,
+            &message(),
+            &env,
+            &answer(200, json!({"id": "em_9", "status": "accepted"})),
+        )
+        .unwrap();
+        assert_eq!(id, "\"em_9\"");
+        let other = apply_filter("the_content", "\"x\"", &env, &|_| panic!("no send")).unwrap();
+        assert_eq!(other, "\"x\"");
+    }
+
+    #[test]
+    fn a_failed_filter_send_is_an_error_for_the_host() {
+        let e = apply_filter(
+            FILTER,
+            &message(),
+            &env,
+            &answer(500, json!({"message": "Server error"})),
+        )
+        .unwrap_err();
+        assert!(e.contains("500") && e.contains("Server error"), "{e}");
     }
 
     #[test]

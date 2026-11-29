@@ -14,3 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 serde_json = "1"
+
+# The component glue (src/component.rs) is built for wasm32-wasip2 only.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.63"
