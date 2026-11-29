@@ -552,7 +552,7 @@ pub const VIDEOS_FIELD_KEY: &str = "field_mc_seo_videos";
 /// The videos of a post, for the video sitemap: an address, and a title, description, thumbnail
 /// and length (in seconds) when the post's own are not right. YouTube addresses and `<video>`
 /// elements in the content are found without a row.
-fn videos_field() -> FieldDef {
+pub(crate) fn videos_field() -> FieldDef {
     let sub = |name: &str, label: &str, kind: FieldKindDef| FieldDef::new(name, name, label, kind);
     FieldDef::new(
         VIDEOS_FIELD_KEY,

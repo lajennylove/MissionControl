@@ -554,7 +554,7 @@ fn front_template_hierarchy_table() {
                 "singular",
                 "index",
             ],
-            "single",
+            "single-book",
         ),
         (
             "a page",
