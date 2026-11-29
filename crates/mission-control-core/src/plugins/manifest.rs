@@ -103,6 +103,9 @@ pub const MAX_HOSTS: usize = 64;
 /// The most entries in `env`.
 pub const MAX_ENV: usize = 32;
 
+/// The most entries in `settings` (round 6: the mail plugin's settings and secrets are 34 names).
+pub const MAX_SETTINGS: usize = 64;
+
 /// The longest name in `env`, in bytes.
 pub const MAX_ENV_NAME_LEN: usize = 64;
 
@@ -643,7 +646,7 @@ impl fmt::Display for ManifestError {
             ManifestError::InvalidSettings { name } => write!(
                 f,
                 "The entry `{name}` in `settings` is not valid: use an uppercase name such as \
-                 `MAIL_HOST`, listed once, with at most {MAX_ENV} entries."
+                 `MAIL_HOST`, listed once, with at most {MAX_SETTINGS} entries."
             ),
             ManifestError::SettingsWithoutPermission => f.write_str(
                 "`settings` lists names, but `permissions` does not have `settings`. Add \
@@ -808,7 +811,7 @@ impl Manifest {
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-            if !valid || settings.contains(name) || settings.len() >= MAX_ENV {
+            if !valid || settings.contains(name) || settings.len() >= MAX_SETTINGS {
                 return Err(ManifestError::InvalidSettings { name: shown(name) });
             }
             settings.push(name.clone());

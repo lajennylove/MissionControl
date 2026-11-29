@@ -29,7 +29,7 @@ pub const MAILERS: [&str; 16] = [
 ];
 
 /// The settings the screen saves, in the order it shows them. Every name is a non-secret option.
-pub const SETTINGS: [&str; 17] = [
+pub const SETTINGS: [&str; 35] = [
     "MAIL_DKIM_SELECTOR",
     "MAIL_MAILER",
     "MAIL_FROM_ADDRESS",
@@ -47,7 +47,96 @@ pub const SETTINGS: [&str; 17] = [
     "OUTLOOK_CLIENT_ID",
     "GMAIL_REFRESH_TOKEN",
     "OUTLOOK_REFRESH_TOKEN",
+    "MAIL_PASSWORD",
+    "EMAILIT_API_KEY",
+    "ELASTICEMAIL_API_KEY",
+    "MAILGUN_SECRET",
+    "MAILERSEND_API_KEY",
+    "MAILJET_API_KEY",
+    "MAILJET_SECRET_KEY",
+    "MANDRILL_SECRET",
+    "POSTMARK_TOKEN",
+    "RESEND_KEY",
+    "SENDGRID_API_KEY",
+    "SENDPULSE_API_KEY",
+    "SENDPULSE_SECRET_KEY",
+    "BREVO_API_KEY",
+    "SMTP2GO_API_KEY",
+    "SPARKPOST_API_KEY",
+    "GMAIL_CLIENT_SECRET",
+    "OUTLOOK_CLIENT_SECRET",
 ];
+
+/// The settings that are secrets: entered on the Mail settings screen, stored sealed with the site
+/// secret, and never shown in full (only the last four characters, once saved). Round 6: the
+/// owner's rule is that no secret comes from `.env`.
+pub const SECRETS: [&str; 20] = [
+    "MAIL_PASSWORD",
+    "EMAILIT_API_KEY",
+    "ELASTICEMAIL_API_KEY",
+    "MAILGUN_SECRET",
+    "MAILERSEND_API_KEY",
+    "MAILJET_API_KEY",
+    "MAILJET_SECRET_KEY",
+    "MANDRILL_SECRET",
+    "POSTMARK_TOKEN",
+    "RESEND_KEY",
+    "SENDGRID_API_KEY",
+    "SENDPULSE_API_KEY",
+    "SENDPULSE_SECRET_KEY",
+    "BREVO_API_KEY",
+    "SMTP2GO_API_KEY",
+    "SPARKPOST_API_KEY",
+    "GMAIL_CLIENT_SECRET",
+    "OUTLOOK_CLIENT_SECRET",
+    "GMAIL_REFRESH_TOKEN",
+    "OUTLOOK_REFRESH_TOKEN",
+];
+
+/// Whether `name` is a secret (sealed at rest).
+pub fn is_secret(name: &str) -> bool {
+    SECRETS.contains(&name)
+}
+
+/// The shown form of a saved secret: the last four characters, after a mask.
+pub fn masked(plain: &str) -> String {
+    let count = plain.chars().count();
+    let last: String = plain.chars().skip(count.saturating_sub(4)).collect();
+    format!("\u{2022}\u{2022}\u{2022}\u{2022}{last}")
+}
+
+/// What is saved for a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretStatus {
+    /// Nothing is saved.
+    NotSet,
+    /// Saved, and it opens with the site secret: the masked value.
+    Set(String),
+    /// Saved, but it does not open with the site secret (the key changed): enter it again.
+    Unreadable,
+}
+
+/// The status of secret `name`, from the database and the site secret. The value is never
+/// returned in full.
+///
+/// # Errors
+///
+/// The database could not be read.
+pub async fn secret_status(
+    db: &Database,
+    name: &str,
+    site_secret: &str,
+) -> Result<SecretStatus, MetaError> {
+    let stored = match get_option(db, name).await? {
+        Some(Value::String(stored)) if !stored.is_empty() => stored,
+        _ => return Ok(SecretStatus::NotSet),
+    };
+    Ok(match crate::secrets::reveal(&stored, site_secret) {
+        Ok(plain) if !plain.is_empty() => SecretStatus::Set(masked(&plain)),
+        Ok(_) => SecretStatus::NotSet,
+        Err(_) => SecretStatus::Unreadable,
+    })
+}
 
 /// The secrets each mailer reads from the environment (`.env`): their names only are ever shown.
 pub fn secrets_of(mailer: &str) -> &'static [&'static str] {
@@ -145,6 +234,13 @@ pub fn validate(name: &str, value: &str) -> Result<(), String> {
                 Err(format!("{name} is not valid"))
             }
         }
+        name if is_secret(name) => {
+            if no_control(value) && value.len() <= 500 {
+                Ok(())
+            } else {
+                Err(format!("{name} is not valid"))
+            }
+        }
         _ => Err(format!("{name} is not a Mail setting")),
     }
 }
@@ -164,22 +260,55 @@ pub async fn load(db: &Database) -> Result<Vec<(String, String)>, MetaError> {
     Ok(out)
 }
 
-/// Saves the given values. Each value is checked; an empty value removes the setting. Nothing is
-/// saved when any value is refused.
+/// Saves the given values. A plain setting is saved as it is (an empty value removes it). A
+/// secret is sealed with `site_secret` before it is stored; an empty secret keeps what is saved,
+/// and a name in `clear` removes it. Nothing is saved when any value is refused.
 ///
 /// # Errors
 ///
-/// A value is not valid (the message names it), or the database refused a write.
-pub async fn save(db: &Database, values: &[(String, String)]) -> Result<(), String> {
+/// A value is not valid (the message names it), the site secret is missing for a secret, or the
+/// database refused a write. A message never holds a value.
+pub async fn save(
+    db: &Database,
+    values: &[(String, String)],
+    clear: &[String],
+    site_secret: &str,
+) -> Result<(), String> {
     for (name, value) in values {
         validate(name, value)?;
+        if is_secret(name) && !value.trim().is_empty() && value.trim().chars().count() < 4 {
+            return Err(format!("{name} is too short to be a key"));
+        }
     }
+    let mut sealed: Vec<(String, Option<String>)> = Vec::new();
     for (name, value) in values {
         let value = value.trim();
-        let result = if value.is_empty() {
-            delete_option(db, name).await.map(|_| ())
+        if is_secret(name) {
+            if value.is_empty() {
+                continue; // kept as it is
+            }
+            if site_secret.is_empty() {
+                return Err(
+                    "the site secret (IGNITE_SECRET_KEY) is not set, so a secret cannot be saved"
+                        .to_owned(),
+                );
+            }
+            let stored = crate::secrets::seal(site_secret, value)
+                .map_err(|_| format!("{name} could not be sealed"))?;
+            sealed.push((name.clone(), Some(stored)));
         } else {
-            set_option(db, name, &Value::String(value.to_owned())).await
+            sealed.push((name.clone(), (!value.is_empty()).then(|| value.to_owned())));
+        }
+    }
+    for name in clear {
+        if is_secret(name) {
+            sealed.push((name.clone(), None));
+        }
+    }
+    for (name, value) in sealed {
+        let result = match value {
+            Some(value) => set_option(db, &name, &Value::String(value)).await,
+            None => delete_option(db, &name).await.map(|_| ()),
         };
         result.map_err(|_| format!("{name} could not be saved"))?;
     }
@@ -209,15 +338,27 @@ mod tests {
         assert!(validate("MAIL_HOST", "smtp example").is_err());
         assert!(validate("MAIL_FROM_NAME", "Rocket\nBcc: x").is_err());
         assert!(
-            validate("MAIL_PASSWORD", "x").is_err(),
-            "a secret is never a setting"
+            validate("MAIL_PASSWORD", "secret-4444").is_ok(),
+            "a secret is valid, and is sealed on save"
         );
+        assert!(validate("MAIL_BOGUS", "x").is_err());
     }
 
     #[test]
     fn an_empty_value_is_allowed_for_every_setting() {
         assert!(validate("MAIL_PORT", "").is_ok());
         assert!(validate("MAIL_MAILER", "   ").is_ok());
+    }
+
+    #[test]
+    fn a_secret_is_masked_to_its_last_four_characters() {
+        assert_eq!(
+            masked("sk-live-ABCD1234"),
+            "\u{2022}\u{2022}\u{2022}\u{2022}1234"
+        );
+        assert_eq!(masked("ab"), "\u{2022}\u{2022}\u{2022}\u{2022}ab");
+        assert!(is_secret("EMAILIT_API_KEY"));
+        assert!(!is_secret("MAIL_HOST"));
     }
 
     #[test]

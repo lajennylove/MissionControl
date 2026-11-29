@@ -2343,33 +2343,49 @@ impl wit_http::Host for HostState {
     }
 }
 
+impl HostState {
+    /// The text of a site setting, for `config-get` and the SMTP password (MC-T49, round 6). A
+    /// sealed value is opened with the site secret (`IGNITE_SECRET_KEY`), never printed; a value
+    /// that will not open is no value, and the site log says so. A string is returned as it is; a
+    /// number or a boolean as its text; anything else is no value.
+    fn setting_text(&mut self, key: &str) -> Option<String> {
+        let db = Arc::clone(&self.db);
+        let name = key.to_owned();
+        let value = self
+            .run(async move {
+                crate::content::get_option(&db, &name)
+                    .await
+                    .map_err(|_| ContentError::Failed("the setting could not be read".into()))
+            })
+            .ok()
+            .flatten()?;
+        match value {
+            Value::String(stored) => {
+                let secret = std::env::var("IGNITE_SECRET_KEY").unwrap_or_default();
+                match crate::secrets::reveal(&stored, &secret) {
+                    Ok(text) => Some(text),
+                    Err(why) => {
+                        log::error!(
+                            target: LOG_TARGET,
+                            "[{}] the saved setting `{}` cannot be opened: {why}",
+                            self.slug,
+                            key
+                        );
+                        None
+                    }
+                }
+            }
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    }
+}
+
 impl wit_config::Host for HostState {
     fn config_get(&mut self, key: String) -> Option<String> {
         if self.settings.contains(&key) {
-            // A setting the admin saved: an option, read from the database. A string is
-            // returned as it is; a number or a boolean as its text; anything else is no value.
-            let db = Arc::clone(&self.db);
-            let name = key.clone();
-            let value = self
-                .run(async move {
-                    crate::content::get_option(&db, &name)
-                        .await
-                        .map_err(|_| ContentError::Failed("the setting could not be read".into()))
-                })
-                .ok()
-                .flatten()?;
-            return match value {
-                // A refresh token is stored sealed: it is opened here, with the site's secret, and
-                // is never returned sealed or in clear text from the database.
-                Value::String(s) if key.ends_with("_REFRESH_TOKEN") => {
-                    let secret = std::env::var("IGNITE_SECRET_KEY").ok()?;
-                    crate::secrets::open(&secret, &s).ok()
-                }
-                Value::String(s) => Some(s),
-                Value::Number(n) => Some(n.to_string()),
-                Value::Bool(b) => Some(b.to_string()),
-                _ => None,
-            };
+            return self.setting_text(&key);
         }
         if self.env.contains(&key) {
             return std::env::var(&key).ok().filter(|v| !v.is_empty());
@@ -2390,14 +2406,18 @@ impl wit_env::Host for HostState {
 /// The password the `smtp-send` import names: the value of the variable `name`, when the
 /// manifest's `env` lists it. Any other name is refused; an unset or empty variable is no
 /// password.
-pub fn password_from_env(listed: &[String], name: Option<&str>) -> Result<Option<String>, String> {
+pub fn password_for(
+    listed: &[String],
+    name: Option<&str>,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
     match name {
         None => Ok(None),
         Some(name) if listed.iter().any(|l| l == name) => {
-            Ok(std::env::var(name).ok().filter(|p| !p.is_empty()))
+            Ok(lookup(name).filter(|p| !p.is_empty()))
         }
         Some(name) => Err(format!(
-            "the variable `{}` is not in the plugin's `env` list",
+            "the setting `{}` is not in the plugin's `settings` list",
             shown(name)
         )),
     }
@@ -2420,7 +2440,10 @@ impl wit_smtp::Host for HostState {
         }
         // The password is read here, from a variable the manifest lists, and never crosses the
         // boundary: the plugin names the variable only.
-        let password = password_from_env(&self.env, config.password_env.as_deref())?;
+        let listed = self.settings.clone();
+        let password = password_for(&listed, config.password_env.as_deref(), |name| {
+            self.setting_text(name)
+        })?;
         let encryption = match config.encryption {
             wit_smtp::Encryption::None => smtp::Encryption::None,
             wit_smtp::Encryption::Starttls => smtp::Encryption::StartTls,
@@ -2539,18 +2562,23 @@ impl content_write::Host for HostState {
 
 #[cfg(test)]
 mod smtp_password_tests {
-    use super::password_from_env;
+    use super::password_for;
 
     #[test]
-    fn only_a_listed_variable_gives_a_password() {
-        let listed = vec!["MC_TEST_SMTP_PASSWORD_UNSET_49".to_owned()];
-        assert_eq!(password_from_env(&listed, None), Ok(None));
-        // Listed but not set: no password, not an error (the server decides).
+    fn only_a_listed_setting_gives_a_password() {
+        let listed = vec!["MAIL_PASSWORD".to_owned()];
+        let lookup = |name: &str| (name == "MAIL_PASSWORD").then(|| "pw-4444".to_owned());
+        assert_eq!(password_for(&listed, None, lookup), Ok(None));
         assert_eq!(
-            password_from_env(&listed, Some("MC_TEST_SMTP_PASSWORD_UNSET_49")),
+            password_for(&listed, Some("MAIL_PASSWORD"), lookup),
+            Ok(Some("pw-4444".to_owned()))
+        );
+        // Listed but not saved: no password, not an error (the server decides).
+        assert_eq!(
+            password_for(&listed, Some("MAIL_PASSWORD"), |_| None),
             Ok(None)
         );
-        // Not listed: refused, whatever the site's environment holds.
-        assert!(password_from_env(&listed, Some("DATABASE_URL")).is_err());
+        // Not listed: refused.
+        assert!(password_for(&listed, Some("DATABASE_URL"), lookup).is_err());
     }
 }

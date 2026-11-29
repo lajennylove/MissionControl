@@ -217,3 +217,74 @@ async fn every_attempt_is_logged_sent_or_failed() {
     assert_eq!(rows[0].provider_id.as_deref(), Some("provider-49"));
     assert_eq!(rows.len(), 2);
 }
+
+#[tokio::test]
+async fn a_saved_secret_is_sealed_and_shown_only_by_its_last_four() {
+    use mission_control_core::content::get_option;
+    use mission_control_core::mail_settings::{SecretStatus, save, secret_status};
+    let db = with_log().await;
+    let key = "site-secret-for-tests-49-0123456789";
+    save(
+        db.db(),
+        &[("EMAILIT_API_KEY".to_owned(), "em_test_key_WXYZ".to_owned())],
+        &[],
+        key,
+    )
+    .await
+    .unwrap();
+    // The database holds a sealed value, not the key.
+    let stored = get_option(db.db(), "EMAILIT_API_KEY")
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = stored.as_str().unwrap();
+    assert!(stored.starts_with("enc:v1:"));
+    assert!(!stored.contains("em_test_key"));
+    // The status shows the last four characters only.
+    assert_eq!(
+        secret_status(db.db(), "EMAILIT_API_KEY", key)
+            .await
+            .unwrap(),
+        SecretStatus::Set("\u{2022}\u{2022}\u{2022}\u{2022}WXYZ".to_owned())
+    );
+    // A wrong site secret: unreadable, with a clear status.
+    assert_eq!(
+        secret_status(db.db(), "EMAILIT_API_KEY", "another-secret-49")
+            .await
+            .unwrap(),
+        SecretStatus::Unreadable
+    );
+    // An empty value keeps the saved key; a clear removes it.
+    save(
+        db.db(),
+        &[("EMAILIT_API_KEY".to_owned(), String::new())],
+        &[],
+        key,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        secret_status(db.db(), "EMAILIT_API_KEY", key)
+            .await
+            .unwrap(),
+        SecretStatus::Set(_)
+    ));
+    save(db.db(), &[], &["EMAILIT_API_KEY".to_owned()], key)
+        .await
+        .unwrap();
+    assert_eq!(
+        secret_status(db.db(), "EMAILIT_API_KEY", key)
+            .await
+            .unwrap(),
+        SecretStatus::NotSet
+    );
+    // Without a site secret nothing is saved.
+    let refused = save(
+        db.db(),
+        &[("EMAILIT_API_KEY".to_owned(), "em_test_key_WXYZ".to_owned())],
+        &[],
+        "",
+    )
+    .await;
+    assert!(refused.unwrap_err().contains("IGNITE_SECRET_KEY"));
+}

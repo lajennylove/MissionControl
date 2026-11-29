@@ -103,6 +103,20 @@ pub fn open(secret: &str, stored: &str) -> Result<String, SecretError> {
     String::from_utf8(opened.to_vec()).map_err(|_| SecretError::WrongKey)
 }
 
+/// The text of a stored setting: a sealed value is opened with `secret`, a plain value is returned
+/// as it is. Used by the plugins' `config-get` and the SMTP password (MC-T49, round 6).
+///
+/// # Errors
+///
+/// A sealed value does not open with `secret` (the key changed), or the secret is empty.
+pub fn reveal(stored: &str, secret: &str) -> Result<String, SecretError> {
+    if stored.starts_with(PREFIX) {
+        open(secret, stored)
+    } else {
+        Ok(stored.to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +152,14 @@ mod tests {
         tampered.push(if last == 'A' { 'B' } else { 'A' });
         assert!(open(KEY, &tampered).is_err());
         assert_eq!(open(KEY, "plain-token"), Err(SecretError::NotSealed));
+    }
+
+    #[test]
+    fn reveal_opens_a_sealed_value_and_passes_a_plain_one() {
+        let sealed = seal(KEY, "api-key-4444").unwrap();
+        assert_eq!(reveal(&sealed, KEY).unwrap(), "api-key-4444");
+        assert_eq!(reveal("plain", KEY).unwrap(), "plain");
+        assert_eq!(reveal(&sealed, "other-key"), Err(SecretError::WrongKey));
     }
 
     #[test]

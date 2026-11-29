@@ -195,7 +195,8 @@ pub fn send_message(
     };
     // The transport's own error text is not passed on as is: it could carry the request.
     let response = http(request).map_err(|_| "Emailit could not be reached".to_owned())?;
-    read_response(&response)
+    // The provider may echo the key in its message: it is removed before the error is shown.
+    read_response(&response).map_err(|why| crate::api::redact(&why, std::slice::from_ref(&key)))
 }
 
 /// The settings description the plugin gives: whether the key is set, never its value.
@@ -371,5 +372,27 @@ mod tests {
         assert!(on.contains("configured") && !on.contains("not configured") && !on.contains(KEY));
         assert!(settings_description(&|_| None).contains("not configured"));
         assert!(settings_description(&|_| Some("  ".into())).contains("not configured"));
+    }
+
+    #[test]
+    fn the_saved_key_is_the_bearer_token_and_a_refused_key_is_never_shown() {
+        const FAKE: &str = "em_fake_key_4444";
+        let env = |name: &str| (name == API_KEY_ENV).then(|| FAKE.to_owned());
+        let seen = std::cell::RefCell::new(None);
+        let http = |req: HttpRequest| {
+            *seen.borrow_mut() = Some(req.headers.clone());
+            Ok(HttpResponse {
+                status: 401,
+                headers: Vec::new(),
+                body: format!(r#"{{"message":"Invalid API key {FAKE}"}}"#),
+            })
+        };
+        let message =
+            r#"{"from":"noreply@example.test","to":["a@example.test"],"subject":"s","text":"t"}"#;
+        let err = send_message(message, &env, &http).unwrap_err();
+        let headers = seen.borrow().clone().unwrap();
+        assert!(headers.contains(&("Authorization".into(), format!("Bearer {FAKE}"))));
+        assert!(!err.contains(FAKE), "{err}");
+        assert!(err.contains("401"));
     }
 }

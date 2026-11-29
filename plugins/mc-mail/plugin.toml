@@ -4,10 +4,10 @@ version = "0.1.0"
 license = "GPL-2.0-or-later"
 license_uri = "https://www.gnu.org/licenses/gpl-2.0.html"
 requires = "0.1"
-description = "Sends Mission Control's mail through an SMTP server or Emailit's API. The mailer and the From address are set in the .env file (MAIL_MAILER, MAIL_FROM_ADDRESS, ...); passwords and API keys are read from .env and never stored."
+description = "Sends Mission Control's mail through an SMTP server or an API (Emailit, Gmail, Outlook and twelve others). The mailer, the sender and the connection are set on the Mail settings screen; each API key, SMTP password and OAuth secret is entered there too, stored sealed, and read only at send time."
 plugin_uri = "https://emailit.com"
 author = "Mission Control"
-permissions = ["hooks", "http", "env", "smtp", "settings"]
+permissions = ["hooks", "http", "smtp", "settings"]
 hosts = [
     "api.emailit.com",
     "api.elasticemail.com",
@@ -30,8 +30,9 @@ hosts = [
     "login.microsoftonline.com",
     "graph.microsoft.com",
 ]
-# Secrets: read from the environment (.env) by config-get, never stored or shown.
-env = [
+# Settings the admin saves on the Mail settings screen, in the database. The secrets among them are
+# sealed with the site secret; config-get opens one only for the send that needs it.
+settings = [
     "MAIL_PASSWORD",
     "EMAILIT_API_KEY",
     "ELASTICEMAIL_API_KEY",
@@ -50,9 +51,8 @@ env = [
     "SPARKPOST_API_KEY",
     "GMAIL_CLIENT_SECRET",
     "OUTLOOK_CLIENT_SECRET",
-]
-# Non-secret settings: saved by the admin's Mail settings screen, in the database.
-settings = [
+    "GMAIL_REFRESH_TOKEN",
+    "OUTLOOK_REFRESH_TOKEN",
     "MAIL_MAILER",
     "MAIL_FROM_ADDRESS",
     "MAIL_FROM_NAME",
