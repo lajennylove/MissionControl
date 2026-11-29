@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
 use crate::mail::MailMessage;
@@ -97,6 +97,18 @@ pub struct Config {
 ///
 /// A message that says what failed. It never contains the password.
 pub fn send(config: &Config, message_json: &str) -> Result<String, String> {
+    send_with_roots(config, message_json, &[])
+}
+
+/// [`send`], with `extra_roots` trusted as certificate authorities for the server's TLS
+/// certificate, in addition to the web's roots. Only tests pass roots (a fake server's own CA);
+/// the host never does.
+#[doc(hidden)]
+pub fn send_with_roots(
+    config: &Config,
+    message_json: &str,
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<String, String> {
     let message: MailMessage = serde_json::from_str(message_json)
         .map_err(|_| "the message is not valid JSON".to_owned())?;
     message.validate().map_err(|e| e.to_string())?;
@@ -118,7 +130,8 @@ pub fn send(config: &Config, message_json: &str) -> Result<String, String> {
     let data = data(&message, &from)?;
 
     check_auth(config)?;
-    let mut session = Session::connect(config)?;
+    let tls = client_config(extra_roots);
+    let mut session = Session::connect(config, &tls)?;
     let greeting = session.read_reply()?;
     session.expect(&greeting, &[220], "the greeting")?;
     let ehlo = session.command_expect(&format!("EHLO {EHLO_NAME}"), &[250], "EHLO")?;
@@ -127,7 +140,7 @@ pub fn send(config: &Config, message_json: &str) -> Result<String, String> {
             return Err("the server does not offer STARTTLS".to_owned());
         }
         session.command_expect("STARTTLS", &[220], "STARTTLS")?;
-        session.upgrade(&config.host)?;
+        session.upgrade(&config.host, &tls)?;
         session.command_expect(&format!("EHLO {EHLO_NAME}"), &[250], "EHLO after STARTTLS")?;
     }
     if let Some(user) = &config.username {
@@ -326,24 +339,31 @@ fn reply_text(lines: &[String]) -> String {
     joined.chars().take(MAX_REPLY_CHARS).collect()
 }
 
-/// A TLS client configuration for the web's root certificates, built once.
-fn tls_config() -> Arc<ClientConfig> {
+/// The TLS client configuration: the web's root certificates, and `extra` on top of them. The
+/// configuration with no extra roots is built once and shared.
+fn client_config(extra: &[CertificateDer<'static>]) -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let roots = rustls::RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            };
-            let config = ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
+    if extra.is_empty() {
+        return CONFIG.get_or_init(|| build_config(&[])).clone();
+    }
+    build_config(extra)
+}
+
+fn build_config(extra: &[CertificateDer<'static>]) -> Arc<ClientConfig> {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    for root in extra {
+        // An unusable extra root is ignored; the handshake then fails for the server.
+        let _ = roots.add(root.clone());
+    }
+    let config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
             .expect("the TLS versions are supported")
             .with_root_certificates(roots)
             .with_no_client_auth();
-            Arc::new(config)
-        })
-        .clone()
+    Arc::new(config)
 }
 
 /// The connection: plain, TLS over the same socket, or `Empty` for the instant an upgrade swaps
@@ -396,7 +416,7 @@ struct Session {
 type Reply = Vec<String>;
 
 impl Session {
-    fn connect(config: &Config) -> Result<Self, String> {
+    fn connect(config: &Config, tls_config: &Arc<ClientConfig>) -> Result<Self, String> {
         let addrs = (config.host.as_str(), config.port)
             .to_socket_addrs()
             .map_err(|_| "the SMTP host name could not be resolved".to_owned())?;
@@ -408,7 +428,7 @@ impl Session {
                     .and_then(|()| tcp.set_write_timeout(Some(IO_TIMEOUT)))
                     .map_err(|_| "the SMTP connection could not be set up".to_owned())?;
                 let conn = if config.encryption == Encryption::Tls {
-                    Conn::Tls(Box::new(tls(&config.host, tcp)?))
+                    Conn::Tls(Box::new(tls(&config.host, tcp, tls_config)?))
                 } else {
                     Conn::Plain(tcp)
                 };
@@ -426,14 +446,14 @@ impl Session {
     }
 
     /// Upgrades the plain connection to TLS after the server answered `220` to STARTTLS.
-    fn upgrade(&mut self, host: &str) -> Result<(), String> {
+    fn upgrade(&mut self, host: &str, tls_config: &Arc<ClientConfig>) -> Result<(), String> {
         if !self.buffered.is_empty() {
             return Err("the server sent data before the TLS handshake".to_owned());
         }
         let Conn::Plain(tcp) = std::mem::replace(&mut self.conn, Conn::Empty) else {
             return Err("the connection is already encrypted".to_owned());
         };
-        self.conn = Conn::Tls(Box::new(tls(host, tcp)?));
+        self.conn = Conn::Tls(Box::new(tls(host, tcp, tls_config)?));
         Ok(())
     }
 
@@ -546,10 +566,14 @@ impl Session {
 }
 
 /// A TLS session over `tcp`, with the server name `host`.
-fn tls(host: &str, tcp: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
+fn tls(
+    host: &str,
+    tcp: TcpStream,
+    tls_config: &Arc<ClientConfig>,
+) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
     let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
         .map_err(|_| "the SMTP host name is not valid for TLS".to_owned())?;
-    let connection = ClientConnection::new(tls_config(), name)
+    let connection = ClientConnection::new(Arc::clone(tls_config), name)
         .map_err(|_| "the TLS connection could not start".to_owned())?;
     Ok(StreamOwned::new(connection, tcp))
 }

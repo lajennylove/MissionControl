@@ -39,7 +39,7 @@ fn to_wit_smtp(call: Call) -> wit_smtp::Config {
         encryption: match call.encryption {
             Encryption::None => wit_smtp::Encryption::None,
             Encryption::StartTls => wit_smtp::Encryption::Starttls,
-            Encryption::Tls => wit_smtp::Encryption::Tls,
+            Encryption::Ssl => wit_smtp::Encryption::Tls,
         },
         username: call.username,
         password_env: call.password_env,

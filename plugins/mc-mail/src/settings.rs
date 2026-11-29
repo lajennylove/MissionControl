@@ -32,15 +32,16 @@ pub enum Mailer {
     Emailit,
 }
 
-/// The SMTP connection's encryption, as the host's `smtp-send` takes it.
+/// The SMTP connection's encryption. The names follow Laravel's `MAIL_ENCRYPTION` (MC-T49
+/// owner ruling): `tls` is STARTTLS, `ssl` is TLS from the first byte (implicit TLS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encryption {
-    /// Plain text.
+    /// Plain text (`none` or `null`).
     None,
-    /// STARTTLS.
+    /// STARTTLS (`tls`), the default.
     StartTls,
-    /// TLS from the first byte.
-    Tls,
+    /// TLS from the first byte (`ssl`), passed to the host as the WIT's `tls`.
+    Ssl,
 }
 
 /// The SMTP authentication mechanism.
@@ -119,16 +120,16 @@ impl Settings {
         let mailer = mailer(env)?;
         let encryption = match value(env, ENCRYPTION).map(|v| v.to_ascii_lowercase()) {
             None => Encryption::StartTls,
-            Some(v) if v == "none" => Encryption::None,
-            Some(v) if v == "starttls" => Encryption::StartTls,
-            Some(v) if v == "tls" => Encryption::Tls,
-            Some(_) => return Err(format!("{ENCRYPTION} must be none, starttls or tls")),
+            Some(v) if v == "none" || v == "null" => Encryption::None,
+            Some(v) if v == "tls" => Encryption::StartTls,
+            Some(v) if v == "ssl" => Encryption::Ssl,
+            Some(_) => return Err(format!("{ENCRYPTION} must be tls, ssl or none")),
         };
         let port = match value(env, PORT) {
             None => match encryption {
                 Encryption::None => 25,
                 Encryption::StartTls => 587,
-                Encryption::Tls => 465,
+                Encryption::Ssl => 465,
             },
             Some(p) => p
                 .parse::<u16>()
@@ -215,8 +216,12 @@ mod tests {
         assert_eq!(s.smtp.port, 587);
         assert_eq!(s.smtp.encryption, Encryption::StartTls);
         assert_eq!(s.smtp.auth, Auth::Plain);
+        let ssl = Settings::from_env(&env_of(&[(ENCRYPTION, "ssl")])).unwrap();
+        assert_eq!(ssl.smtp.port, 465);
+        assert_eq!(ssl.smtp.encryption, Encryption::Ssl);
         let tls = Settings::from_env(&env_of(&[(ENCRYPTION, "tls")])).unwrap();
-        assert_eq!(tls.smtp.port, 465);
+        assert_eq!(tls.smtp.encryption, Encryption::StartTls);
+        assert_eq!(tls.smtp.port, 587);
         let plain = Settings::from_env(&env_of(&[(ENCRYPTION, "none")])).unwrap();
         assert_eq!(plain.smtp.port, 25);
     }
@@ -224,7 +229,7 @@ mod tests {
     #[test]
     fn a_bad_port_or_encryption_is_refused() {
         assert!(Settings::from_env(&env_of(&[(PORT, "submission")])).is_err());
-        assert!(Settings::from_env(&env_of(&[(ENCRYPTION, "ssl")])).is_err());
+        assert!(Settings::from_env(&env_of(&[(ENCRYPTION, "starttls")])).is_err());
         assert!(Settings::from_env(&env_of(&[(AUTH, "cram-md5")])).is_err());
     }
 

@@ -54,6 +54,7 @@ pub use migrations::{
 
 pub use smtp::{
     AuthMechanism, Config as SmtpConfig, Encryption as SmtpEncryption, send as smtp_send,
+    send_with_roots as smtp_send_with_roots,
 };
 
 pub use manifest::{
