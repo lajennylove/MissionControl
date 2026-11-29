@@ -257,6 +257,64 @@ async fn mc_document_title_applies_the_title_filters() {
     );
 }
 
+/// The feed's channel title: the first `<title>` of the RSS document.
+async fn feed_title(frontend: &Frontend, path: &str) -> String {
+    match frontend.respond(path, "").await.expect("renders") {
+        Response::Feed { body } => {
+            let start = body.find("<title>").expect("a title") + "<title>".len();
+            let end = body[start..].find("</title>").expect("a title end");
+            body[start..start + end].to_owned()
+        }
+        _ => panic!("not a feed"),
+    }
+}
+
+// `get_wp_title_rss()` is `wp_get_document_title()`: the feed title goes through the same
+// title filters as the `<title>`.
+#[rocket::async_test]
+async fn the_feed_title_goes_through_the_document_title_filters() {
+    let site = Site::new().await;
+    site.post("Hello", "hello").await;
+    let hooks = Arc::new(Hooks::new());
+    let frontend = site.frontend(&hooks, &fixtures().join("minimal-theme"));
+    // The default stays as it was.
+    assert_eq!(feed_title(&frontend, "/feed/").await, "Hooks Site");
+
+    hooks.mc_add_filter(
+        MC_DOCUMENT_TITLE_PARTS,
+        |mut parts: TitleParts, _: Arc<mission_control_core::front::PageInfo>| async move {
+            parts.title = "Feed (SEO)".to_owned();
+            parts
+        },
+        10,
+    );
+    hooks.mc_add_filter(
+        mission_control_core::hooks::names::MC_DOCUMENT_TITLE_SEPARATOR,
+        |_: String, _: Arc<mission_control_core::front::PageInfo>| async move { "|".to_owned() },
+        10,
+    );
+    assert_eq!(
+        feed_title(&frontend, "/feed/").await,
+        "Feed (SEO) | Hooks Site"
+    );
+    hooks.mc_add_filter(
+        MC_DOCUMENT_TITLE,
+        |title: String, _: Arc<mission_control_core::front::PageInfo>| async move {
+            format!("{title}!")
+        },
+        10,
+    );
+    assert_eq!(
+        feed_title(&frontend, "/feed/").await,
+        "Feed (SEO) | Hooks Site!"
+    );
+    // The comments feed of the site is "Comments for" the same title.
+    assert_eq!(
+        feed_title(&frontend, "/comments/feed/").await,
+        "Comments for Feed (SEO) | Hooks Site!"
+    );
+}
+
 #[rocket::async_test]
 async fn the_class_title_and_content_filters_run() {
     let site = Site::new().await;

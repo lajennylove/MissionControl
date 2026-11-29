@@ -581,13 +581,6 @@ impl Frontend {
             });
         }
         let archive = self.archive_view(of).await?;
-        // `wp_get_document_title` for a feed: the request's title, then the site's name.
-        let site_title = |what: Option<String>| {
-            let mut parts: Vec<String> = what.into_iter().collect();
-            parts.push(options.name.clone());
-            parts.retain(|part| !part.is_empty());
-            parts.join(&format!(" {} ", super::helpers::DEFAULT_TITLE_SEPARATOR))
-        };
         let named = match of {
             Resolved::Search { terms, .. } => Some(format!("Search Results for “{terms}”")),
             Resolved::Archive { .. } => Some(archive.name.clone()),
@@ -595,13 +588,27 @@ impl Frontend {
             _ => None,
         };
         let post = singular_post(of).filter(|_| comments);
+        // `get_wp_title_rss()` is `wp_get_document_title()`: the request's title, then the
+        // site's name, through the same `mc_*document_title*` filters as the `<title>`.
+        let site_title = match (comments, post, of) {
+            (true, Some(_), _) | (true, None, Resolved::Search { .. }) => String::new(),
+            _ => {
+                let parts = TitleParts {
+                    title: named.unwrap_or_default(),
+                    site: options.name.clone(),
+                    ..TitleParts::default()
+                };
+                let info = page_info(options, of, path, query);
+                mc_document_title(&self.hooks, parts, &info).await
+            }
+        };
         let title = match (comments, post, of) {
             (true, Some(post), _) => format!("Comments on: {}", strip_all_tags(&post.title)),
             (true, None, Resolved::Search { terms, .. }) => {
                 format!("Comments for {} searching on {terms}", options.name)
             }
-            (true, None, _) => format!("Comments for {}", site_title(named)),
-            (false, ..) => site_title(named),
+            (true, None, _) => format!("Comments for {site_title}"),
+            (false, ..) => site_title,
         };
         let link = match post {
             Some(post) => {
