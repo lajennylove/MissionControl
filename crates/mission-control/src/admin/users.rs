@@ -47,7 +47,7 @@ use ignite_panel::ignite_core::{
     RuntimeResource, Tab, ValidationError,
 };
 use ignite_panel::role_label;
-use ignite_panel::screens::{USERS_SLUG, UsersData, roles_resource, users_resource};
+use ignite_panel::screens::{ROLES_SLUG, USERS_SLUG, UsersData, roles_resource, users_resource};
 use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
 use mission_control_core::content::is_email;
@@ -762,6 +762,168 @@ fn with_generate_password(html: &str) -> Option<String> {
     ))
 }
 
+/// WordPress's capabilities in the groups of its capability reference (Roles and Capabilities):
+/// the heading and the capabilities of each, in order. A capability of none (a custom post
+/// type's `edit_books`, a plugin's own) is listed last under [`OTHER_CAPABILITIES`].
+const CAPABILITY_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Posts",
+        &[
+            "edit_posts",
+            "edit_others_posts",
+            "edit_published_posts",
+            "edit_private_posts",
+            "publish_posts",
+            "read_private_posts",
+            "delete_posts",
+            "delete_others_posts",
+            "delete_published_posts",
+            "delete_private_posts",
+        ],
+    ),
+    (
+        "Pages",
+        &[
+            "edit_pages",
+            "edit_others_pages",
+            "edit_published_pages",
+            "edit_private_pages",
+            "publish_pages",
+            "read_private_pages",
+            "delete_pages",
+            "delete_others_pages",
+            "delete_published_pages",
+            "delete_private_pages",
+        ],
+    ),
+    (
+        "Media, comments and categories",
+        &[
+            "upload_files",
+            "moderate_comments",
+            "manage_categories",
+            "manage_links",
+        ],
+    ),
+    (
+        "Appearance",
+        &[
+            "switch_themes",
+            "edit_themes",
+            "install_themes",
+            "update_themes",
+            "delete_themes",
+            "edit_theme_options",
+        ],
+    ),
+    (
+        "Plugins",
+        &[
+            "activate_plugins",
+            "edit_plugins",
+            "install_plugins",
+            "update_plugins",
+            "delete_plugins",
+        ],
+    ),
+    (
+        "Users",
+        &[
+            "list_users",
+            "create_users",
+            "edit_users",
+            "delete_users",
+            "promote_users",
+            "add_users",
+            "remove_users",
+        ],
+    ),
+    (
+        "Site and tools",
+        &[
+            "manage_options",
+            "import",
+            "export",
+            "update_core",
+            "edit_dashboard",
+            "edit_files",
+            "unfiltered_html",
+            "unfiltered_upload",
+        ],
+    ),
+    ("Reading", &["read"]),
+    (
+        "Legacy levels",
+        &[
+            "level_0", "level_1", "level_2", "level_3", "level_4", "level_5", "level_6", "level_7",
+            "level_8", "level_9", "level_10",
+        ],
+    ),
+];
+
+/// The heading of the capabilities that are in no group of [`CAPABILITY_GROUPS`].
+const OTHER_CAPABILITIES: &str = "Other capabilities";
+
+/// The Roles form with its Abilities select as WordPress's capability checkboxes, one group
+/// (fieldset) for each of [`CAPABILITY_GROUPS`], then the others. Every ability the select
+/// offers stays, checked when it was selected; `do_not_allow`, which WordPress never grants, is
+/// not offered. A page without the select is returned as it is.
+fn with_capability_groups(html: &str) -> String {
+    const SELECT: &str = "<select class=\"ig-input min-h-32\" id=\"abilities\" name=\"abilities[]\" multiple>";
+    let Some(start) = html.find(SELECT) else {
+        return html.to_owned();
+    };
+    let Some(end) = html[start..].find("</select>").map(|end| start + end) else {
+        return html.to_owned();
+    };
+    let mut offered: Vec<(String, bool)> = Vec::new();
+    let mut rest = &html[start + SELECT.len()..end];
+    while let Some(at) = rest.find("<option value=\"") {
+        rest = &rest[at + "<option value=\"".len()..];
+        let Some(close) = rest.find('"') else { break };
+        let name = rest[..close].to_owned();
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let selected = rest[close..tag_end].contains("selected");
+        if !name.is_empty() && name != "do_not_allow" {
+            offered.push((name, selected));
+        }
+    }
+    let mut out = String::from("<div id=\"abilities\" class=\"grid gap-4\" role=\"group\">");
+    let mut placed: Vec<&str> = Vec::new();
+    let mut group = |heading: &str, names: Vec<&(String, bool)>| {
+        if names.is_empty() {
+            return;
+        }
+        out.push_str(&format!(
+            "<fieldset class=\"mc-capability-group\"><legend class=\"ig-label\">{heading}</legend>\
+             <div class=\"grid gap-1\">"
+        ));
+        for (name, selected) in names {
+            out.push_str(&format!(
+                "<label class=\"flex items-center gap-2\"><input type=\"checkbox\" \
+                 name=\"abilities[]\" value=\"{name}\"{}> <span>{name}</span></label>",
+                if *selected { " checked" } else { "" }
+            ));
+        }
+        out.push_str("</div></fieldset>");
+    };
+    for (heading, names) in CAPABILITY_GROUPS {
+        let members: Vec<&(String, bool)> = names
+            .iter()
+            .filter_map(|name| offered.iter().find(|(offer, _)| offer == name))
+            .collect();
+        placed.extend(members.iter().map(|(name, _)| name.as_str()));
+        group(heading, members);
+    }
+    let others: Vec<&(String, bool)> = offered
+        .iter()
+        .filter(|(name, _)| !placed.contains(&name.as_str()))
+        .collect();
+    group(OTHER_CAPABILITIES, others);
+    out.push_str("</div>");
+    format!("{}{out}{}", &html[..start], &html[end + "</select>".len()..])
+}
+
 /// The Edit User form with the username read only and WordPress's note under it, as
 /// `user-edit` shows it ("Usernames cannot be changed."). The server ignores a name sent anyway.
 fn with_read_only_username(html: &str) -> String {
@@ -803,6 +965,25 @@ impl Fairing for UserFormViews {
     }
 
     async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
+        // The Roles forms, and again after a refused save (422): the abilities as WordPress's
+        // capability checkboxes, in groups.
+        let roles = format!("{ADMIN_PATH}/{ROLES_SLUG}");
+        let path = request.uri().path().as_str();
+        if (path == roles || path.starts_with(&format!("{roles}/")))
+            && matches!(request.method(), Method::Get | Method::Post)
+            && matches!(
+                response.status(),
+                Status::Ok | Status::UnprocessableEntity
+            )
+            && response.content_type() == Some(ContentType::HTML)
+        {
+            let Ok(html) = response.body_mut().to_string().await else {
+                return;
+            };
+            let html = with_capability_groups(&html);
+            response.set_sized_body(html.len(), Cursor::new(html));
+            return;
+        }
         // The form, or the Edit form again after a refused save (422).
         let refused = request.method() == Method::Post
             && response.status() == Status::UnprocessableEntity
