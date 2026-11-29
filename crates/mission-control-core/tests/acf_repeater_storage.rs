@@ -3,73 +3,18 @@
 //! reference row `_name_{i}_{sub}` holding the sub-field's key. They run on the database in
 //! `MC_TEST_DATABASE_URL`, or on a fresh SQLite file when it is unset.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+mod common;
 
-use ignite_core::{FieldKindDef, FormInput, Row, register_runtime, runtime_resource, unregister_runtime};
+use common::{post_type, setup, validated};
+use ignite_core::FieldKindDef;
 use mission_control_core::content::{get_post_meta, set_post_meta};
-use mission_control_core::migrations::migrator;
 use mission_control_core::types::{
-    FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule, Origin, PostTypeDef,
-    Registry, Support, create_auto_draft, get_field, post_type_resource,
+    FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule, Origin, Registry,
+    create_auto_draft, get_field, post_type_resource,
 };
-use mission_control_testing::{create_users_table, database, unique_email};
-use orbit_orm::{Database, raw};
+use mission_control_testing::database;
+use orbit_orm::Database;
 use serde_json::{Value, json};
-
-/// Runs the core migrations and returns the id of a new user.
-async fn setup(db: &Database) -> i64 {
-    create_users_table(db).await;
-    migrator()
-        .unwrap()
-        .run(db)
-        .await
-        .expect("runs the migrations");
-    raw::execute(
-        db,
-        "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
-        &["ann".into(), unique_email("ann").into(), "hash".into()],
-    )
-    .await
-    .expect("inserts the user");
-    raw::fetch_scalar(db, "SELECT MAX(id) FROM users", &[])
-        .await
-        .expect("reads the user id")
-}
-
-/// Held while a test registers on Ignite's runtime registry, which is one per process.
-static IGNITE: Mutex<()> = Mutex::new(());
-
-fn ignite_lock() -> MutexGuard<'static, ()> {
-    IGNITE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The row Ignite's `validate_update` makes of `form`, for `resource`.
-fn validated(resource: ignite_core::RuntimeResource, form: &[(&str, &str)]) -> Row {
-    let _ignite = ignite_lock();
-    let slug = resource.slug.clone();
-    register_runtime(resource).expect("registers the resource");
-    let registered = runtime_resource(&slug).expect("registered");
-    let values: HashMap<String, String> = form
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    let row = registered
-        .validate_update(&FormInput::new(values))
-        .expect("the form is valid");
-    unregister_runtime(&slug).expect("unregisters the resource");
-    row
-}
-
-fn post_type(slug: &str) -> PostTypeDef {
-    PostTypeDef {
-        public: true,
-        show_in_rest: true,
-        supports: vec![Support::Title],
-        origin: Origin::Code,
-        ..PostTypeDef::new(slug, "Books", "Book")
-    }
-}
 
 /// A field group on `slug` with one repeater, `chapters`, of a text and a number sub-field.
 fn register_chapters(registry: &Registry, slug: &str) {
