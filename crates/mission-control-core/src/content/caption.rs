@@ -1,5 +1,5 @@
 //! WordPress's `[caption]` shortcode (`img_caption_shortcode`, Ruling R134), registered by default
-//! as `caption` and `mc_caption`, and as the WordPress name `wp_caption` through [`SHORTCODE_ALIASES`] (see [`Shortcodes::register_core_shortcodes`]).
+//! as `caption` (see [`Shortcodes::register_core_shortcodes`]).
 //!
 //! The editor's Add Media inserts it for an image with a caption (`image_add_caption`):
 //!
@@ -151,29 +151,20 @@ fn split_image(content: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// The one place a WordPress shortcode name remains in code: the WordPress name and the `mc_`
-/// tag Mission Control gives it, as [`HOOK_ALIASES`](crate::plugins::HOOK_ALIASES) does for hook
-/// names. Imported content with `[wp_caption]` renders as `[mc_caption]`.
-pub const SHORTCODE_ALIASES: &[(&str, &str)] = &[("wp_caption", "mc_caption")];
-
 impl Shortcodes {
     /// Registers the shortcodes WordPress registers by default and Mission Control has: the
-    /// `caption` and `mc_caption` shortcodes, and `wp_caption` through [`SHORTCODE_ALIASES`] ([`img_caption_shortcode`]), owned by
+    /// `caption` shortcode ([`img_caption_shortcode`]), owned by
     /// [`Owner::Core`](crate::hooks::Owner::Core). The app calls it once at start, beside
     /// [`register_the_content`](Self::register_the_content). A plugin may register the tag again
     /// to replace it.
     pub fn register_core_shortcodes(self: &Arc<Self>) {
-        let aliases = SHORTCODE_ALIASES
-            .iter()
-            .filter(|(_, mc)| *mc == "mc_caption")
-            .map(|(wordpress, _)| *wordpress);
-        for tag in ["caption", "mc_caption"].into_iter().chain(aliases) {
-            let weak = Arc::downgrade(self);
-            self.add_shortcode(tag, crate::hooks::Owner::Core, move |atts, content| {
-                img_caption_shortcode(atts, content, &weak)
-            })
-            .expect("caption is a valid shortcode tag");
-        }
+        let weak = Arc::downgrade(self);
+        self.add_shortcode(
+            "caption",
+            crate::hooks::Owner::Core,
+            move |atts, content| img_caption_shortcode(atts, content, &weak),
+        )
+        .expect("caption is a valid shortcode tag");
     }
 }
 

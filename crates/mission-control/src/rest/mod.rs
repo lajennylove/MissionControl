@@ -82,8 +82,8 @@ async fn answer(db: &Database, routes: &RestRoutes, meta_keys: &MetaKeys, route:
     }
 }
 
-/// WordPress's `wp-json` (REST API root) route: `/mc-json`, with or without a trailing slash, and any path under it that no other REST route
-/// answers. The path is read from the request, not from a path guard, so a segment such as
+/// The REST API root route, Mission Control's counterpart of WordPress's `wp-json`: `/mc-json`,
+/// with or without a trailing slash, and any path under it that no other REST route answers. The path is read from the request, not from a path guard, so a segment such as
 /// `.hidden` or `a:b` gets `rest_no_route` like any other unknown route.
 #[rocket::get("/mc-json/<_..>")]
 async fn mc_json(

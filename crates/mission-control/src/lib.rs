@@ -212,7 +212,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
     let hooks = Arc::new(Hooks::new());
     let shortcodes = Arc::new(Shortcodes::new());
     shortcodes.register_the_content(&hooks);
-    // WordPress's default `[caption]` and `[mc_caption]`, with `[wp_caption]` as its alias (Ruling R134).
+    // WordPress's default `[caption]` (Ruling R134).
     shortcodes.register_core_shortcodes();
     let rest_routes = Arc::new(RestRoutes::new());
     let post_types = Arc::new(PostTypes::new());
