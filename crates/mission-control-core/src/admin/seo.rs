@@ -366,6 +366,18 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
                 "Default Open Graph image address",
                 FieldKindDef::Url,
             ),
+            flag_field(
+                "search_noindex",
+                "noindex search results: keep search results out of search engines",
+            ),
+            field(
+                "twitter_card_size",
+                "X / Twitter card image size",
+                FieldKindDef::Select(choices(&[
+                    ("default", "Summary (small image)"),
+                    ("large", "Summary with large image"),
+                ])),
+            ),
         ],
         SeoScreen::Schemas => {
             let condition = vec![
@@ -422,7 +434,9 @@ fn layout(screen: SeoScreen) -> FormLayout {
         SeoScreen::Titles => vec![
             Section::make("Titles").schema(["template", "separator"]),
             Section::make("Meta description").schema(["description"]),
+            Section::make("Search results").schema(["search_noindex"]),
             Section::make("Open Graph").schema(["og_image"]),
+            Section::make("X / Twitter").schema(["twitter_card_size"]),
         ],
         SeoScreen::Schemas => vec![Section::make("").schema(["rules"])],
         SeoScreen::Redirects => vec![Section::make("Redirect").schema([
@@ -643,6 +657,11 @@ impl SeoData {
                 row.insert("separator".into(), Value::from(titles.separator));
                 row.insert("description".into(), Value::from(titles.description));
                 row.insert("og_image".into(), Value::from(titles.og_image));
+                row.insert("search_noindex".into(), Value::Bool(titles.search_noindex));
+                row.insert(
+                    "twitter_card_size".into(),
+                    Value::from(titles.twitter_card_size),
+                );
             }
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
@@ -713,6 +732,8 @@ impl SeoData {
                     description: text("description"),
                     separator: text("separator"),
                     og_image: text("og_image"),
+                    twitter_card_size: text("twitter_card_size"),
+                    search_noindex: flag(&input, "search_noindex").unwrap_or(false),
                     saved: true,
                 };
                 set_option(db, crate::seo::meta::OPTION, &titles.to_value())

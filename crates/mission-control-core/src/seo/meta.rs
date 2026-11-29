@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use orbit_orm::{Database, Error, raw};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::context::SchemaContext;
 use super::front::Subject;
@@ -30,6 +30,7 @@ use crate::content::{MetaTable, get_option, meta_rows};
 use crate::front::{DEFAULT_TITLE_SEPARATOR, HeadArgs, PageInfo};
 use crate::hooks::names::{MC_DOCUMENT_TITLE, MC_HEAD, MC_ROBOTS};
 use crate::hooks::{Hooks, Owner};
+use crate::media::Attachment;
 use crate::text::escape_html;
 use crate::types::{FieldDef, FieldKindDef};
 
@@ -47,8 +48,6 @@ pub const DESCRIPTION: &str = "_seopress_titles_desc";
 pub const ROBOTS_INDEX: &str = "_seopress_robots_index";
 /// nofollow.
 pub const ROBOTS_FOLLOW: &str = "_seopress_robots_follow";
-/// noarchive.
-pub const ROBOTS_ARCHIVE: &str = "_seopress_robots_archive";
 /// nosnippet.
 pub const ROBOTS_SNIPPET: &str = "_seopress_robots_snippet";
 /// noimageindex.
@@ -115,7 +114,7 @@ const fn spec(
 const TAGS_HELP: &str = "Dynamic tags: %%title%%, %%sep%%, %%sitename%%, %%excerpt%%, \
     %%category%%, %%tag%%, %%post_author%%, %%post_date%%, %%tagline%%.";
 
-const SPECS: [Spec; 16] = [
+const SPECS: [Spec; 15] = [
     spec(
         "field_mc_seo_title",
         TITLE,
@@ -149,13 +148,6 @@ const SPECS: [Spec; 16] = [
         "field_mc_seo_nofollow",
         ROBOTS_FOLLOW,
         "nofollow: do not follow links on this page",
-        Input::Check,
-        "",
-    ),
-    spec(
-        "field_mc_seo_noarchive",
-        ROBOTS_ARCHIVE,
-        "noarchive: do not display a cached link in search results",
         Input::Check,
         "",
     ),
@@ -321,7 +313,7 @@ pub async fn term_form_values(db: &Database, term_id: i64) -> Result<Vec<(String
         .collect())
 }
 
-/// Saves the SEO fields a term's form sent: a text, address or checkbox is stored (cleaned), an
+/// Saves the SEO fields a term's form sent: a text, address or checkbox is stored (trimmed), an
 /// empty one removes the meta. A form without the SEO title field is not a form with these
 /// fields, and nothing changes.
 ///
@@ -354,11 +346,7 @@ pub async fn term_save(db: &Database, term_id: i64, input: &ignite_core::Row) ->
             },
             _ => match input.get(&name) {
                 Some(Value::String(text)) => {
-                    let text = if spec.input == Input::Textarea {
-                        text.trim().to_owned()
-                    } else {
-                        crate::content::sanitize_text_field(text)
-                    };
+                    let text = stored_text(spec.meta, text);
                     (!text.is_empty()).then_some(Value::String(text))
                 }
                 _ => None,
@@ -376,6 +364,28 @@ pub async fn term_save(db: &Database, term_id: i64, input: &ignite_core::Row) ->
         }
     }
     Ok(())
+}
+
+/// The text a SEO field stores, as SEOPress saves it: an Open Graph title is cleaned as a line of
+/// text (`sanitize_text_field`: tags and their content stripped, `<` that opens no tag kept as
+/// `&lt;`, line breaks and runs of spaces collapsed, percent-encoded octets removed, ends
+/// trimmed; quotes and character references are kept). Other fields are stored trimmed. The
+/// output escapes once, on print.
+pub fn stored_text(meta: &str, text: &str) -> String {
+    if meta == FB_TITLE {
+        crate::text::sanitize_text_field(text)
+    } else {
+        text.trim().to_owned()
+    }
+}
+
+/// The value a post's SEO field stores: the text of [`stored_text`] for a string, as the value
+/// it is for anything else.
+pub fn stored_value(meta: &str, value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(stored_text(meta, &text)),
+        other => other,
+    }
 }
 
 /// A stored value as text: a string as it is, a number as its digits.
@@ -431,6 +441,12 @@ pub struct Titles {
     pub separator: String,
     /// The Open Graph image of a page that has none.
     pub og_image: String,
+    /// The X / Twitter card's image size: `default` (`summary`) or `large` (`summary_large_image`),
+    /// as SEOPress's `seopress_social_twitter_card_img_size` (unset is `default`).
+    pub twitter_card_size: String,
+    /// Whether search results are `noindex`. SEOPress's install default is on, and a site that
+    /// never saved the option has it on.
+    pub search_noindex: bool,
     /// Whether the option was saved (until then WordPress's own title is kept).
     pub saved: bool,
 }
@@ -442,6 +458,8 @@ impl Default for Titles {
             description: String::new(),
             separator: DEFAULT_TITLE_SEPARATOR.to_owned(),
             og_image: String::new(),
+            twitter_card_size: "default".to_owned(),
+            search_noindex: true,
             saved: false,
         }
     }
@@ -463,6 +481,7 @@ impl Titles {
         let defaults = Self::default();
         let template = text("template");
         let separator = text("separator");
+        let twitter_card_size = text("twitter_card_size");
         Self {
             template: if template.is_empty() {
                 defaults.template
@@ -476,6 +495,14 @@ impl Titles {
                 separator
             },
             og_image: text("og_image"),
+            twitter_card_size: if twitter_card_size == "large" {
+                twitter_card_size
+            } else {
+                defaults.twitter_card_size
+            },
+            search_noindex: object
+                .get("search_noindex")
+                .map_or(defaults.search_noindex, truthy),
             saved: true,
         }
     }
@@ -487,6 +514,11 @@ impl Titles {
         object.insert("description".into(), Value::from(self.description.as_str()));
         object.insert("separator".into(), Value::from(self.separator.as_str()));
         object.insert("og_image".into(), Value::from(self.og_image.as_str()));
+        object.insert(
+            "twitter_card_size".into(),
+            Value::from(self.twitter_card_size.as_str()),
+        );
+        object.insert("search_noindex".into(), Value::Bool(self.search_noindex));
         Value::Object(object)
     }
 
@@ -512,7 +544,9 @@ pub enum Kind {
     Front,
     /// Another archive: a date, author or post type archive.
     Archive,
-    /// A search results page or a 404: only the description is printed.
+    /// A search results page: its robots follow SEO > Titles and metas.
+    Search,
+    /// A 404 or a redirect: only the description is printed.
     Bare,
 }
 
@@ -525,7 +559,7 @@ pub struct PageSeo {
     pub description: String,
     /// The canonical address.
     pub canonical: String,
-    /// The robots directives the page sets (`noindex`, `nofollow`, `noarchive`, `nosnippet`,
+    /// The robots directives the page sets (`noindex`, `nofollow`, `nosnippet`,
     /// `noimageindex`).
     pub robots: Vec<String>,
     /// `og:url`.
@@ -542,6 +576,14 @@ pub struct PageSeo {
     pub og_description: String,
     /// `og:image`.
     pub og_image: String,
+    /// `og:image:secure_url`: the image's address on an https site; empty prints nothing.
+    pub og_image_secure_url: String,
+    /// `og:image:width`, when the image is in the media library.
+    pub og_image_width: String,
+    /// `og:image:height`, when the image is in the media library.
+    pub og_image_height: String,
+    /// `og:image:alt`, when the image has alt text.
+    pub og_image_alt: String,
     /// `twitter:card`; empty prints no Twitter tags.
     pub twitter_card: String,
     /// `twitter:title`.
@@ -562,7 +604,7 @@ impl PageSeo {
             if !value.trim().is_empty() {
                 out.push_str(&format!(
                     "<meta {attr}=\"{name}\" content=\"{}\">\n",
-                    escape_html(value.trim())
+                    escape_attr(value.trim())
                 ));
             }
         };
@@ -580,7 +622,7 @@ impl PageSeo {
                 if !value.trim().is_empty() {
                     og.push_str(&format!(
                         "<meta property=\"{name}\" content=\"{}\">\n",
-                        escape_html(value.trim())
+                        escape_attr(value.trim())
                     ));
                 }
             };
@@ -591,6 +633,10 @@ impl PageSeo {
             prop("og:title", &self.og_title);
             prop("og:description", &self.og_description);
             prop("og:image", &self.og_image);
+            prop("og:image:secure_url", &self.og_image_secure_url);
+            prop("og:image:width", &self.og_image_width);
+            prop("og:image:height", &self.og_image_height);
+            prop("og:image:alt", &self.og_image_alt);
         }
         let mut twitter = String::new();
         if !self.twitter_card.is_empty() {
@@ -598,7 +644,7 @@ impl PageSeo {
                 if !value.trim().is_empty() {
                     twitter.push_str(&format!(
                         "<meta name=\"{name}\" content=\"{}\">\n",
-                        escape_html(value.trim())
+                        escape_attr(value.trim())
                     ));
                 }
             };
@@ -630,6 +676,52 @@ pub struct Request<'a> {
     pub post_type: &'a str,
     /// The page number of a list from page 2 (else 0): `Page 2` is added to a title.
     pub paged: u32,
+}
+
+/// The text of an attribute, escaped as WordPress's `esc_attr` does: `&`, `<`, `>`, `"` and `'`
+/// are escaped, except a character reference that is already there (`&amp;`, `&#039;`, `&#x27;`),
+/// which is kept (`_wp_specialchars` with `double_encode` off).
+pub(crate) fn escape_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(c) = rest.chars().next() {
+        if c == '&' {
+            if let Some(len) = character_reference(rest) {
+                out.push_str(&rest[..len]);
+                rest = &rest[len..];
+                continue;
+            }
+        }
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#039;"),
+            other => out.push(other),
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The length of the character reference at the start of `text`, if it is one: `&name;` with
+/// two to eight letters and up to two digits, `&#digits;` or `&#xhex;`.
+fn character_reference(text: &str) -> Option<usize> {
+    let body = text.strip_prefix('&')?;
+    let end = body.find(';')?;
+    let name = &body[..end];
+    let valid = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+    } else if let Some(digits) = name.strip_prefix('#') {
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    } else {
+        let letters = name.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+        (2..=8).contains(&letters)
+            && name.len() - letters <= 2
+            && name[letters..].chars().all(|c| c.is_ascii_digit())
+    };
+    valid.then_some(end + 2)
 }
 
 /// An address made absolute: `/uploads/x.png` gets the site's address, the rest is kept.
@@ -708,6 +800,14 @@ pub async fn build(db: &Database, request: &Request<'_>) -> Result<PageSeo, Erro
         description,
         ..PageSeo::default()
     };
+    if request.kind == Kind::Search {
+        seo.robots = if titles.search_noindex {
+            vec!["noindex".to_owned()]
+        } else {
+            Vec::new()
+        };
+        return Ok(seo);
+    }
     if request.kind == Kind::Bare {
         return Ok(seo);
     }
@@ -728,7 +828,6 @@ pub async fn build(db: &Database, request: &Request<'_>) -> Result<PageSeo, Erro
     for (key, directive) in [
         (ROBOTS_INDEX, "noindex"),
         (ROBOTS_FOLLOW, "nofollow"),
-        (ROBOTS_ARCHIVE, "noarchive"),
         (ROBOTS_SNIPPET, "nosnippet"),
         (ROBOTS_IMAGEINDEX, "noimageindex"),
     ] {
@@ -772,33 +871,133 @@ pub async fn build(db: &Database, request: &Request<'_>) -> Result<PageSeo, Erro
     };
     seo.og_title = first(expand(&text(FB_TITLE)), &page_title);
     seo.og_description = first(expand(&text(FB_DESC)), &seo.description);
-    let picked = attachment_url(
-        db,
-        request.home,
-        stored.get(FB_IMG_ID).and_then(as_id).unwrap_or(0),
-    )
-    .await?;
-    let image = [
-        picked,
-        absolute(request.home, &text(FB_IMG)),
-        request.ctx.image.clone(),
-        absolute(request.home, &titles.og_image),
-    ]
-    .into_iter()
-    .find(|u| !u.is_empty())
-    .unwrap_or_default();
+    let picked_id = stored.get(FB_IMG_ID).and_then(as_id).unwrap_or(0);
+    let picked = attachment_url(db, request.home, picked_id).await?;
+    let (image, attachment) = if picked.is_empty() {
+        let image = [
+            absolute(request.home, &text(FB_IMG)),
+            request.ctx.image.clone(),
+            absolute(request.home, &titles.og_image),
+        ]
+        .into_iter()
+        .find(|u| !u.is_empty())
+        .unwrap_or_default();
+        let attachment = if image.is_empty() {
+            None
+        } else {
+            attachment_for_url(db, request.home, &image).await?
+        };
+        (image, attachment)
+    } else {
+        let attachment = attachment_of(db, picked_id).await?;
+        (picked, attachment)
+    };
+    // SEOPress prints the secure address on an https site, the size and alt text of an image
+    // that is in the media library.
+    if !image.is_empty() && request.home.starts_with("https://") {
+        seo.og_image_secure_url.clone_from(&image);
+    }
+    if let Some(attachment) = attachment {
+        if let Some(size) = &attachment.metadata {
+            seo.og_image_width = size.width.to_string();
+            seo.og_image_height = size.height.to_string();
+        }
+        seo.og_image_alt = attachment.alt;
+    }
     seo.og_image = image;
 
     seo.twitter_title = first(expand(&text(TWITTER_TITLE)), &seo.og_title);
     seo.twitter_description = first(expand(&text(TWITTER_DESC)), &seo.og_description);
     seo.twitter_image = first(absolute(request.home, &text(TWITTER_IMG)), &seo.og_image);
-    seo.twitter_card = if seo.twitter_image.is_empty() {
-        "summary"
-    } else {
+    // SEOPress's card follows its image size setting, not the page's image.
+    seo.twitter_card = if titles.twitter_card_size == "large" {
         "summary_large_image"
+    } else {
+        "summary"
     }
     .to_owned();
     Ok(seo)
+}
+
+/// The attachment with this id, when there is one (`None` for an id that is not).
+async fn attachment_of(db: &Database, id: i64) -> Result<Option<Attachment>, Error> {
+    if id <= 0 {
+        return Ok(None);
+    }
+    match crate::media::get_attachment(db, id).await {
+        Ok(found) => Ok(found),
+        Err(crate::media::AttachmentError::Database(e)) => Err(e),
+        Err(e) => {
+            log::warn!("the Open Graph image {id} is unreadable: {e}");
+            Ok(None)
+        }
+    }
+}
+
+/// The attachment whose file is the image at `url`, as SEOPress finds it: the file in the uploads
+/// folder, or the original of a resized copy (`photo-300x200.jpg` is `photo.jpg`).
+async fn attachment_for_url(
+    db: &Database,
+    home: &str,
+    url: &str,
+) -> Result<Option<Attachment>, Error> {
+    let prefix = format!("{home}{}/", crate::rest::media::UPLOADS_PATH);
+    let Some(file) = url.strip_prefix(&prefix) else {
+        return Ok(None);
+    };
+    let mut files = vec![file.to_owned()];
+    files.extend(unsized_file(file));
+    for file in files {
+        // The file is stored as JSON text (`"2026/11/photo.jpg"`); plain text is read too.
+        let stored = json!(file).to_string();
+        let rows: Vec<(i64,)> = raw::fetch_all(
+            db,
+            "SELECT post_id FROM post_meta WHERE meta_key = ? AND (meta_value = ? OR meta_value = ?) \
+             LIMIT 1",
+            &["_wp_attached_file".into(), file.as_str().into(), stored.as_str().into()],
+        )
+        .await?;
+        if let Some((id,)) = rows.first() {
+            return attachment_of(db, *id).await;
+        }
+    }
+    Ok(None)
+}
+
+/// The file a resized copy was made from: `photo-300x200.jpg` gives `photo.jpg`, as SEOPress's
+/// pattern `(-\d*x\d*)(\.\w+)` does. `None` for a name without a size.
+fn unsized_file(file: &str) -> Option<String> {
+    let dot = file.rfind('.')?;
+    let (stem, extension) = file.split_at(dot);
+    let dash = stem.rfind('-')?;
+    let (width, height) = stem[dash + 1..].split_once('x')?;
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    (digits(width) && digits(height)).then(|| format!("{}{extension}", &stem[..dash]))
+}
+
+/// The robots directives SEOPress prints for a page that sets `set` (among `noindex`, `nofollow`,
+/// `noimageindex` and `nosnippet`), in SEOPress's order: the base `index, follow`
+/// when neither `noindex` nor `nofollow` is set (`index` with `nofollow`, `follow` with
+/// `noindex`), then the directives set, then `max-snippet:-1, max-image-preview:large,
+/// max-video-preview:-1` unless the page is `noindex`.
+pub fn robots_directives(set: &[String]) -> Vec<String> {
+    let has = |directive: &str| set.iter().any(|d| d == directive);
+    let mut out = Vec::new();
+    match (has("noindex"), has("nofollow")) {
+        (false, false) => out.push("index, follow".to_owned()),
+        (false, true) => out.push("index".to_owned()),
+        (true, false) => out.push("follow".to_owned()),
+        (true, true) => {}
+    }
+    for directive in ["noindex", "nofollow", "noimageindex", "nosnippet"] {
+        if has(directive) {
+            out.push(directive.to_owned());
+        }
+    }
+    if !has("noindex") {
+        out.push("max-snippet:-1, max-image-preview:large, max-video-preview:-1".to_owned());
+    }
+    out
 }
 
 /// The priority of the head tags: after the robots tag (1), before the styles (8).
@@ -821,16 +1020,19 @@ pub fn register(hooks: &Hooks) {
     hooks.mc_add_filter_as(
         Owner::Frontend,
         MC_ROBOTS,
-        |mut directives: Vec<String>, page: Arc<PageInfo>| async move {
-            let Some(seo) = page.seo.as_ref() else {
+        |directives: Vec<String>, page: Arc<PageInfo>| async move {
+            // SEOPress prints its robots tag on a public site only.
+            if !page.public {
                 return directives;
-            };
-            // The page's directives come first; `nofollow` replaces a `follow`.
-            let mut set = seo.robots.clone();
-            directives.retain(|d| !(set.contains(&"nofollow".to_owned()) && d == "follow"));
-            set.retain(|d| !directives.contains(d));
-            set.extend(directives);
-            set
+            }
+            // A 404 is `noindex`, with the rest of SEOPress's default.
+            if page.is.not_found {
+                return robots_directives(&["noindex".to_owned()]);
+            }
+            match page.seo.as_ref() {
+                Some(seo) => robots_directives(&seo.robots),
+                None => directives,
+            }
         },
         10,
     );
@@ -878,6 +1080,64 @@ mod tests {
         assert!(tags.contains("og:title"));
         assert!(!tags.contains("og:image") && !tags.contains("canonical"));
         assert!(!tags.contains("twitter"));
+    }
+
+    fn robots(set: &[&str]) -> String {
+        let set: Vec<String> = set.iter().map(|d| (*d).to_owned()).collect();
+        robots_directives(&set).join(", ")
+    }
+
+    #[test]
+    fn robots_follow_seopress_when_no_directive_is_set() {
+        assert_eq!(
+            robots(&[]),
+            "index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
+        );
+        assert_eq!(
+            robots(&["nofollow"]),
+            "index, nofollow, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
+        );
+        assert_eq!(robots(&["noindex"]), "follow, noindex");
+        assert_eq!(robots(&["noindex", "nofollow"]), "noindex, nofollow");
+        assert_eq!(
+            robots(&["nosnippet"]),
+            "index, follow, nosnippet, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
+        );
+    }
+
+    #[test]
+    fn robots_with_every_directive_lists_them_in_order() {
+        assert_eq!(
+            robots(&["nosnippet", "noimageindex", "nofollow", "noindex"]),
+            "noindex, nofollow, noimageindex, nosnippet"
+        );
+    }
+
+    #[test]
+    fn attributes_escape_once_and_keep_character_references() {
+        assert_eq!(
+            escape_attr("Term <OG> & \"T\" 'x'"),
+            "Term &lt;OG&gt; &amp; &quot;T&quot; &#039;x&#039;"
+        );
+        // A reference already there is kept, as esc_attr keeps it.
+        assert_eq!(
+            escape_attr("a &amp; b &#039; &#x27; &lt;"),
+            "a &amp; b &#039; &#x27; &lt;"
+        );
+        // What is not a reference is escaped.
+        assert_eq!(
+            escape_attr("&amp &1; &; &#x;"),
+            "&amp;amp &amp;1; &amp;; &amp;#x;"
+        );
+    }
+
+    #[test]
+    fn og_titles_are_cleaned_and_other_fields_only_trimmed() {
+        assert_eq!(
+            stored_text(FB_TITLE, " <b>Share</b> & \"x\" &amp; 50% "),
+            "Share & \"x\" &amp; 50%"
+        );
+        assert_eq!(stored_text(DESCRIPTION, " <b>kept</b> "), "<b>kept</b>");
     }
 
     #[test]

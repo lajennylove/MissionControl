@@ -289,9 +289,10 @@ async fn a_search_renders_with_the_search_template() {
     assert!(!body.contains("Boats are slow"), "{body}");
 }
 
-/// `blog_public` (Settings > Reading, "Discourage search engines"), as WordPress's `wp_robots`
-/// prints it in `wp_head`: a public site allows large image previews and keeps search results
-/// out of the index; a discouraged one asks for `noindex, nofollow` on every page.
+/// `blog_public` (Settings > Reading, "Discourage search engines"), in `wp_head`: a public site
+/// prints SEOPress's default robots tag on a page with no directive (index, follow, and the
+/// snippet and image limits), keeps search results out of the index as WordPress does, and a
+/// discouraged one asks for `noindex, nofollow` on every page.
 #[rocket::async_test]
 async fn the_robots_meta_tag_follows_blog_public() {
     let site = Site::new().await;
@@ -303,21 +304,17 @@ async fn the_robots_meta_tag_follows_blog_public() {
     };
 
     // No option yet reads as public, as Settings > Reading shows it.
+    let default = "<meta name='robots' content='index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1' />";
     let (_, home) = get(&client, "/").await;
-    assert_eq!(
-        robots(&home),
-        "<meta name='robots' content='max-image-preview:large' />"
-    );
+    assert_eq!(robots(&home), default);
     site.option("blog_public", json!(1)).await;
     let (_, post) = get(&client, "/rockets/").await;
-    assert_eq!(
-        robots(&post),
-        "<meta name='robots' content='max-image-preview:large' />"
-    );
+    assert_eq!(robots(&post), default);
+    // Search results are noindex by SEOPress's default (SEO > Titles and metas).
     let (_, search) = get(&client, "/?s=rockets").await;
     assert_eq!(
         robots(&search),
-        "<meta name='robots' content='noindex, follow, max-image-preview:large' />"
+        "<meta name='robots' content='follow, noindex' />"
     );
     // In the head, before the theme's styles.
     assert!(post.find("<meta name='robots'").unwrap() < post.find("</head>").unwrap());

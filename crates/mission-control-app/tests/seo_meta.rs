@@ -15,8 +15,9 @@ use mission_control_core::content::{
     NewTerm, Taxonomy, Term, get_option, get_post_meta, get_term_meta, set_post_meta, set_term_meta,
 };
 use mission_control_core::seo::meta::{
-    CANONICAL, DESCRIPTION, FB_DESC, FB_IMG, FB_TITLE, PRIMARY_CAT, ROBOTS_FOLLOW, ROBOTS_INDEX,
-    TITLE, TWITTER_DESC, TWITTER_IMG, TWITTER_TITLE,
+    CANONICAL, DESCRIPTION, FB_DESC, FB_IMG, FB_TITLE, OPTION, PRIMARY_CAT, ROBOTS_FOLLOW,
+    ROBOTS_IMAGEINDEX, ROBOTS_INDEX, ROBOTS_SNIPPET, TITLE, TWITTER_DESC, TWITTER_IMG,
+    TWITTER_TITLE,
 };
 use rocket::http::Status;
 use seo_support::{Site, get, head_of};
@@ -131,14 +132,14 @@ async fn twitter_card_tags_print() {
     let (_, body) = get(&client, "/rocket-day/").await;
     let head = head_of(&body);
     for tag in [
-        "<meta name=\"twitter:card\" content=\"summary_large_image\">",
+        "<meta name=\"twitter:card\" content=\"summary\">",
         "<meta name=\"twitter:title\" content=\"Tweet title\">",
         "<meta name=\"twitter:description\" content=\"Tweet description\">",
         "<meta name=\"twitter:image\" content=\"https://example.test/img/tw.png\">",
     ] {
         assert!(head.contains(tag), "{tag}\n{head}");
     }
-    // Without an image the card is the small one, and the tags fall back to the page's own.
+    // Without an image the tags fall back to the page's own.
     let (_, body) = get(&client, "/plain/").await;
     let head = head_of(&body);
     assert!(
@@ -197,26 +198,243 @@ async fn noindex_prints_the_robots_meta_and_no_directive_prints_none_of_them() {
 
     let (_, body) = get(&client, "/hidden/").await;
     let head = head_of(&body);
-    // One robots tag: the page's directives, then WordPress's own.
+    // One robots tag: the page's directives, as SEOPress prints them (`nofollow` with `noindex`
+    // leaves nothing else).
     assert_eq!(head.matches("name='robots'").count(), 1, "{head}");
     assert!(
-        head.contains(
-            "<meta name='robots' content='noindex, nofollow, max-image-preview:large' />"
-        ),
+        head.contains("<meta name='robots' content='noindex, nofollow' />"),
         "{head}"
     );
+    // No directive set: SEOPress's default, index and follow with the snippet and image limits.
     let (_, body) = get(&client, "/visible/").await;
     let head = head_of(&body);
     assert_eq!(head.matches("name='robots'").count(), 1, "{head}");
-    for directive in [
-        "noindex",
-        "nofollow",
-        "noarchive",
-        "nosnippet",
-        "noimageindex",
+    assert!(
+        head.contains(
+            "<meta name='robots' content='index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1' />"
+        ),
+        "{head}"
+    );
+    assert!(!head.contains("noarchive"), "{head}");
+    assert!(!head.contains("nosnippet"), "{head}");
+    assert!(!head.contains("noimageindex"), "{head}");
+}
+
+#[rocket::async_test]
+async fn every_robots_directive_prints_in_seopress_order() {
+    let site = Site::new().await;
+    let post = site.post("post", "All set", "all-set", 7).await;
+    for key in [
+        ROBOTS_INDEX,
+        ROBOTS_FOLLOW,
+        ROBOTS_SNIPPET,
+        ROBOTS_IMAGEINDEX,
     ] {
-        assert!(!head.contains(directive), "{directive}\n{head}");
+        meta(&site, post.id, key, json!(true)).await;
     }
+    // A noarchive saved by an older version is not a directive SEOPress sends.
+    meta(&site, post.id, "_seopress_robots_archive", json!(true)).await;
+    let client = site.client(Vec::new()).await;
+    let (_, body) = get(&client, "/all-set/").await;
+    let head = head_of(&body);
+    assert_eq!(head.matches("name='robots'").count(), 1, "{head}");
+    assert!(
+        head.contains(
+            "<meta name='robots' content='noindex, nofollow, noimageindex, nosnippet' />"
+        ),
+        "{head}"
+    );
+    assert!(!head.contains("noarchive"), "{head}");
+}
+
+/// SEO > Titles and metas: the search results' noindex (SEOPress's
+/// `seopress_titles_archives_search_title_noindex`), on by default as SEOPress's install sets it.
+/// Off, a search result has SEOPress's default robots.
+#[rocket::async_test]
+async fn search_results_follow_the_noindex_setting() {
+    let site = Site::new().await;
+    let client = site.client(Vec::new()).await;
+    let default = "<meta name='robots' content='follow, noindex' />";
+    let (_, body) = get(&client, "/?s=rockets").await;
+    assert!(head_of(&body).contains(default), "{}", head_of(&body));
+
+    site.option(OPTION, json!({"search_noindex": false})).await;
+    let (_, body) = get(&client, "/?s=rockets").await;
+    let head = head_of(&body);
+    assert!(
+        head.contains(
+            "<meta name='robots' content='index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1' />"
+        ),
+        "{head}"
+    );
+
+    site.option(OPTION, json!({"search_noindex": true})).await;
+    let (_, body) = get(&client, "/?s=rockets").await;
+    assert!(head_of(&body).contains(default), "{}", head_of(&body));
+}
+
+/// SEO > Titles and metas: the X / Twitter card's image size (SEOPress: `default` is `summary`,
+/// `large` is `summary_large_image`); `summary` when the option is not set.
+#[rocket::async_test]
+async fn the_twitter_card_follows_the_image_size_setting() {
+    let site = Site::new().await;
+    site.post("post", "Plain", "plain", 8).await;
+    let client = site.client(Vec::new()).await;
+    let card = |body: &str| {
+        let head = head_of(body);
+        let start = head.find("<meta name=\"twitter:card\"").expect("a card");
+        head[start..start + head[start..].find('>').unwrap() + 1].to_owned()
+    };
+    let (_, body) = get(&client, "/plain/").await;
+    assert_eq!(
+        card(&body),
+        "<meta name=\"twitter:card\" content=\"summary\">"
+    );
+
+    site.option(OPTION, json!({"twitter_card_size": "large"}))
+        .await;
+    let (_, body) = get(&client, "/plain/").await;
+    assert_eq!(
+        card(&body),
+        "<meta name=\"twitter:card\" content=\"summary_large_image\">"
+    );
+
+    site.option(OPTION, json!({"twitter_card_size": "default"}))
+        .await;
+    let (_, body) = get(&client, "/plain/").await;
+    assert_eq!(
+        card(&body),
+        "<meta name=\"twitter:card\" content=\"summary\">"
+    );
+}
+
+/// SEOPress prints `follow, noindex` on a 404, and none of its social tags.
+#[rocket::async_test]
+async fn a_not_found_page_prints_follow_and_noindex() {
+    let site = Site::new().await;
+    let client = site.client(Vec::new()).await;
+    let (status, body) = get(&client, "/no-such-page/").await;
+    assert_eq!(status, Status::NotFound, "{body}");
+    let head = head_of(&body);
+    assert_eq!(head.matches("name='robots'").count(), 1, "{head}");
+    assert!(
+        head.contains("<meta name='robots' content='follow, noindex' />"),
+        "{head}"
+    );
+    assert!(!head.contains("og:image"), "{head}");
+    assert!(!head.contains("twitter:card"), "{head}");
+}
+
+/// SEOPress's card is `summary` by default whether or not the page has an image.
+#[rocket::async_test]
+async fn the_twitter_card_is_summary_with_or_without_a_featured_image() {
+    let site = Site::new().await;
+    site.post("post", "No image", "no-image", 7).await;
+    let featured = site.post("post", "Featured", "featured", 8).await;
+    let photo = site.image("2026/11/photo.jpg", 1200, 630, "A photo").await;
+    meta(&site, featured.id, "_thumbnail_id", json!(photo)).await;
+    let client = site.client(Vec::new()).await;
+
+    for slug in ["no-image", "featured"] {
+        let (status, body) = get(&client, &format!("/{slug}/")).await;
+        assert_eq!(status, Status::Ok, "{slug}\n{body}");
+        let head = head_of(&body);
+        assert!(
+            head.contains("<meta name=\"twitter:card\" content=\"summary\">"),
+            "{slug}\n{head}"
+        );
+        assert!(!head.contains("summary_large_image"), "{slug}\n{head}");
+    }
+    let (_, body) = get(&client, "/featured/").await;
+    let head = head_of(&body);
+    assert!(
+        head.contains(
+            "<meta property=\"og:image\" content=\"https://example.test/mc-content/uploads/2026/11/photo.jpg\">"
+        ),
+        "{head}"
+    );
+}
+
+/// SEOPress prints the image's size and alt text when the image is in the media library, and the
+/// secure address on https; an image from elsewhere has only its address.
+#[rocket::async_test]
+async fn the_open_graph_image_prints_its_size_and_alt_when_the_library_has_it() {
+    let site = Site::new().await;
+    let library = site.post("post", "Library", "library", 7).await;
+    let outside = site.post("post", "Outside", "outside", 8).await;
+    site.image("2026/11/photo.jpg", 1200, 630, "A photo").await;
+    meta(
+        &site,
+        library.id,
+        FB_IMG,
+        json!("https://example.test/mc-content/uploads/2026/11/photo.jpg"),
+    )
+    .await;
+    meta(
+        &site,
+        outside.id,
+        FB_IMG,
+        json!("https://cdn.example.org/elsewhere.png"),
+    )
+    .await;
+    let client = site.client(Vec::new()).await;
+
+    let (_, body) = get(&client, "/library/").await;
+    let head = head_of(&body);
+    for tag in [
+        "<meta property=\"og:image\" content=\"https://example.test/mc-content/uploads/2026/11/photo.jpg\">",
+        "<meta property=\"og:image:secure_url\" content=\"https://example.test/mc-content/uploads/2026/11/photo.jpg\">",
+        "<meta property=\"og:image:width\" content=\"1200\">",
+        "<meta property=\"og:image:height\" content=\"630\">",
+        "<meta property=\"og:image:alt\" content=\"A photo\">",
+    ] {
+        assert!(head.contains(tag), "{tag}\n{head}");
+    }
+
+    let (_, body) = get(&client, "/outside/").await;
+    let head = head_of(&body);
+    assert!(
+        head.contains(
+            "<meta property=\"og:image\" content=\"https://cdn.example.org/elsewhere.png\">"
+        ),
+        "{head}"
+    );
+    assert!(
+        head.contains(
+            "<meta property=\"og:image:secure_url\" content=\"https://cdn.example.org/elsewhere.png\">"
+        ),
+        "{head}"
+    );
+    assert!(!head.contains("og:image:width"), "{head}");
+    assert!(!head.contains("og:image:height"), "{head}");
+    assert!(!head.contains("og:image:alt"), "{head}");
+}
+
+/// A term's Open Graph title keeps its text as a post's does and is escaped once, on output.
+#[rocket::async_test]
+async fn a_term_og_title_keeps_its_text_and_is_escaped_once() {
+    let site = Site::new().await;
+    let news = Term::create(site.db(), &Taxonomy::CATEGORY, NewTerm::new("News"))
+        .await
+        .unwrap();
+    set_term_meta(
+        site.db(),
+        news.term_id,
+        FB_TITLE,
+        &json!("Term <OG> & \"T\""),
+    )
+    .await
+    .unwrap();
+    let client = site.client(Vec::new()).await;
+    let (status, body) = get(&client, "/category/news/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let head = head_of(&body);
+    assert!(
+        head.contains(
+            "<meta property=\"og:title\" content=\"Term &lt;OG&gt; &amp; &quot;T&quot;\">"
+        ),
+        "{head}"
+    );
 }
 
 #[rocket::async_test]
@@ -421,7 +639,6 @@ fn the_fields_save_and_reload_in_both_admin_themes() {
             "canonical",
             "noindex",
             "nofollow",
-            "noarchive",
             "nosnippet",
             "noimageindex",
             "og_title",
@@ -476,7 +693,7 @@ fn the_fields_save_and_reload_in_both_admin_themes() {
                 ("field_mc_seo_description", "Saved description"),
                 ("field_mc_seo_canonical", "https://example.test/canon/"),
                 ("field_mc_seo_noindex", "1"),
-                ("field_mc_seo_og_title", "Saved OG title"),
+                ("field_mc_seo_og_title", "Saved <b>OG</b> title"),
                 ("field_mc_seo_og_image", "https://example.test/og.png"),
                 ("field_mc_seo_twitter_description", "Saved tweet"),
             ],
