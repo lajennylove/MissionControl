@@ -403,8 +403,8 @@ pub const DENIED_HOOKS: &[&str] = &[
     "password_change_email",
     "email_change_email",
     // Users as they are written (passwords, roles).
-    "user_register",
-    "profile_update",
+    "mc_user_register",
+    "mc_profile_update",
     "mc_pre_insert_user_data",
     "insert_user_meta",
     // Switches for security checks: allowed HTML, protocols, CSS, uploads and redirects.
@@ -519,6 +519,8 @@ pub const HOOK_ALIASES: &[(&str, &str)] = &[
         "wp_new_user_notification_email_admin",
         "mc_new_user_notification_email_admin",
     ),
+    ("user_register", "mc_user_register"),
+    ("profile_update", "mc_profile_update"),
     ("wp_pre_insert_user_data", "mc_pre_insert_user_data"),
     ("wp_kses_allowed_html", "mc_kses_allowed_html"),
     ("wp_check_filetype_and_ext", "mc_check_filetype_and_ext"),

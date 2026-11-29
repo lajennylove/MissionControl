@@ -626,6 +626,14 @@ fn hook_aliases_map_a_wordpress_name_to_its_mc_name() {
     assert!(is_denied_hook("wp_login") && is_denied_hook("mc_login"));
     assert!(is_denied_hook("wp_mail") && is_denied_hook("pre_wp_mail"));
     assert!(!is_denied_hook("wp_head"));
+    // The user hooks keep their denial under the WordPress and the `mc_` names.
+    for (wordpress, mc) in [
+        ("user_register", "mc_user_register"),
+        ("profile_update", "mc_profile_update"),
+    ] {
+        assert_eq!(resolve_hook_alias(wordpress), mc);
+        assert!(is_denied_hook(wordpress) && is_denied_hook(mc), "{mc}");
+    }
 }
 
 /// A denied WordPress name stays denied through the alias table, and its `mc_` name is denied.
