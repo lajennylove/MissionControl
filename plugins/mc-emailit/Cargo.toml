@@ -1,0 +1,16 @@
+[package]
+name = "mc-emailit"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+# Built on its own, as a WebAssembly component (wasm32-wasip2), not as part of Mission
+# Control's workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
