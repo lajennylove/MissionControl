@@ -183,12 +183,15 @@
       details.appendChild(el('p', 'mc-avatar-label', 'Avatar'));
     }
     var facts = el('dl', 'mc-grid-facts');
-    var fact = function (label, value) {
-      if (value === undefined || value === null || value === '') {
+    // `always` keeps the row when the value is empty: WordPress's attachment details show the
+    // Alternative Text, Caption and Description fields whether or not they are filled.
+    var fact = function (label, value, always) {
+      var empty = value === undefined || value === null || value === '';
+      if (empty && !always) {
         return;
       }
       facts.appendChild(el('dt', null, label));
-      facts.appendChild(el('dd', null, value));
+      facts.appendChild(el('dd', null, empty ? '' : value));
     };
     fact('Uploaded on', item.dateFormatted);
     fact('Uploaded by', item.authorName);
@@ -199,10 +202,10 @@
     if (full && full.width && full.height) {
       fact('Dimensions', full.width + ' by ' + full.height + ' pixels');
     }
-    fact('Title', item.title);
-    fact('Alternative Text', item.alt);
-    fact('Caption', item.caption);
-    fact('Description', item.description);
+    fact('Title', item.title, true);
+    fact('Alternative Text', item.alt, true);
+    fact('Caption', item.caption, true);
+    fact('Description', item.description, true);
     details.appendChild(facts);
     var url = el('input', 'mc-grid-url');
     url.type = 'text';
