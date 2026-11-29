@@ -79,9 +79,21 @@ fn the_settings_are_checked_then_saved_as_options() {
         assert!(!html.contains("MAIL_PASSWORD"));
         // With a user name, the password is named (its value is never shown).
         let t = token(&client).await;
-        post(&client, "/mc-admin/mail/settings", &[("_token", &t), ("MAIL_MAILER", "smtp"), ("MAIL_USERNAME", "ada")]).await;
+        post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_USERNAME", "ada"),
+            ],
+        )
+        .await;
         let (_, html) = get(&client, "/mc-admin/mail").await;
-        assert!(html.contains("MAIL_PASSWORD"), "a user name needs the password");
+        assert!(
+            html.contains("MAIL_PASSWORD"),
+            "a user name needs the password"
+        );
     });
 }
 
@@ -222,5 +234,33 @@ fn the_setup_wizard_saves_each_step_and_moves_on() {
                 .unwrap()
                 .is_none()
         );
+    });
+}
+
+#[test]
+fn diagnostics_asks_for_the_smtp_password_only_with_a_user_name() {
+    run("mail_diagnostics", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+            ],
+        )
+        .await;
+        let (status, html) = get(&client, "/mc-admin/mail?view=diagnostics").await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Diagnostics"));
+        assert!(
+            !html.contains("MAIL_PASSWORD"),
+            "no user name: no password check"
+        );
+        // The From check passes and the mailer check passes.
+        assert!(html.contains("A mailer is named"));
     });
 }
