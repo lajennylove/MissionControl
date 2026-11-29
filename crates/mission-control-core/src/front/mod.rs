@@ -10,12 +10,18 @@
 //! }
 //! ```
 
+mod helpers;
 mod render;
 mod route;
 
+pub use helpers::{
+    DEFAULT_TITLE_SEPARATOR, HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class,
+    mc_body_open, mc_document_title, mc_footer, mc_head, mc_post_class, mc_the_content,
+    mc_the_excerpt, mc_the_title,
+};
 pub(crate) use render::trim_excerpt;
 pub use render::{
-    ActiveThemeError, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,
+    ActiveThemeError, Conditionals, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,
     load_active_theme, site_address,
 };
 pub use route::{
