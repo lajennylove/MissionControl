@@ -292,6 +292,28 @@ impl UserLookup for ByEmail {
     }
 }
 
+/// Looks a user up as WordPress's `wp_authenticate_application_password` does: a name with an
+/// `@` is an email address (`users.email`), any other is a login (`users.name`, WordPress's
+/// `user_login`). Without it only an email address signed in.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ByLogin;
+
+impl UserLookup for ByLogin {
+    async fn user_id(
+        &self,
+        db: &Database,
+        username: &str,
+    ) -> Result<Option<i64>, orbit_orm::Error> {
+        let sql = if username.contains('@') {
+            "SELECT id FROM users WHERE email = ?"
+        } else {
+            "SELECT id FROM users WHERE name = ?"
+        };
+        let row: Option<(i64,)> = raw::fetch_optional(db, sql, &[username.into()]).await?;
+        Ok(row.map(|(id,)| id))
+    }
+}
+
 /// Creates an application password named `name` for the user, as WordPress's
 /// `create_new_application_password`, and returns the password, shown this once, with its row.
 ///
