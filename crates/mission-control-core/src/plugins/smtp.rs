@@ -255,14 +255,52 @@ pub fn data(message: &MailMessage, from: &str) -> Result<Vec<u8>, String> {
     }
     let text = message.text.as_deref().filter(|s| !s.is_empty());
     let html = message.html.as_deref().filter(|s| !s.is_empty());
+    if message.attachments.is_empty() {
+        write_body(&mut lines, text, html)?;
+    } else {
+        let boundary = format!("mc-mixed-{}", uuid::Uuid::new_v4().simple());
+        lines.push(format!(
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\""
+        ));
+        lines.push(String::new());
+        lines.push(format!("--{boundary}"));
+        write_body(&mut lines, text, html)?;
+        for attachment in &message.attachments {
+            lines.push(format!("--{boundary}"));
+            let name = quoted(&attachment.name);
+            lines.push(format!(
+                "Content-Type: {}; name=\"{name}\"",
+                attachment.content_type
+            ));
+            lines.push("Content-Transfer-Encoding: base64".to_owned());
+            lines.push(format!(
+                "Content-Disposition: attachment; filename=\"{name}\""
+            ));
+            lines.push(String::new());
+            for chunk in attachment.data.as_bytes().chunks(76) {
+                lines.push(String::from_utf8_lossy(chunk).into_owned());
+            }
+        }
+        lines.push(format!("--{boundary}--"));
+    }
+    let mut out = String::new();
+    for line in &lines {
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    Ok(out.into_bytes())
+}
+
+/// The message body: one part, or `multipart/alternative` for both text and HTML.
+fn write_body(
+    lines: &mut Vec<String>,
+    text: Option<&str>,
+    html: Option<&str>,
+) -> Result<(), String> {
     match (text, html) {
         (None, None) => return Err("the message has no body".to_owned()),
-        (Some(t), None) => {
-            push_part(&mut lines, "text/plain", t);
-        }
-        (None, Some(h)) => {
-            push_part(&mut lines, "text/html", h);
-        }
+        (Some(t), None) => push_part(lines, "text/plain", t),
+        (None, Some(h)) => push_part(lines, "text/html", h),
         (Some(t), Some(h)) => {
             let boundary = format!("mc-{}", uuid::Uuid::new_v4().simple());
             lines.push(format!(
@@ -271,17 +309,21 @@ pub fn data(message: &MailMessage, from: &str) -> Result<Vec<u8>, String> {
             lines.push(String::new());
             for (kind, body) in [("text/plain", t), ("text/html", h)] {
                 lines.push(format!("--{boundary}"));
-                push_part(&mut lines, kind, body);
+                push_part(lines, kind, body);
             }
             lines.push(format!("--{boundary}--"));
         }
     }
-    let mut out = String::new();
-    for line in &lines {
-        out.push_str(line);
-        out.push_str("\r\n");
-    }
-    Ok(out.into_bytes())
+    Ok(())
+}
+
+/// A header value's quoted-string content: `"` and `\\` escaped, line breaks removed.
+fn quoted(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
 }
 
 /// The part's headers and base64 body, as lines (the caller's blank line before the body is
@@ -690,5 +732,39 @@ mod tests {
         assert!(auth_line_has("250-AUTH PLAIN LOGIN", "LOGIN"));
         assert!(!auth_line_has("250-AUTH PLAIN", "LOGIN"));
         assert!(!auth_line_has("250-SIZE 100", "PLAIN"));
+    }
+}
+
+#[cfg(test)]
+mod attachment_mime_tests {
+    use super::*;
+    use crate::mail::{MailAttachment, MailMessage};
+
+    #[test]
+    fn an_attachment_makes_the_message_mixed_with_the_body_first() {
+        let mut message = MailMessage::text("ada@example.test", "Report", "See attached.");
+        message.from = Some("noreply@example.test".into());
+        message.attachments = vec![MailAttachment {
+            name: "say \"hi\".txt".into(),
+            content_type: "text/plain".into(),
+            data: STANDARD.encode(b"hello file"),
+        }];
+        let bytes = data(&message, "noreply@example.test").unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("Content-Type: multipart/mixed; boundary="));
+        assert!(text.contains("Content-Disposition: attachment; filename=\"say \\\"hi\\\".txt\""));
+        assert!(text.contains(&STANDARD.encode(b"hello file")));
+        let body_at = text.find("text/plain").unwrap();
+        let file_at = text.find("Content-Disposition: attachment").unwrap();
+        assert!(body_at < file_at, "the body comes before the attachment");
+        assert!(text.trim_end().ends_with("--"));
+    }
+
+    #[test]
+    fn a_message_without_attachments_keeps_its_single_body() {
+        let mut message = MailMessage::text("ada@example.test", "Plain", "Only text.");
+        message.from = Some("noreply@example.test".into());
+        let text = String::from_utf8(data(&message, "noreply@example.test").unwrap()).unwrap();
+        assert!(!text.contains("multipart/mixed"));
     }
 }

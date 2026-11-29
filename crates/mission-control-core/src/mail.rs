@@ -24,6 +24,10 @@
 //! [`MC_MAIL`] here: it runs before the transport.
 
 use std::fmt;
+use std::path::Path;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +72,121 @@ pub struct MailMessage {
     pub html: Option<String>,
     /// Further headers, `(name, value)`, as WordPress's `$headers`.
     pub headers: Vec<(String, String)>,
+    /// Files sent with the message (see [`MailAttachment::from_file`]).
+    #[serde(default)]
+    pub attachments: Vec<MailAttachment>,
+}
+
+/// The most attachments of one message.
+pub const MAX_ATTACHMENTS: usize = 10;
+/// The largest attachment, in bytes (10 MB).
+pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+/// The largest total of a message's attachments, in bytes (25 MB).
+pub const MAX_ATTACHMENTS_BYTES: usize = 25 * 1024 * 1024;
+/// The longest attachment name, in characters.
+pub const MAX_ATTACHMENT_NAME: usize = 200;
+
+/// A file sent with a message. `data` is the file's bytes in base64 (standard, padded), so a
+/// transport sends it as it is and the message stays JSON. The core reads the file, with the
+/// checks of [`MailAttachment::from_file`]; a plugin never reads files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailAttachment {
+    /// The file name the recipient sees: one line, no path.
+    pub name: String,
+    /// The media type, from the file's extension.
+    pub content_type: String,
+    /// The bytes, base64.
+    pub data: String,
+}
+
+impl MailAttachment {
+    /// Reads the file at `path` as an attachment named `name` (or the file's own name). The file
+    /// must lie inside `root` (the uploads folder, after links are resolved), be a regular file
+    /// of at most [`MAX_ATTACHMENT_BYTES`], and have a usable name.
+    ///
+    /// # Errors
+    ///
+    /// [`MailError::Invalid`] with what is wrong; the file's path is not included.
+    pub fn from_file(path: &Path, root: &Path, name: Option<&str>) -> Result<Self, MailError> {
+        let invalid = |why: &str| MailError::Invalid(why.to_owned());
+        let root = root
+            .canonicalize()
+            .map_err(|_| invalid("the attachment folder cannot be read"))?;
+        let file = path
+            .canonicalize()
+            .map_err(|_| invalid("an attachment file cannot be read"))?;
+        if !file.starts_with(&root) {
+            return Err(invalid("an attachment is outside the uploads folder"));
+        }
+        let meta = std::fs::metadata(&file).map_err(|_| invalid("an attachment cannot be read"))?;
+        if !meta.is_file() {
+            return Err(invalid("an attachment is not a file"));
+        }
+        if meta.len() > MAX_ATTACHMENT_BYTES as u64 {
+            return Err(invalid("an attachment is larger than 10 MB"));
+        }
+        let bytes = std::fs::read(&file).map_err(|_| invalid("an attachment cannot be read"))?;
+        let default_name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = clean_attachment_name(name.unwrap_or(&default_name))?;
+        Ok(Self {
+            content_type: content_type_of(&name).to_owned(),
+            name,
+            data: STANDARD.encode(bytes),
+        })
+    }
+
+    /// The decoded size in bytes, or `None` when `data` is not base64.
+    pub fn size(&self) -> Option<usize> {
+        STANDARD.decode(&self.data).ok().map(|b| b.len())
+    }
+}
+
+/// A file name the recipient sees: trimmed, not empty, at most [`MAX_ATTACHMENT_NAME`]
+/// characters, one line, and no path separators.
+///
+/// # Errors
+///
+/// [`MailError::Invalid`] when the name is not usable.
+pub fn clean_attachment_name(name: &str) -> Result<String, MailError> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(MailError::Invalid("an attachment has no name".into()));
+    }
+    if name.chars().count() > MAX_ATTACHMENT_NAME {
+        return Err(MailError::Invalid("an attachment name is too long".into()));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || c == '/' || c == '\\')
+    {
+        return Err(MailError::Invalid(
+            "an attachment name has a line break or a path separator".into(),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// The media type of a file name, from its extension; `application/octet-stream` when unknown.
+pub fn content_type_of(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("txt") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("html" | "htm") => "text/html",
+        Some("json") => "application/json",
+        Some("zip") => "application/zip",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
 }
 
 impl MailMessage {
@@ -137,6 +256,23 @@ impl MailMessage {
             && self.html.as_deref().is_none_or(str::is_empty)
         {
             return invalid("the message has no body");
+        }
+        if self.attachments.len() > MAX_ATTACHMENTS {
+            return invalid("the message has too many attachments");
+        }
+        let mut total = 0usize;
+        for attachment in &self.attachments {
+            clean_attachment_name(&attachment.name)?;
+            let Some(size) = attachment.size() else {
+                return invalid("an attachment's data is not base64");
+            };
+            if size > MAX_ATTACHMENT_BYTES {
+                return invalid("an attachment is larger than 10 MB");
+            }
+            total += size;
+        }
+        if total > MAX_ATTACHMENTS_BYTES {
+            return invalid("the attachments are larger than 25 MB together");
         }
         Ok(())
     }
@@ -208,5 +344,74 @@ pub async fn mc_send_mail(hooks: &Hooks, message: MailMessage) -> Result<String,
             error: Some(why), ..
         } if !why.is_empty() => Err(MailError::Failed(why)),
         _ => Err(MailError::NoTransport),
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    fn folder(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mc-t49-attach-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_inside_the_root_is_read_with_its_name_and_type() {
+        let root = folder("inside");
+        let file = root.join("report.pdf");
+        std::fs::write(&file, b"%PDF-49").unwrap();
+        let a = MailAttachment::from_file(&file, &root, None).unwrap();
+        assert_eq!(a.name, "report.pdf");
+        assert_eq!(a.content_type, "application/pdf");
+        assert_eq!(a.size(), Some(7));
+        let named = MailAttachment::from_file(&file, &root, Some("Q3 report.pdf")).unwrap();
+        assert_eq!(named.name, "Q3 report.pdf");
+    }
+
+    #[test]
+    fn a_file_outside_the_root_is_refused_even_through_a_link() {
+        let root = folder("root");
+        let outside = folder("outside");
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, b"x").unwrap();
+        let err = MailAttachment::from_file(&secret, &root, None).unwrap_err();
+        assert!(err.to_string().contains("outside the uploads folder"));
+        #[cfg(unix)]
+        {
+            let link = root.join("link.txt");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert!(MailAttachment::from_file(&link, &root, None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_path_or_a_line_break_is_refused() {
+        assert!(clean_attachment_name("../etc/passwd").is_err());
+        assert!(clean_attachment_name("a\r\nBcc: x").is_err());
+        assert!(clean_attachment_name("  ").is_err());
+        assert!(clean_attachment_name(&"x".repeat(201)).is_err());
+        assert_eq!(clean_attachment_name(" ok.txt ").unwrap(), "ok.txt");
+    }
+
+    #[test]
+    fn a_message_checks_its_attachments() {
+        let mut m = MailMessage::text("a@example.test", "Hi", "t");
+        m.attachments = vec![MailAttachment {
+            name: "a.txt".into(),
+            content_type: "text/plain".into(),
+            data: "not base64!".into(),
+        }];
+        assert!(m.validate().unwrap_err().to_string().contains("base64"));
+        m.attachments = (0..=MAX_ATTACHMENTS)
+            .map(|i| MailAttachment {
+                name: format!("{i}.txt"),
+                content_type: "text/plain".into(),
+                data: STANDARD.encode(b"x"),
+            })
+            .collect();
+        assert!(m.validate().unwrap_err().to_string().contains("too many"));
     }
 }
