@@ -45,7 +45,7 @@ use orbit_orm::Database;
 
 use crate::config::Environment;
 use crate::rest::RestError;
-use crate::users::app_password::{self, BasicAuthError, ByEmail};
+use crate::users::app_password::{self, BasicAuthError, ByLogin};
 use crate::users::{UserCaps, UserRoles};
 
 /// The longest `Authorization` header tried, in bytes. Credentials are a user name of at most
@@ -178,7 +178,7 @@ pub async fn authenticate(
     }
     let ip = request.ip.map(|ip| ip.to_string());
     let item =
-        match app_password::authenticate_basic(db, authorization, &ByEmail, ip.as_deref()).await {
+        match app_password::authenticate_basic(db, authorization, &ByLogin, ip.as_deref()).await {
             Ok(item) => item,
             Err(BasicAuthError::Malformed) => return Ok(None),
             Err(e) => return Err(basic_auth_error(&e)),

@@ -25,8 +25,8 @@ pub mod profile;
 pub mod user_roles;
 
 pub use app_password::{
-    AppPasswordError, ApplicationPassword, BasicAuthError, ByEmail, PlainPassword, RandomError,
-    UserLookup,
+    AppPasswordError, ApplicationPassword, BasicAuthError, ByEmail, ByLogin, PlainPassword,
+    RandomError, UserLookup,
 };
 pub use capabilities::{
     ADMINISTRATOR, AUTHOR, CONTRIBUTOR, DO_NOT_ALLOW, EDITOR, EXIST, Role, SUBSCRIBER, UserCaps,

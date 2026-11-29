@@ -824,7 +824,26 @@ async fn refusal(request: &Request<'_>) -> Option<AdminRefusal> {
     // so a refusal there has WordPress's message, and the edit form and its save of a post in
     // the trash, which `post` refuses with 409 and its own message.
     let edit = matches!(screen, PostScreen::Edit(_) | PostScreen::Update(_));
-    if slug != media::ATTACHMENT && !edit && !matches!(screen, PostScreen::New | PostScreen::Create)
+    // The list's row actions on a post: Trash, Restore and Delete Permanently
+    // (`/<id>/actions/<name>`). A user without `delete_post` on the post is refused with the
+    // message `post` gives for that action (403), not answered 404 as a post outside their list.
+    let row_action = match (request.method(), rest.as_slice()) {
+        (Method::Post, [id, "actions", name]) => id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .and_then(|id| match *name {
+                "trash" => Some((id, Refusal::TrashPost)),
+                "untrash" => Some((id, Refusal::RestorePost)),
+                "delete" => Some((id, Refusal::DeletePost)),
+                _ => None,
+            }),
+        _ => None,
+    };
+    if slug != media::ATTACHMENT
+        && !edit
+        && row_action.is_none()
+        && !matches!(screen, PostScreen::New | PostScreen::Create)
     {
         return None;
     }
@@ -856,6 +875,15 @@ async fn refusal(request: &Request<'_>) -> Option<AdminRefusal> {
         )
     {
         return None;
+    }
+    if let Some((id, message)) = row_action {
+        return match authorize_post_screen(&db, &caps, &def, PostScreen::Delete(id)).await {
+            Ok(refused) => refused.map(|_| AdminRefusal::Refused(message)),
+            Err(e) => {
+                log::error!("Could not check the admin request {screen:?} on `{slug}`: {e}");
+                Some(AdminRefusal::Failed)
+            }
+        };
     }
     match authorize_post_screen(&db, &caps, &def, screen).await {
         // The other refusals of a post type's form are the policy's (403, or 404 for a post
