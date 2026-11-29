@@ -1,5 +1,5 @@
-//! Feed link tags and custom RSS options (SEOPress PRO feature 20, task MC-T17b): the Atom, RDF
-//! and RSS 0.92 feeds are served like the RSS 2.0 feed, with their own content types and the same
+//! Feed link tags and custom RSS options (SEOPress PRO feature 20, task MC-T17b): the Atom and RDF
+//! feeds are served like the RSS 2.0 feed (RSS 0.92 is a 301 to it, as in WordPress), with their own content types and the same
 //! items; `mc_head` prints the `<link rel="alternate">` tags; the number of items and the text or
 //! excerpt in each follow the feed options, which SEO > RSS feeds edits in both admin themes.
 
@@ -138,18 +138,36 @@ async fn atom_rdf_and_rss_092_have_the_items_of_the_rss2_feed() {
     assert!(rdf.contains("<rdf:li rdf:resource=\"https://example.test/one/\"/>"));
     assert!(rdf.contains("<dc:date>2026-03-03T08:05:09Z</dc:date>"));
 
-    let (status, kind, rss) = fetch(&client, "/feed/rss/").await;
-    assert_eq!(status, Status::Ok, "{rss}");
-    assert_eq!(kind, "application/rss+xml; charset=UTF-8");
-    assert!(rss.contains("<rss version=\"0.92\">"), "{rss}");
-    assert_eq!(rss2_links(&rss), expected);
-    assert!(!rss.contains("content:encoded"));
+    // WordPress does not serve RSS 0.92: `/feed/rss/` and `?feed=rss` are a 301 to `/feed/`.
+    for uri in ["/feed/rss/", "/?feed=rss", "/feed/rss"] {
+        let response = client.get(uri).dispatch().await;
+        assert_eq!(response.status(), Status::MovedPermanently, "{uri}");
+        assert_eq!(
+            response.headers().get_one("Location"),
+            Some("https://example.test/feed/"),
+            "{uri}"
+        );
+    }
+    // Under a post, with another query variable kept; RSS 2.0 (`rss2`) is still served.
+    let response = client.get("/one/feed/rss/?x=1").dispatch().await;
+    assert_eq!(response.status(), Status::MovedPermanently);
+    assert_eq!(
+        response.headers().get_one("Location"),
+        Some("https://example.test/one/feed/?x=1")
+    );
+    let response = client.get("/?feed=rss&x=1").dispatch().await;
+    assert_eq!(
+        response.headers().get_one("Location"),
+        Some("https://example.test/feed/?x=1")
+    );
+    let (status, _, body) = fetch(&client, "/feed/rss2/").await;
+    assert_eq!(status, Status::Ok);
+    assert!(body.contains("<rss version=\"2.0\""), "{body}");
 
-    // The same by query string, and under a category.
+    // The same by query string.
     for (uri, marker) in [
         ("/?feed=atom", "<feed"),
         ("/?feed=rdf", "<rdf:RDF"),
-        ("/?feed=rss", "<rss version=\"0.92\">"),
         ("/feed/feed/", "<rss version=\"2.0\""),
     ] {
         let (status, _, body) = fetch(&client, uri).await;
@@ -219,7 +237,6 @@ async fn the_feed_options_set_the_items_and_their_text() {
         ("/feed/", "<item>"),
         ("/feed/atom/", "<entry>"),
         ("/feed/rdf/", "<item rdf:about"),
-        ("/feed/rss/", "<item>"),
     ] {
         let (_, _, body) = fetch(&client, uri).await;
         assert_eq!(body.matches(tag).count(), 2, "{uri}: {body}");

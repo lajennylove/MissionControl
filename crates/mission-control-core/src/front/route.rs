@@ -443,7 +443,52 @@ pub async fn resolve_with_archives(
         return Ok(Resolved::NotFound);
     };
     vars.overlay(query);
-    router.query(&vars).await
+    let resolved = router.query(&vars).await?;
+    Ok(rss_to_default_feed(structure, path, &vars, resolved))
+}
+
+/// WordPress does not serve RSS 0.92: `redirect_canonical` sends `?feed=rss` and `/feed/rss/`
+/// (`canonical.php`: `'rss' === $feed` gives the format `rss2`, which is the default feed, so
+/// `feed/`) to the feed's own address with a 301, the other query variables kept. Under plain
+/// permalinks the address is `?feed=rss2` (`get_feed_link`).
+fn rss_to_default_feed(
+    structure: &PermalinkStructure,
+    path: &str,
+    vars: &Vars,
+    resolved: Resolved,
+) -> Resolved {
+    if vars.feed != Some(FeedFormat::Rss) || !matches!(resolved, Resolved::Feed { .. }) {
+        return resolved;
+    }
+    let mut base = path.trim_end_matches('/');
+    if let Some(head) = base.strip_suffix("/rss") {
+        base = head.strip_suffix("/feed").unwrap_or(head);
+    }
+    let rest = vars.query.without(&["feed"]);
+    let (path, query) = if structure.is_plain() {
+        let path = if base.is_empty() { "/" } else { base };
+        let query = if rest.is_empty() {
+            "feed=rss2".to_owned()
+        } else {
+            format!("feed=rss2&{rest}")
+        };
+        (path.to_owned(), query)
+    } else {
+        let feed = if structure.uses_trailing_slash() {
+            "feed/"
+        } else {
+            "feed"
+        };
+        (format!("{base}/{feed}"), rest)
+    };
+    Resolved::Redirect {
+        location: if query.is_empty() {
+            path
+        } else {
+            format!("{path}?{query}")
+        },
+        status: 301,
+    }
 }
 
 /// The trailing slash of `redirect_canonical`: under pretty permalinks, a found request whose
