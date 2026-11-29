@@ -388,7 +388,11 @@ pub(crate) async fn mount_panel(
     }
     // The post type screens read the acting user's capabilities as the REST API does: the app's
     // roles provider and kses limiter (Task A1).
-    let access = Access::new(Arc::clone(&user_roles), kses.clone().unwrap_or_default());
+    let mut access = Access::new(Arc::clone(&user_roles), kses.clone().unwrap_or_default());
+    // `mc_save_post` after a save from the post screens.
+    if let Some(hooks) = rocket.state::<Arc<mission_control_core::hooks::Hooks>>() {
+        access = access.with_hooks(Arc::clone(hooks));
+    }
     // The Categories and Tags screens, before the post types, so a post type cannot take their
     // slugs.
     let (terms, refused_terms) = register_term_resources(&access);
