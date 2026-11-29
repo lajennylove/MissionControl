@@ -40,6 +40,7 @@ pub const DATABASE_URL_VAR: &str = "MC_TEST_DATABASE_URL";
 pub const CORE_TABLES: &[&str] = &[
     "not_found_logs",
     "redirects",
+    "mail_log",
     "plugin_migrations",
     "field_group_locations",
     "field_groups",

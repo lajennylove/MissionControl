@@ -1,0 +1,322 @@
+//! MC-T49 (phases d to f): the Mail screens at `/mc-admin/mail`. Who may open them, the settings
+//! form (a bad value refused, a good one saved as an option), the test email (logged), the
+//! secondary pages, and the OAuth redirect. No mail leaves the test: with no transport the test
+//! email is refused and logged.
+
+mod admin_support;
+
+use admin_support::{get, location, post, run, sign_in, token, user};
+
+use mission_control_core::content::{get_option, set_option};
+use mission_control_core::mail_log::recent;
+use rocket::http::Status;
+use serde_json::json;
+
+#[test]
+fn the_mail_page_is_for_managers_of_options_only() {
+    run("mail_access", |client, db| async move {
+        let (_, email) = user(&db, "bob", "subscriber").await;
+        sign_in(&client, &email).await;
+        let (status, _) = get(&client, "/mc-admin/mail").await;
+        assert_ne!(
+            status,
+            Status::Ok,
+            "a subscriber does not get the Mail page"
+        );
+    });
+}
+
+#[test]
+fn the_settings_are_checked_then_saved_as_options() {
+    run("mail_settings", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let (status, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(status, Status::Ok);
+        assert!(
+            html.contains("mc-mail"),
+            "the Mail sections are drawn into the admin page"
+        );
+        assert!(html.contains("Save the mail settings"));
+        assert!(html.contains("Connect Gmail"));
+        let t = token(&client).await;
+
+        // A value the plugin would refuse is not saved.
+        let bad = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_PORT", "submission"),
+            ],
+        )
+        .await;
+        assert!(location(&bad).contains("settings_error"));
+        assert!(get_option(&db, "MAIL_PORT").await.unwrap().is_none());
+
+        let ok = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+                ("MAIL_HOST", "smtp.example.test"),
+                ("MAIL_PORT", "587"),
+                ("MAIL_ENCRYPTION", "tls"),
+            ],
+        )
+        .await;
+        assert!(location(&ok).contains("saved"));
+        assert_eq!(
+            get_option(&db, "MAIL_HOST").await.unwrap(),
+            Some(json!("smtp.example.test"))
+        );
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(html.contains("smtp.example.test"));
+        // SMTP with no user name needs no password: the secret is not asked for.
+        assert!(!html.contains("MAIL_PASSWORD"));
+        // With a user name, the password is named (its value is never shown).
+        let t = token(&client).await;
+        post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_USERNAME", "ada"),
+            ],
+        )
+        .await;
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(
+            html.contains("MAIL_PASSWORD"),
+            "a user name needs the password"
+        );
+    });
+}
+
+#[test]
+fn a_test_email_with_no_transport_is_refused_and_logged() {
+    run("mail_test", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        let sent = post(
+            &client,
+            "/mc-admin/mail/test",
+            &[("_token", &t), ("to", "ann@example.test")],
+        )
+        .await;
+        assert!(location(&sent).contains("test_failed"));
+        let rows = recent(&db, 10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "failed");
+        assert_eq!(rows[0].recipients, "ann@example.test");
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(html.contains("ann@example.test"));
+    });
+}
+
+#[test]
+fn the_secondary_pages_open_for_a_manager() {
+    run("mail_pages", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for view in ["setup", "diagnostics", "tester", "health", "connectivity"] {
+            let path = format!("/mc-admin/mail?view={view}");
+            let (status, html) = get(&client, &path).await;
+            assert_eq!(status, Status::Ok, "{path}");
+            assert!(html.contains("mc-mail"), "{path}");
+        }
+    });
+}
+
+#[test]
+fn connecting_gmail_needs_a_client_id_then_sends_the_admin_to_google() {
+    run("mail_oauth", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        // No client id yet: the connection is refused with the setting's name.
+        let (status, html) = get(&client, "/mc-admin/mail/oauth/gmail/redirect").await;
+        assert_eq!(status, Status::InternalServerError);
+        assert!(html.contains("GMAIL_CLIENT_ID"));
+        set_option(&db, "GMAIL_CLIENT_ID", &json!("client-49.apps"))
+            .await
+            .unwrap();
+        set_option(&db, "siteurl", &json!("https://site.test"))
+            .await
+            .unwrap();
+        let response = client
+            .get("/mc-admin/mail/oauth/gmail/redirect")
+            .dispatch()
+            .await;
+        let to = location(&response);
+        assert!(to.starts_with("https://accounts.google.com/"), "{to}");
+        assert!(
+            to.contains("client_id=client%2D49.apps") || to.contains("client_id=client-49.apps")
+        );
+        assert!(
+            get_option(&db, "MAIL_OAUTH_STATE_GMAIL")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // A callback with no matching state is refused, and the state is not reused.
+        let (status, _) = get(
+            &client,
+            "/mc-admin/mail/oauth/gmail/callback?code=c49&state=wrong",
+        )
+        .await;
+        assert_eq!(status, Status::InternalServerError);
+    });
+}
+
+#[test]
+fn the_mail_tester_scores_the_message_from_local_checks() {
+    run("mail_tester", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        let sent = post(
+            &client,
+            "/mc-admin/mail/tester",
+            &[("_token", &t), ("to", "checker@example.test")],
+        )
+        .await;
+        assert!(location(&sent).contains("view=tester"));
+        let (status, html) = get(&client, "/mc-admin/mail?view=tester").await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Score:"), "{html}");
+        // No transport is active in the test: the attempt is refused and logged.
+        assert_eq!(recent(&db, 10).await.unwrap()[0].status, "failed");
+    });
+}
+
+#[test]
+fn the_setup_wizard_saves_each_step_and_moves_on() {
+    run("mail_wizard", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let (status, html) = get(&client, "/mc-admin/mail?view=setup").await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Step 1 of 5"), "{html}");
+        let t = token(&client).await;
+        let step1 = post(
+            &client,
+            "/mc-admin/mail/wizard",
+            &[("_token", &t), ("step", "1"), ("MAIL_MAILER", "mailgun")],
+        )
+        .await;
+        assert!(location(&step1).contains("step=2"));
+        assert_eq!(
+            get_option(&db, "MAIL_MAILER").await.unwrap(),
+            Some(json!("mailgun"))
+        );
+        let step2 = post(
+            &client,
+            "/mc-admin/mail/wizard",
+            &[
+                ("_token", &t),
+                ("step", "2"),
+                ("MAIL_FROM_ADDRESS", "not-an-address"),
+            ],
+        )
+        .await;
+        assert!(
+            location(&step2).contains("settings_error"),
+            "a bad address is refused"
+        );
+        assert!(
+            get_option(&db, "MAIL_FROM_ADDRESS")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn diagnostics_asks_for_the_smtp_password_only_with_a_user_name() {
+    run("mail_diagnostics", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+            ],
+        )
+        .await;
+        let (status, html) = get(&client, "/mc-admin/mail?view=diagnostics").await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Diagnostics"));
+        assert!(
+            !html.contains("MAIL_PASSWORD"),
+            "no user name: no password check"
+        );
+        // The From check passes and the mailer check passes.
+        assert!(html.contains("A mailer is named"));
+    });
+}
+
+#[test]
+fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
+    run("mail_key", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        let saved = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "emailit"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+                ("EMAILIT_API_KEY", "em_fake_key_WXYZ"),
+            ],
+        )
+        .await;
+        assert!(location(&saved).contains("saved"), "{}", location(&saved));
+        // The database holds the sealed value, not the key.
+        let stored = get_option(&db, "EMAILIT_API_KEY").await.unwrap().unwrap();
+        let stored = stored.as_str().unwrap().to_owned();
+        assert!(stored.starts_with("enc:v1:"));
+        assert!(!stored.contains("em_fake_key"));
+        // The page shows the last four characters, and never the key.
+        let (status, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(status, Status::Ok);
+        assert!(
+            html.contains("WXYZ"),
+            "the masked value shows the last four"
+        );
+        assert!(!html.contains("em_fake_key"), "the key is never shown");
+        // The key field is empty on reload: an empty value keeps what is saved.
+        let kept = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "emailit"),
+                ("EMAILIT_API_KEY", ""),
+            ],
+        )
+        .await;
+        assert!(location(&kept).contains("saved"));
+        assert_eq!(
+            get_option(&db, "EMAILIT_API_KEY")
+                .await
+                .unwrap()
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            stored,
+            "an empty field keeps the saved key"
+        );
+    });
+}

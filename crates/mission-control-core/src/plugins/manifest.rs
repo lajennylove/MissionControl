@@ -14,6 +14,8 @@
 //! author_uri = "https://acme.example" # Author URI
 //! permissions = ["hooks", "read-content", "http"]
 //! hosts = ["api.acme.example", "*.cdn.acme.example", "hooks.acme.example:8443"]
+//! env = ["ACME_API_KEY"]              # with the `env` permission: the variables it may read
+//! settings_url = "/mc-admin/acme"     # the plugin's own settings screen, linked on Plugins
 //! ```
 //!
 //! Keys are spelled as in `theme.toml`: `license` (Cargo's and WordPress's spelling; `licence` is
@@ -98,6 +100,15 @@ pub const MAX_REQUIRES_LEN: usize = 64;
 /// The most entries in `hosts`.
 pub const MAX_HOSTS: usize = 64;
 
+/// The most entries in `env`.
+pub const MAX_ENV: usize = 32;
+
+/// The most entries in `settings` (round 6: the mail plugin's settings and secrets are 34 names).
+pub const MAX_SETTINGS: usize = 64;
+
+/// The longest name in `env`, in bytes.
+pub const MAX_ENV_NAME_LEN: usize = 64;
+
 /// The longest value repeated in an error message, in characters.
 const MAX_SHOWN: usize = 64;
 
@@ -135,6 +146,16 @@ pub struct Manifest {
     /// The hosts the plugin may send HTTP requests to, in the order written. Not empty exactly
     /// when [`Permission::Http`] is granted.
     pub hosts: Vec<HostPattern>,
+    /// The environment variables the plugin may read with `env-get`, in the order written. Not
+    /// empty exactly when [`Permission::Env`] is granted.
+    pub env: Vec<String>,
+    /// The site settings the plugin may read with `config-get`, in the order written: the names
+    /// the site saves (non-secret). Not empty exactly when [`Permission::Settings`] is granted.
+    pub settings: Vec<String>,
+    /// The address of the plugin's own settings screen (`settings_url`), `/mc-admin/<name>` with
+    /// a name of lowercase letters, digits, `-` and `_`, which the Plugins screen links as
+    /// "Settings".
+    pub settings_url: Option<String>,
 }
 
 /// Something a plugin may do, from design section 4.2. The site owner sees the list when
@@ -178,11 +199,19 @@ pub enum Permission {
     Http,
     /// `data-files`: store files in the plugin's own data folder.
     DataFiles,
+    /// `env`: read the environment variables listed in `env`, and only those.
+    Env,
+    /// `smtp`: send mail through an SMTP server, any server (the `smtp-send` import).
+    Smtp,
+    /// `settings`: read the non-secret settings the site saves (the names listed in `settings`),
+    /// and the environment variables named in `env`, through `config-get`. A value is returned
+    /// only for a name the manifest lists; a secret stays in the environment (MC-T49).
+    Settings,
 }
 
 impl Permission {
     /// Every permission, in the order of design section 4.2.
-    pub const ALL: [Permission; 10] = [
+    pub const ALL: [Permission; 13] = [
         Permission::Hooks,
         Permission::ReadContent,
         Permission::WriteContent,
@@ -193,6 +222,9 @@ impl Permission {
         Permission::Shortcodes,
         Permission::Http,
         Permission::DataFiles,
+        Permission::Env,
+        Permission::Smtp,
+        Permission::Settings,
     ];
 
     /// The permission's name in the manifest, such as `read-content`.
@@ -208,6 +240,9 @@ impl Permission {
             Permission::Shortcodes => "shortcodes",
             Permission::Http => "http",
             Permission::DataFiles => "data-files",
+            Permission::Env => "env",
+            Permission::Smtp => "smtp",
+            Permission::Settings => "settings",
         }
     }
 
@@ -229,6 +264,11 @@ impl Permission {
             Permission::Shortcodes => "Add shortcodes.",
             Permission::Http => "Connect to the web sites listed below.",
             Permission::DataFiles => "Store files in its own data folder.",
+            Permission::Env => "Read the environment variables listed below.",
+            Permission::Smtp => "Send mail through an SMTP server.",
+            Permission::Settings => {
+                "Read the settings the site saves, and the environment values listed below."
+            }
         }
     }
 }
@@ -486,6 +526,26 @@ pub enum ManifestError {
     HostsWithoutHttp,
     /// `permissions` grants `http`, but `hosts` is empty.
     HttpWithoutHosts,
+    /// An `env` entry is not a variable name (uppercase letters, digits and `_`, starting with a
+    /// letter), or is listed twice, or `env` has more than [`MAX_ENV`] entries.
+    InvalidEnv {
+        /// The entry, escaped.
+        name: String,
+    },
+    /// `env` lists variables, but `permissions` does not grant `env`.
+    EnvWithoutPermission,
+    /// `permissions` grants `env`, but `env` is empty.
+    EnvPermissionWithoutNames,
+    /// A `settings` entry is not a setting name (uppercase letters, digits and `_`), or is listed
+    /// twice, or `settings` has more than [`MAX_ENV`] entries.
+    InvalidSettings {
+        /// The entry, escaped.
+        name: String,
+    },
+    /// `settings` lists names, but `permissions` does not grant `settings`.
+    SettingsWithoutPermission,
+    /// `permissions` grants `settings`, but `settings` is empty.
+    SettingsPermissionWithoutNames,
     /// The plugin's `requires` is newer than this host's plugin API version.
     Incompatible {
         /// The oldest plugin API version the plugin works with.
@@ -574,6 +634,32 @@ impl fmt::Display for ManifestError {
                 "`permissions` has `http`, but `hosts` is empty. List the hosts the plugin \
                  connects to in `hosts`.",
             ),
+            ManifestError::InvalidEnv { name } => write!(
+                f,
+                "The entry `{name}` in `env` is not valid: use an uppercase variable name such as \
+                 `ACME_API_KEY`, listed once, with at most {MAX_ENV} entries."
+            ),
+            ManifestError::EnvWithoutPermission => f.write_str(
+                "`env` lists variables, but `permissions` does not have `env`. Add `env` to \
+                 `permissions`, or remove `env`.",
+            ),
+            ManifestError::InvalidSettings { name } => write!(
+                f,
+                "The entry `{name}` in `settings` is not valid: use an uppercase name such as \
+                 `MAIL_HOST`, listed once, with at most {MAX_SETTINGS} entries."
+            ),
+            ManifestError::SettingsWithoutPermission => f.write_str(
+                "`settings` lists names, but `permissions` does not have `settings`. Add \
+                 `settings` to `permissions`, or remove `settings`.",
+            ),
+            ManifestError::SettingsPermissionWithoutNames => f.write_str(
+                "`permissions` has `settings`, but `settings` is empty. List the names the \
+                 plugin reads in `settings`.",
+            ),
+            ManifestError::EnvPermissionWithoutNames => f.write_str(
+                "`permissions` has `env`, but `env` is empty. List the variables the plugin \
+                 reads in `env`.",
+            ),
             ManifestError::Incompatible { requires, host } => write!(
                 f,
                 "This plugin does not work with this version of Mission Control: it requires \
@@ -603,6 +689,11 @@ struct RawManifest {
     permissions: Vec<String>,
     #[serde(default)]
     hosts: Vec<String>,
+    #[serde(default)]
+    env: Vec<String>,
+    #[serde(default)]
+    settings: Vec<String>,
+    settings_url: Option<String>,
 }
 
 impl Manifest {
@@ -686,6 +777,69 @@ impl Manifest {
             _ => {}
         }
 
+        match (permissions.contains(&Permission::Env), raw.env.is_empty()) {
+            (false, false) => return Err(ManifestError::EnvWithoutPermission),
+            (true, true) => return Err(ManifestError::EnvPermissionWithoutNames),
+            _ => {}
+        }
+        let mut env: Vec<String> = Vec::new();
+        for name in &raw.env {
+            let valid = !name.is_empty()
+                && name.len() <= MAX_ENV_NAME_LEN
+                && name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            if !valid || env.contains(name) || env.len() >= MAX_ENV {
+                return Err(ManifestError::InvalidEnv { name: shown(name) });
+            }
+            env.push(name.clone());
+        }
+        match (
+            permissions.contains(&Permission::Settings),
+            raw.settings.is_empty(),
+        ) {
+            (false, false) => return Err(ManifestError::SettingsWithoutPermission),
+            (true, true) => return Err(ManifestError::SettingsPermissionWithoutNames),
+            _ => {}
+        }
+        let mut settings: Vec<String> = Vec::new();
+        for name in &raw.settings {
+            let valid = !name.is_empty()
+                && name.len() <= MAX_ENV_NAME_LEN
+                && name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            if !valid || settings.contains(name) || settings.len() >= MAX_SETTINGS {
+                return Err(ManifestError::InvalidSettings { name: shown(name) });
+            }
+            settings.push(name.clone());
+        }
+        let settings_url = optional(raw.settings_url)
+            .map(|url| {
+                // One admin screen of its own: `/mc-admin/<name>`. The Plugins screen links it
+                // from a template that encodes the name, so it has no `/` or `?` in it.
+                let valid = url.len() <= MAX_URI_LEN
+                    && url.strip_prefix("/mc-admin/").is_some_and(|name| {
+                        !name.is_empty()
+                            && name.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'-'
+                                    || b == b'_'
+                            })
+                    });
+                if valid {
+                    Ok(url)
+                } else {
+                    Err(ManifestError::InvalidUri {
+                        field: "settings_url",
+                    })
+                }
+            })
+            .transpose()?;
+
         Ok(Manifest {
             slug,
             name,
@@ -699,6 +853,9 @@ impl Manifest {
             author_uri,
             permissions,
             hosts,
+            env,
+            settings,
+            settings_url,
         })
     }
 

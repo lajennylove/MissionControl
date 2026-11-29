@@ -1,0 +1,70 @@
+slug = "mail"
+name = "Mail"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+license_uri = "https://www.gnu.org/licenses/gpl-2.0.html"
+requires = "0.1"
+description = "Sends Mission Control's mail through an SMTP server or an API (Emailit, Gmail, Outlook and twelve others). The mailer, the sender and the connection are set on the Mail settings screen; each API key, SMTP password and OAuth secret is entered there too, stored sealed, and read only at send time."
+plugin_uri = "https://emailit.com"
+author = "Mission Control"
+permissions = ["hooks", "http", "smtp", "settings"]
+hosts = [
+    "api.emailit.com",
+    "api.elasticemail.com",
+    "api.mailgun.net",
+    "api.eu.mailgun.net",
+    "api.mailersend.com",
+    "api.mailjet.com",
+    "mandrillapp.com",
+    "api.postmarkapp.com",
+    "api.resend.com",
+    "api.sendgrid.com",
+    "api.eu.sendgrid.com",
+    "api.sendpulse.com",
+    "api.brevo.com",
+    "api.smtp2go.com",
+    "api.sparkpost.com",
+    "api.eu.sparkpost.com",
+    "oauth2.googleapis.com",
+    "gmail.googleapis.com",
+    "login.microsoftonline.com",
+    "graph.microsoft.com",
+]
+# Settings the admin saves on the Mail settings screen, in the database. The secrets among them are
+# sealed with the site secret; config-get opens one only for the send that needs it.
+settings = [
+    "MAIL_PASSWORD",
+    "EMAILIT_API_KEY",
+    "ELASTICEMAIL_API_KEY",
+    "MAILGUN_SECRET",
+    "MAILERSEND_API_KEY",
+    "MAILJET_API_KEY",
+    "MAILJET_SECRET_KEY",
+    "MANDRILL_SECRET",
+    "POSTMARK_TOKEN",
+    "RESEND_KEY",
+    "SENDGRID_API_KEY",
+    "SENDPULSE_API_KEY",
+    "SENDPULSE_SECRET_KEY",
+    "BREVO_API_KEY",
+    "SMTP2GO_API_KEY",
+    "SPARKPOST_API_KEY",
+    "GMAIL_CLIENT_SECRET",
+    "OUTLOOK_CLIENT_SECRET",
+    "GMAIL_REFRESH_TOKEN",
+    "OUTLOOK_REFRESH_TOKEN",
+    "MAIL_MAILER",
+    "MAIL_FROM_ADDRESS",
+    "MAIL_FROM_NAME",
+    "MAIL_HOST",
+    "MAIL_PORT",
+    "MAIL_ENCRYPTION",
+    "MAIL_USERNAME",
+    "MAIL_AUTH",
+    "MAILGUN_DOMAIN",
+    "MAILGUN_ENDPOINT",
+    "SENDGRID_REGION",
+    "SPARKPOST_REGION",
+    "GMAIL_CLIENT_ID",
+    "OUTLOOK_CLIENT_ID",
+]

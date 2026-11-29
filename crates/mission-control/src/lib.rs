@@ -77,6 +77,7 @@ mod editor;
 mod front;
 mod hooks;
 mod installed;
+pub mod mail;
 mod notices;
 mod rest;
 mod uploads;
@@ -460,6 +461,7 @@ async fn ignite(
         }
         Err(e) => log::error!("The plugins did not all start: {e}"),
     }
+    let rocket = rocket.manage(Arc::clone(&plugins));
     // Plugins register post types and taxonomies in `init`, so discovery lists them too.
     types.register_routes();
     plugins.spawn_recovery();
@@ -496,6 +498,7 @@ async fn ignite(
                 &theme,
                 &config.themes_dir,
                 image_sizes,
+                Arc::clone(&plugins),
             )
             .await
         }
@@ -540,6 +543,5 @@ async fn ignite(
         .manage(front::ThemesDir(config.themes_dir.clone()))
         .manage(db)
         .manage(scheduler)
-        .manage(plugins)
         .manage(Arc::new(frontend)))
 }

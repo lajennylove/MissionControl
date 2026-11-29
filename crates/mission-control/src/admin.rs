@@ -163,8 +163,10 @@ mod avatars;
 mod chrome;
 mod forms;
 mod locks;
+mod mail_screen;
 mod media;
 mod menus;
+mod plugins_screen;
 mod post_tools;
 mod profile;
 mod quick_draft;
@@ -290,11 +292,12 @@ pub(crate) fn admin_mode(config: &Config, _db: &Database) -> AdminMode {
 /// `IGNITE_APP_URL` that is not valid, or no valid `IGNITE_SECRET_KEY` in a release build.
 pub(crate) async fn mount_panel(
     rocket: Rocket<Build>,
-    db: &Database,
+    db: &Arc<Database>,
     registry: Arc<Registry>,
     theme: &Theme,
     themes_dir: &std::path::Path,
     image_sizes: Option<Arc<ImageSizes>>,
+    plugins: Arc<mission_control_core::plugins::Plugins>,
 ) -> Rocket<Build> {
     // The WordPress theme is registered before the panel is built, so a user can choose it.
     wordpress_theme::register();
@@ -325,6 +328,14 @@ pub(crate) async fn mount_panel(
     let mut panel = Ignite::new()
         .mount(ADMIN_PATH)
         .brand_name(BRAND_NAME)
+        // The panel's mail (the password reset) goes through the app's one mail function.
+        .mailer(crate::mail::MailerBridge::new(
+            rocket
+                .state::<Arc<mission_control_core::hooks::Hooks>>()
+                .cloned()
+                .unwrap_or_default(),
+            Arc::clone(db),
+        ))
         .brand_logo(BRAND_LOGO)
         .dark_mode_brand_logo(BRAND_LOGO_DARK)
         .brand_logo_height(BRAND_LOGO_HEIGHT)
@@ -462,6 +473,17 @@ pub(crate) async fn mount_panel(
     for e in refused_appearance {
         log::error!("An Appearance screen is not served by this app: {e}");
     }
+    // The Plugins screen (WordPress's `plugins.php`), in Site at position 65.
+    let plugins_screen = match mission_control_core::admin::register_plugins_resource(
+        plugins,
+        Arc::clone(&user_roles),
+    ) {
+        Ok(slug) => Some(slug),
+        Err(e) => {
+            log::error!("The Plugins screen is not served by this app: {e}");
+            None
+        }
+    };
     let refused = resources.sync();
     for refused in &refused {
         log::warn!("{refused}");
@@ -500,6 +522,16 @@ pub(crate) async fn mount_panel(
     slugs.extend(seo.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(manager_screens.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(appearance.iter().map(|slug| (*slug).to_owned()));
+    slugs.extend(plugins_screen.map(str::to_owned));
+    // The Mail screen (MC-T49): an Ignite resource under Settings; its sections are drawn into it.
+    let mail_screen = match mission_control_core::admin::mail::register_mail_resource() {
+        Ok(slug) => Some(slug),
+        Err(e) => {
+            log::error!("The Mail screen is not served by this app: {e}");
+            None
+        }
+    };
+    slugs.extend(mail_screen.map(str::to_owned));
     slugs.extend(term_screens.registered());
     if menus {
         slugs.push(NAV_MENUS.to_owned());
@@ -515,6 +547,8 @@ pub(crate) async fn mount_panel(
         .manage(quick_draft::QuickDraftNotices::default())
         .attach(menus::MenuBuilderViews)
         .attach(theme_browser::ThemeBrowserViews)
+        .attach(plugins_screen::PluginsViews)
+        .attach(mail_screen::MailViews)
         .attach(forms::FormViews)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
@@ -531,6 +565,8 @@ pub(crate) async fn mount_panel(
         .mount(ADMIN_PATH, seo::routes())
         .mount(ADMIN_PATH, menus::routes())
         .mount(ADMIN_PATH, theme_browser::routes())
+        .mount(ADMIN_PATH, plugins_screen::routes())
+        .mount(ADMIN_PATH, mail_screen::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)
         .mount(ADMIN_PATH, settings_routes())

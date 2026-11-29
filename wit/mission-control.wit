@@ -14,6 +14,9 @@
 /// | `content-read`  | `read-content`   |
 /// | `content-write` | `write-content`  |
 /// | `types`         | `register-types` |
+/// | `http`          | `http`           |
+/// | `env`           | `env`            |
+/// | `smtp`          | `smtp`           |
 ///
 /// One interface goes the other way: a plugin that ships database tables exports
 /// `migrations`, which needs the `migrations` permission (world `plugin-with-migrations`).
@@ -198,6 +201,103 @@ interface types {
     register-field-group: func(definition-json: string) -> result<_, string>;
 }
 
+/// Sending HTTP requests (permission `http`), for a plugin that talks to a service, such as a mail
+/// provider's API. A request may go only to a host the manifest's `hosts` lists (with its port,
+/// when the entry has one), over `https` only; any other request fails with a message. A redirect
+/// is not followed: the plugin gets the 3xx answer. The request and the response body are bounded
+/// by the host, and a request is bounded in time.
+interface http {
+    /// A request (WIT cannot give a type the name of a function in the same interface, so it is
+    /// `request`, not `http-request`). `method` is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `headers` are
+    /// `(name, value)` pairs (`Host`, `Content-Length` and the like are set by the host).
+    record request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<list<u8>>,
+    }
+
+    /// The answer: the status, the headers and the body. A 4xx or 5xx status is an answer, not
+    /// an error.
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    /// Sends `req`. Fails when the method, the URL or a header is not valid, when the host is not
+    /// one the manifest lists, and when the request does not complete.
+    http-request: func(req: request) -> result<response, string>;
+}
+
+/// Reading environment variables (permission `env`), for the secrets a site keeps in its `.env`
+/// (an API key). A plugin reads only the names its manifest's `env` lists; any other name gives
+/// `none`, as does a variable that is not set, so a plugin cannot tell them apart or read the
+/// site's `DATABASE_URL`.
+interface env {
+    /// The value of the variable `name`, or `none`.
+    env-get: func(name: string) -> option<string>;
+}
+
+/// Settings and secrets (permission `settings`). `config-get` returns the value of a name the
+/// manifest lists: a site setting the admin saved (listed under `settings`), read from the
+/// database, or an environment variable (listed under `env`, a secret, never stored). Any other
+/// name returns `none`, so a plugin gets only the values it asked for by name (MC-T49).
+interface config {
+    /// The value of `key`, or `none` when it is not listed or not set.
+    config-get: func(key: string) -> option<string>;
+}
+
+/// Sending mail over SMTP (permission `smtp`), for a mail plugin whose transport is an SMTP
+/// server: any server, on any port. A WebAssembly component has no socket of its own, so the
+/// host speaks SMTP for it, and this is the one host piece of the mail transport (MC-T49).
+///
+/// The password is never in the call: `password-env` names an environment variable, which the
+/// host reads, and only when the manifest's `env` lists it. Any other name, or an unset one, is
+/// refused. AUTH is sent only over TLS (`starttls` or `tls`), or to a loopback address.
+interface smtp {
+    /// How the connection is secured. `none` is plain text; `starttls` upgrades a plain
+    /// connection with STARTTLS (port 587 usually); `tls` is TLS from the first byte (port 465).
+    enum encryption {
+        /// Plain text.
+        none,
+        /// Upgraded with STARTTLS.
+        starttls,
+        /// TLS from the first byte.
+        tls,
+    }
+
+    /// The SMTP authentication mechanism, used when `username` is set.
+    enum auth-mechanism {
+        /// `AUTH PLAIN`.
+        plain,
+        /// `AUTH LOGIN`.
+        login,
+    }
+
+    /// The server and the account to send through.
+    record config {
+        /// The server's host name or address, without a scheme.
+        host: string,
+        /// The port.
+        port: u16,
+        /// How the connection is secured.
+        encryption: encryption,
+        /// The account's user name, if the server needs one.
+        username: option<string>,
+        /// The name of the environment variable that holds the password, if any.
+        password-env: option<string>,
+        /// The mechanism to authenticate with.
+        auth: auth-mechanism,
+    }
+
+    /// Sends the message `message-json` (the mail transport's message: `from`, `to`, `cc`, `bcc`,
+    /// `subject`, `text`, `html`, `headers`) through the server. The envelope sender is the
+    /// address of `from`. Returns the server's reply to the end of the data, which carries the
+    /// queue id on most servers. Fails with a message that never includes the password.
+    smtp-send: func(config: config, message-json: string) -> result<string, string>;
+}
+
 /// What the site calls in the plugin. Every plugin exports it.
 interface handler {
     /// Called each time the site loads the plugin: at every start, and when the owner activates
@@ -293,6 +393,10 @@ world plugin {
     import content-read;
     import content-write;
     import types;
+    import http;
+    import env;
+    import smtp;
+    import config;
 
     export handler;
 }

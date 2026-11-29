@@ -685,12 +685,12 @@ pub(crate) fn escape_attr(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(c) = rest.chars().next() {
-        if c == '&' {
-            if let Some(len) = character_reference(rest) {
-                out.push_str(&rest[..len]);
-                rest = &rest[len..];
-                continue;
-            }
+        if c == '&'
+            && let Some(len) = character_reference(rest)
+        {
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+            continue;
         }
         match c {
             '&' => out.push_str("&amp;"),

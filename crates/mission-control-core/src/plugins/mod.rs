@@ -27,17 +27,19 @@ mod host;
 mod lifecycle;
 mod manifest;
 mod migrations;
+mod smtp;
 
 pub use content::{MAX_META_KEY_BYTES, MAX_POST_FIELD_BYTES};
 pub use host::{
-    DENIED_HOOK_PREFIXES, DENIED_HOOKS, HOOK_ALIASES, HostError, INTERFACES, MAX_COMPONENT_BYTES,
-    MAX_HOOK_NAME_BYTES, MAX_JSON_BYTES, MAX_LOG_MESSAGE_CHARS, MAX_NESTED_PLUGIN_CALLS,
+    DENIED_HOOK_PREFIXES, DENIED_HOOKS, HOOK_ALIASES, HTTP_TIMEOUT, HostError, INTERFACES,
+    MAX_COMPONENT_BYTES, MAX_HOOK_NAME_BYTES, MAX_HTTP_HEADERS, MAX_HTTP_REQUEST_BYTES,
+    MAX_HTTP_RESPONSE_BYTES, MAX_JSON_BYTES, MAX_LOG_MESSAGE_CHARS, MAX_NESTED_PLUGIN_CALLS,
     MAX_PLUGIN_MESSAGE_CHARS, MAX_SUBSCRIPTIONS, MAX_TYPE_DEFINITIONS, MAX_WASM_STACK_BYTES,
-    MIGRATIONS_INTERFACE, PACKAGE, Plugin, PluginHost, PluginLimits, is_denied_hook,
-    resolve_hook_alias, with_current_user,
+    MIGRATIONS_INTERFACE, PACKAGE, Plugin, PluginHost, PluginLimits, check_http_target,
+    is_denied_hook, resolve_hook_alias, with_current_user,
 };
 pub use lifecycle::{
-    ACTIVE_PLUGINS_OPTION, Deleted, InstallError, InstallLimits, LifecycleError,
+    ACTIVE_PLUGINS_OPTION, Deleted, InstallError, InstallLimits, InstalledPlugin, LifecycleError,
     MAX_ACTIVE_PLUGINS, MAX_NOTICE_CHARS, MAX_NOTICES, MAX_ZIP_PATH_BYTES, MAX_ZIP_PATH_DEPTH,
     MODULE_FILE, NOTICES_OPTION, Notice, Plugins,
 };
@@ -50,9 +52,16 @@ pub use migrations::{
     applied_migrations, parse_migrations, plugin_tables, reset_migrations, run_pending_migrations,
 };
 
+pub use smtp::{
+    AuthMechanism, Config as SmtpConfig, Encryption as SmtpEncryption, Probe as SmtpProbe,
+    probe as smtp_probe, probe_with_roots as smtp_probe_with_roots, send as smtp_send,
+    send_with_roots as smtp_send_with_roots,
+};
+
 pub use manifest::{
     GPL_COMPATIBLE_LICENSES, HOST_API_VERSION, HostPattern, MANIFEST_FILE, MAX_DESCRIPTION_LEN,
-    MAX_HOSTS, MAX_MANIFEST_BYTES, MAX_REQUIRES_LEN, MAX_SLUG_LEN, MAX_TEXT_LEN, MAX_URI_LEN,
-    MAX_VERSION_LEN, Manifest, ManifestError, Permission, RESERVED_SLUG_PREFIX, RESERVED_SLUGS,
-    SQLITE_SLUG_PREFIX, WORDPRESS_GPL_SPELLINGS, WORDPRESS_SLUG_PREFIX,
+    MAX_ENV, MAX_ENV_NAME_LEN, MAX_HOSTS, MAX_MANIFEST_BYTES, MAX_REQUIRES_LEN, MAX_SLUG_LEN,
+    MAX_TEXT_LEN, MAX_URI_LEN, MAX_VERSION_LEN, Manifest, ManifestError, Permission,
+    RESERVED_SLUG_PREFIX, RESERVED_SLUGS, SQLITE_SLUG_PREFIX, WORDPRESS_GPL_SPELLINGS,
+    WORDPRESS_SLUG_PREFIX,
 };
