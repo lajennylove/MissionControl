@@ -718,10 +718,14 @@ pub async fn robots_read(
         saved.robots_txt.clone()
     };
     row.insert("robots_txt".into(), json!(robots_txt));
-    row.insert("htaccess_status".into(), json!(services.files.status()));
+    let (rewrites, generated) = robots::site_rules(db).await?;
+    row.insert(
+        "htaccess_status".into(),
+        json!(services.files.status(rewrites)),
+    );
     row.insert(
         "htaccess".into(),
-        json!(robots::htaccess_text(&services.files, &saved.htaccess)),
+        json!(robots::htaccess_text(&saved.htaccess, &generated)),
     );
     Ok(())
 }
@@ -758,19 +762,27 @@ pub async fn robots_save(
                 "The .htaccess rules are too long, or have a null character.",
             )])));
         }
-        // Unchanged text is not a save: the file is not touched.
-        if text != robots::htaccess_text(&services.files, &saved.htaccess) {
-            saved.htaccess = text.clone();
-            rules = Some(text);
-        }
+        // The rules shown are the managed block; text equal to what WordPress would write goes
+        // back to following the site's settings. Every save writes the block (WordPress writes
+        // on each permalink save): a file that already has it is left as it is.
+        let (rewrites, generated) = robots::site_rules(db).await?;
+        saved.htaccess = if text.trim() == generated.trim() {
+            String::new()
+        } else {
+            text.clone()
+        };
+        rules = Some((rewrites, text));
     }
-    if let Some(rules) = rules
-        && let Err(e) = services.files.write(&rules)
-    {
-        return Ok(Err(ValidationError::with_messages([(
-            "htaccess",
-            format!("The file was not written: {e}."),
-        )])));
+    if let Some((rewrites, rules)) = rules {
+        match services.files.write_rules(&rules, rewrites) {
+            Ok(_) => {}
+            Err(e) => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "htaccess",
+                    format!("The file was not written: {e}."),
+                )])));
+            }
+        }
     }
     saved.save(db).await?;
     Ok(Ok(()))

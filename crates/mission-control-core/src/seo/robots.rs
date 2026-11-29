@@ -7,12 +7,15 @@
 //! written, as SEOPress's virtual robots.txt is. Saving the default text, or nothing, goes back
 //! to the default, which keeps following the site's settings.
 //!
-//! **.htaccess** is a text editor over the file at the site's folder ([`SiteFiles`]). The file is
-//! written only when the site runs on Apache (or LiteSpeed, which reads the same file; WordPress's
-//! `$is_apache`) and the folder is writable; otherwise the screen shows the rules and says why
-//! nothing was written. The file's name is fixed and its folder is the site's own, so nothing is
-//! ever written elsewhere. The previous file is kept as `.htaccess.mc-backup`, and the new one is
-//! written to a temporary file and renamed, so a failed write leaves the old one whole.
+//! **.htaccess** is the block of rules Mission Control manages, written as WordPress writes its
+//! own (`save_mod_rewrite_rules`, `insert_with_markers`): between `# BEGIN WordPress` and
+//! `# END WordPress`, the rest of the file untouched, and only when the site runs on Apache (or
+//! LiteSpeed, which reads the same file; `$is_apache`), the file is writable (or, when it is
+//! missing, its folder is and the permalinks need rewrite rules) and the markers are whole.
+//! Otherwise the screen shows the rules and says why nothing was written. The file's name is fixed
+//! and its folder is the site's own, so nothing is ever written elsewhere. The previous file is
+//! kept as `.htaccess.mc-backup`, and the new one is written to a temporary file and renamed, so
+//! a failed write leaves the old one whole.
 //!
 //! The text of both is the option [`OPTION`] ([`Settings`]).
 
@@ -207,76 +210,270 @@ impl SiteFiles {
         fs::metadata(&self.root).is_ok_and(|m| m.is_dir() && !m.permissions().readonly())
     }
 
-    /// What the screen says about the file.
-    pub fn status(&self) -> String {
+    /// Why the rules would not be written, or `None` when they would be: WordPress's
+    /// `save_mod_rewrite_rules` writes only when `got_mod_rewrite()` (Apache), the file exists
+    /// and is writable, or it does not exist, its folder is writable and the permalink structure
+    /// needs rewrite rules (`using_mod_rewrite_permalinks`, `rewrites`); and `insert_with_markers`
+    /// writes nothing when it cannot find the markers whole.
+    pub fn blocker(&self, rewrites: bool) -> Option<String> {
         let path = self.htaccess_path();
         if !self.is_apache() {
-            format!(
+            return Some(format!(
                 "This site does not run on Apache or LiteSpeed (SERVER_SOFTWARE is {}), so \
                  these rules are shown, not written. A file is written to {} on Apache.",
                 self.server_software
                     .as_deref()
                     .map_or("not set".to_owned(), |s| format!("`{s}`")),
                 path.display()
-            )
-        } else if !self.is_writable() {
-            format!(
-                "The folder of {} is not writable, so these rules are shown, not written. \
-                 Make the folder writable, or copy the rules into the file yourself.",
-                path.display()
-            )
-        } else {
-            format!(
-                "The rules are written to {} when you save. The file it replaces is kept as \
-                 .htaccess.mc-backup.",
-                path.display()
-            )
+            ));
         }
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Some(format!(
+                    "{} is a symbolic link, so these rules are shown, not written.",
+                    path.display()
+                ));
+            }
+            if meta.permissions().readonly() || !self.is_writable() {
+                return Some(format!(
+                    "The file {} is not writable, so these rules are shown, not written. \
+                     Make the file and its folder writable, or copy the rules into the file \
+                     yourself.",
+                    path.display()
+                ));
+            }
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            if split_markers(&text).is_none() {
+                return Some(format!(
+                    "The markers in {} are not valid (# BEGIN {MARKER} and # END {MARKER} must \
+                     each appear, in that order), so nothing is written. Fix or remove the \
+                     markers.",
+                    path.display()
+                ));
+            }
+            return None;
+        }
+        if !self.is_writable() {
+            return Some(format!(
+                "The folder of {} is not writable, so these rules are shown, not written. \
+                 Make the folder writable, or copy the rules into a file yourself.",
+                path.display()
+            ));
+        }
+        if !rewrites {
+            return Some(format!(
+                "The permalink structure does not need rewrite rules (plain permalinks), so {} \
+                 is not created and these rules are shown, not written.",
+                path.display()
+            ));
+        }
+        None
     }
 
-    /// Writes `rules` to the file, when the site runs on Apache and the folder is writable.
-    /// `Ok(true)` when it was written, `Ok(false)` when it was not (not Apache, or the folder
-    /// is read-only).
+    /// What the screen says about the file.
+    pub fn status(&self, rewrites: bool) -> String {
+        self.blocker(rewrites).unwrap_or_else(|| {
+            format!(
+                "The rules are written to {} between # BEGIN {MARKER} and # END {MARKER} when \
+                 you save; the rest of the file is kept. The file it replaces is kept as \
+                 .htaccess.mc-backup.",
+                self.htaccess_path().display()
+            )
+        })
+    }
+
+    /// Writes `rules` between the markers of the file (`insert_with_markers`), when
+    /// [`blocker`](Self::blocker) finds nothing in the way. The rest of the file is kept; a file
+    /// that is missing is created. Nothing outside the site's folder is touched: the name is
+    /// fixed and a link in its place is not followed.
     ///
     /// # Errors
     ///
     /// Fails with the file system's error when the write itself fails.
-    pub fn write(&self, rules: &str) -> std::io::Result<bool> {
-        if !self.is_apache() || !self.is_writable() {
-            return Ok(false);
+    pub fn write_rules(&self, rules: &str, rewrites: bool) -> std::io::Result<Outcome> {
+        if let Some(reason) = self.blocker(rewrites) {
+            return Ok(Outcome::Skipped(reason));
+        }
+        // The rules cannot hold a marker of their own: the file would not parse again.
+        if rules
+            .lines()
+            .any(|l| l.contains(&begin_marker()) || l.contains(&end_marker()))
+        {
+            return Ok(Outcome::Skipped(format!(
+                "The rules contain a # BEGIN {MARKER} or # END {MARKER} line, so nothing is \
+                 written."
+            )));
         }
         let path = self.htaccess_path();
-        // Only this file, in this folder: the name is fixed, and a link in its place is not
-        // followed.
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(std::io::Error::other(".htaccess is a symbolic link"));
+        let existing = fs::read_to_string(&path).ok();
+        let Some(data) = insert_with_markers(existing.as_deref().unwrap_or(""), rules) else {
+            return Ok(Outcome::Skipped("The markers are not valid.".to_owned()));
+        };
+        if existing.as_deref() == Some(data.as_str()) {
+            return Ok(Outcome::Unchanged);
         }
-        if path.exists() {
+        if existing.is_some() {
             fs::copy(&path, self.root.join(".htaccess.mc-backup"))?;
         }
         let temporary = self.root.join(".htaccess.mc-new");
         {
             let mut file = fs::File::create(&temporary)?;
-            file.write_all(rules.as_bytes())?;
+            file.write_all(data.as_bytes())?;
             file.sync_all()?;
+        }
+        // The file keeps its permissions; a new one is readable by the web server (0644).
+        if let Ok(meta) = fs::metadata(&path) {
+            let _ = fs::set_permissions(&temporary, meta.permissions());
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644));
+            }
         }
         if let Err(e) = fs::rename(&temporary, &path) {
             let _ = fs::remove_file(&temporary);
             return Err(e);
         }
-        Ok(true)
+        Ok(Outcome::Written)
     }
 }
 
-/// The rules the editor starts with when there is no file and nothing was saved.
-pub const DEFAULT_HTACCESS: &str = "# Add your Apache rules here.\n";
+/// What [`SiteFiles::write_rules`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The block was written.
+    Written,
+    /// The file already had these rules between the markers.
+    Unchanged,
+    /// Nothing was written, for this reason.
+    Skipped(String),
+}
 
-/// The .htaccess text to show: the file's, else what was saved, else [`DEFAULT_HTACCESS`].
-pub fn htaccess_text(files: &SiteFiles, saved: &str) -> String {
-    files
-        .read()
-        .or_else(|| (!saved.trim().is_empty()).then(|| saved.to_owned()))
-        .unwrap_or_else(|| DEFAULT_HTACCESS.to_owned())
+/// The marker WordPress uses in `.htaccess` (`# BEGIN WordPress` and `# END WordPress`).
+pub const MARKER: &str = "WordPress";
+
+fn begin_marker() -> String {
+    format!("# BEGIN {MARKER}")
+}
+
+fn end_marker() -> String {
+    format!("# END {MARKER}")
+}
+
+/// The lines of the managed block's comment (`insert_with_markers`).
+fn instructions() -> Vec<String> {
+    format!(
+        "The directives (lines) between \"BEGIN {MARKER}\" and \"END {MARKER}\" are\n\
+         dynamically generated, and should only be modified via Mission Control.\n\
+         Any changes to the directives between these markers will be overwritten."
+    )
+    .lines()
+    .map(|l| format!("# {l}"))
+    .collect()
+}
+
+/// The lines of `text` (without line ends, and without the empty one a final newline makes).
+fn file_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
+}
+
+/// The lines before the markers, the lines between them and the lines after, or `None` when the
+/// markers are not valid: only one of them, or the end before the beginning. A file with neither
+/// is all "before".
+fn split_markers(text: &str) -> Option<(Vec<&str>, Vec<&str>, Vec<&str>)> {
+    let lines = file_lines(text);
+    let (begin, end) = (begin_marker(), end_marker());
+    let start = lines.iter().position(|l| l.contains(&begin));
+    let stop = lines.iter().position(|l| l.contains(&end));
+    match (start, stop) {
+        (None, None) => Some((lines, Vec::new(), Vec::new())),
+        (Some(a), Some(b)) if a < b => Some((
+            lines[..a].to_vec(),
+            lines[a + 1..b].to_vec(),
+            lines[b + 1..].to_vec(),
+        )),
+        _ => None,
+    }
+}
+
+/// `text` with the block of `rules` between the markers (`insert_with_markers`): replaced when
+/// the markers are there, appended after the rest of the file when they are not. `None` when
+/// the markers in `text` are not valid.
+pub fn insert_with_markers(text: &str, rules: &str) -> Option<String> {
+    let (before, between, after) = split_markers(text)?;
+    let insertion: Vec<String> = instructions()
+        .into_iter()
+        .chain(rules.trim_end_matches('\n').lines().map(str::to_owned))
+        .collect();
+    if between == insertion.iter().map(String::as_str).collect::<Vec<_>>() {
+        return Some(file_lines(text).join("\n") + "\n");
+    }
+    let mut out: Vec<&str> = before;
+    let (begin, end) = (begin_marker(), end_marker());
+    out.push(&begin);
+    out.extend(insertion.iter().map(String::as_str));
+    out.push(&end);
+    out.extend(after);
+    Some(out.join("\n") + "\n")
+}
+
+/// The rules of the site's rewrite block, as `WP_Rewrite::mod_rewrite_rules` writes them: empty
+/// for plain permalinks, otherwise the `mod_rewrite` block that sends what is not a file or a
+/// folder to the front controller. `home_root` is the path of the home address (`/`, or
+/// `/blog/`).
+pub fn mod_rewrite_rules(home_root: &str, structure: &PermalinkStructure) -> String {
+    if structure.is_plain() {
+        return String::new();
+    }
+    let home = format!("{}/", home_root.trim_end_matches('/'));
+    format!(
+        "<IfModule mod_rewrite.c>\n\
+         RewriteEngine On\n\
+         RewriteRule .* - [E=HTTP_AUTHORIZATION:%{{HTTP:Authorization}}]\n\
+         RewriteBase {home}\n\
+         RewriteRule ^index\\.php$ - [L]\n\
+         RewriteCond %{{REQUEST_FILENAME}} !-f\n\
+         RewriteCond %{{REQUEST_FILENAME}} !-d\n\
+         RewriteRule . {home}index.php [L]\n\
+         </IfModule>\n"
+    )
+}
+
+/// The site's `.htaccess` facts from its options: whether the permalink structure needs rewrite
+/// rules (`using_mod_rewrite_permalinks`), and the rules WordPress would write for it.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn site_rules(db: &Database) -> Result<(bool, String), Error> {
+    let structure = text_option(db, "permalink_structure")
+        .await?
+        .parse::<PermalinkStructure>()
+        .unwrap_or_else(|_| PermalinkStructure::plain());
+    let home = text_option(db, "home").await?;
+    let home_root = home
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
+        .unwrap_or("/");
+    let home_root = home_root.split(['?', '#']).next().unwrap_or("/");
+    Ok((
+        !structure.is_plain(),
+        mod_rewrite_rules(home_root, &structure),
+    ))
+}
+
+/// The rules to show: the ones saved, else what WordPress would write for the site.
+pub fn htaccess_text(saved: &str, generated: &str) -> String {
+    if saved.trim().is_empty() {
+        generated.to_owned()
+    } else {
+        saved.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -308,30 +505,25 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_written_only_on_apache_in_a_writable_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let nginx = SiteFiles {
-            root: dir.path().to_path_buf(),
-            server_software: Some("nginx".to_owned()),
-        };
-        assert!(!nginx.write("x\n").unwrap());
-        assert!(!dir.path().join(".htaccess").exists());
-        let apache = SiteFiles {
-            server_software: Some("Apache".to_owned()),
-            ..nginx
-        };
-        assert!(apache.write("first\n").unwrap());
-        assert_eq!(apache.read().as_deref(), Some("first\n"));
-        assert!(apache.write("second\n").unwrap());
-        assert_eq!(apache.read().as_deref(), Some("second\n"));
-        let backup = fs::read_to_string(dir.path().join(".htaccess.mc-backup")).unwrap();
-        assert_eq!(backup, "first\n");
-        assert!(!dir.path().join(".htaccess.mc-new").exists());
-        // A folder that does not exist is not written.
-        let missing = SiteFiles {
-            root: dir.path().join("nope"),
-            server_software: Some("Apache".to_owned()),
-        };
-        assert!(!missing.write("x\n").unwrap());
+    fn the_block_goes_between_the_markers_and_the_rest_is_kept() {
+        let first = insert_with_markers("Options -Indexes\n", "A\nB\n").unwrap();
+        assert!(first.starts_with("Options -Indexes\n# BEGIN WordPress\n# The directives"));
+        assert!(first.ends_with("A\nB\n# END WordPress\n"), "{first}");
+        let again = insert_with_markers(&format!("top\n{first}bottom\n"), "C\n").unwrap();
+        assert!(again.starts_with("top\nOptions -Indexes\n# BEGIN WordPress\n"));
+        assert!(again.ends_with("C\n# END WordPress\nbottom\n"), "{again}");
+        assert!(!again.contains("A\nB"));
+        // Markers that are not whole write nothing.
+        assert!(insert_with_markers("# BEGIN WordPress\nx\n", "A\n").is_none());
+        assert!(insert_with_markers("# END WordPress\n# BEGIN WordPress\n", "A\n").is_none());
+    }
+
+    #[test]
+    fn plain_permalinks_have_no_rules() {
+        assert_eq!(mod_rewrite_rules("/", &PermalinkStructure::plain()), "");
+        let rules = mod_rewrite_rules("/blog/", &PermalinkStructure::post_name());
+        assert!(rules.starts_with("<IfModule mod_rewrite.c>\nRewriteEngine On\n"));
+        assert!(rules.contains("RewriteBase /blog/\n"), "{rules}");
+        assert!(rules.ends_with("RewriteRule . /blog/index.php [L]\n</IfModule>\n"));
     }
 }

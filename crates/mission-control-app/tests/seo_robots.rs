@@ -120,6 +120,10 @@ fn the_screen_saves_robots_txt_and_writes_htaccess_on_apache() {
             set_option(&db, "home", &json!("https://example.test"))
                 .await
                 .unwrap();
+            // Pretty permalinks need rewrite rules, so a missing file is created.
+            set_option(&db, "permalink_structure", &json!("/%postname%/"))
+                .await
+                .unwrap();
             for theme in ["ignite", "wordpress"] {
                 choose_theme(&client, theme).await;
                 let (status, html) = admin_get(&client, "/mc-admin/seo-robots/1/edit").await;
@@ -160,7 +164,11 @@ fn the_screen_saves_robots_txt_and_writes_htaccess_on_apache() {
             assert_eq!(text, "User-agent: *\nDisallow: /private/\n");
             // The file is in the site's folder.
             let written = std::fs::read_to_string(dir.path().join(".htaccess")).unwrap();
-            assert_eq!(written, "Options -Indexes\n");
+            assert!(
+                written.starts_with("# BEGIN WordPress\n# The directives")
+                    && written.ends_with("Options -Indexes\n# END WordPress\n"),
+                "{written}"
+            );
             // The edit form shows both.
             let (_, html) = admin_get(&client, "/mc-admin/seo-robots/1/edit").await;
             assert!(
@@ -192,7 +200,12 @@ fn the_screen_saves_robots_txt_and_writes_htaccess_on_apache() {
             assert_eq!(robots_txt(&client).await.2, default);
             assert_eq!(
                 std::fs::read_to_string(dir.path().join(".htaccess.mc-backup")).unwrap(),
-                "Options -Indexes\n"
+                written
+            );
+            let second = std::fs::read_to_string(dir.path().join(".htaccess")).unwrap();
+            assert!(
+                second.ends_with("Options +Indexes\n# END WordPress\n"),
+                "{second}"
             );
         },
     );
@@ -272,4 +285,142 @@ async fn a_folder_that_cannot_be_written_is_said_so() {
     let (saved, _) = save_and_read(&site, files(&missing, Some("Apache")), "x\n").await;
     assert_eq!(saved, Ok(()));
     assert!(!missing.exists());
+}
+
+/// A site with pretty permalinks, whose rewrite rules are written to `.htaccess`.
+async fn pretty_site() -> Site {
+    let site = Site::new().await;
+    site.option("permalink_structure", json!("/%postname%/"))
+        .await;
+    site
+}
+
+#[rocket::async_test]
+async fn the_block_is_written_between_the_markers_and_other_lines_are_kept() {
+    let site = pretty_site().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".htaccess");
+    std::fs::write(&file, "# mine\nOptions -Indexes\n").unwrap();
+    let (saved, row) = save_and_read(
+        &site,
+        files(dir.path(), Some("Apache/2.4")),
+        "RewriteEngine On\n",
+    )
+    .await;
+    assert_eq!(saved, Ok(()));
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with("# mine\nOptions -Indexes\n# BEGIN WordPress\n"),
+        "{written}"
+    );
+    assert!(
+        written.ends_with("RewriteEngine On\n# END WordPress\n"),
+        "{written}"
+    );
+    assert!(
+        row["htaccess_status"]
+            .as_str()
+            .unwrap()
+            .contains("# BEGIN WordPress")
+    );
+    // A second save replaces the block, and the lines around it stay.
+    std::fs::write(&file, format!("top\n{written}bottom\n")).unwrap();
+    let (saved, _) = save_and_read(
+        &site,
+        files(dir.path(), Some("Apache/2.4")),
+        "RewriteEngine Off\n",
+    )
+    .await;
+    assert_eq!(saved, Ok(()));
+    let again = std::fs::read_to_string(&file).unwrap();
+    assert!(again.starts_with("top\n# mine\nOptions -Indexes\n# BEGIN WordPress\n"));
+    assert!(
+        again.ends_with("RewriteEngine Off\n# END WordPress\nbottom\n"),
+        "{again}"
+    );
+    assert!(!again.contains("RewriteEngine On"));
+}
+
+#[cfg(unix)]
+#[rocket::async_test]
+async fn a_file_that_cannot_be_written_gets_the_message_and_is_not_touched() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = pretty_site().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".htaccess");
+    std::fs::write(&file, "Options -Indexes\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let (saved, row) = save_and_read(
+        &site,
+        files(dir.path(), Some("Apache")),
+        "RewriteEngine On\n",
+    )
+    .await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(saved, Ok(()));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "Options -Indexes\n"
+    );
+    assert!(!dir.path().join(".htaccess.mc-backup").exists());
+    let status = row["htaccess_status"].as_str().unwrap();
+    assert!(
+        status.contains("is not writable") && status.contains("shown, not written"),
+        "{status}"
+    );
+    assert_eq!(row["htaccess"], "RewriteEngine On\n", "the rules are shown");
+}
+
+#[rocket::async_test]
+async fn a_non_apache_server_gets_the_message_and_no_file() {
+    let site = pretty_site().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (saved, row) = save_and_read(
+        &site,
+        files(dir.path(), Some("nginx/1.25.3")),
+        "RewriteEngine On\n",
+    )
+    .await;
+    assert_eq!(saved, Ok(()));
+    assert!(!dir.path().join(".htaccess").exists());
+    let status = row["htaccess_status"].as_str().unwrap();
+    assert!(
+        status.contains("does not run on Apache") && status.contains("`nginx/1.25.3`"),
+        "{status}"
+    );
+}
+
+#[rocket::async_test]
+async fn markers_that_are_not_whole_write_nothing_and_plain_permalinks_create_no_file() {
+    let site = pretty_site().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".htaccess");
+    let broken = "Options -Indexes\n# BEGIN WordPress\nold\n";
+    std::fs::write(&file, broken).unwrap();
+    let (saved, row) = save_and_read(
+        &site,
+        files(dir.path(), Some("Apache")),
+        "RewriteEngine On\n",
+    )
+    .await;
+    assert_eq!(saved, Ok(()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    assert!(row["htaccess_status"].as_str().unwrap().contains("markers"));
+    // Plain permalinks need no rewrite rules: a missing file is not created.
+    // One site per test: a shared database is locked by the site that holds it.
+    site.option("permalink_structure", json!("")).await;
+    let empty = tempfile::tempdir().unwrap();
+    let (_, row) = save_and_read(
+        &site,
+        files(empty.path(), Some("Apache")),
+        "RewriteEngine On\n",
+    )
+    .await;
+    assert!(!empty.path().join(".htaccess").exists());
+    assert!(
+        row["htaccess_status"]
+            .as_str()
+            .unwrap()
+            .contains("plain permalinks")
+    );
 }
