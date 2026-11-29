@@ -628,6 +628,40 @@ fn hook_aliases_map_a_wordpress_name_to_its_mc_name() {
     assert!(!is_denied_hook("wp_head"));
 }
 
+/// A denied WordPress name stays denied through the alias table, and its `mc_` name is denied.
+#[test]
+fn a_denied_wordpress_name_is_denied_under_its_mc_name() {
+    let mut checked = 0;
+    for (wordpress, mc) in HOOK_ALIASES {
+        if DENIED_HOOKS.contains(mc) || is_denied_hook(wordpress) {
+            assert!(is_denied_hook(wordpress), "{wordpress}");
+            assert!(is_denied_hook(mc), "{mc}");
+            assert!(
+                DENIED_HOOKS.contains(mc),
+                "{mc} is listed under its mc_ name"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 20, "{checked}");
+    assert!(is_denied_hook("wp_login") && is_denied_hook("mc_login"));
+}
+
+/// A denied `mc_` name that is the alias of a WordPress name denies that WordPress name too, and
+/// no denied entry is an `mc_` name without a WordPress alias.
+#[test]
+fn a_denied_mc_name_is_denied_under_its_wordpress_name() {
+    for name in DENIED_HOOKS {
+        let aliased: Vec<_> = HOOK_ALIASES.iter().filter(|(_, mc)| mc == name).collect();
+        for (wordpress, _) in &aliased {
+            assert!(is_denied_hook(wordpress), "{wordpress}");
+        }
+        if name.starts_with("mc_") || name.starts_with("pre_mc_") {
+            assert!(!aliased.is_empty(), "{name} has no WordPress alias");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_deactivated_plugin_is_never_called_again_and_cannot_resubscribe() {
     let (_test, hooks, host, _) = setup().await;

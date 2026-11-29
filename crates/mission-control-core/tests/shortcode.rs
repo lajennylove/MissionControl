@@ -313,6 +313,44 @@ fn hostile_input_stays_linear() {
     }
 }
 
+/// Imported content with `[wp_caption]` renders as `[mc_caption]` does (the alias table).
+#[test]
+fn wp_caption_is_an_alias_of_mc_caption() {
+    let s = Arc::new(Shortcodes::new());
+    s.register_core_shortcodes();
+    assert!(s.shortcode_exists("wp_caption"));
+    let img = r#"<img src="/u/a.jpg" alt="x" width="300" height="225" />"#;
+    let body = |tag: &str| {
+        s.do_shortcodes(&format!(
+            r#"[{tag} id="attachment_7" align="aligncenter" width="300"]{img} Boats[/{tag}]"#
+        ))
+    };
+    let mc = body("mc_caption");
+    assert!(mc.contains("<figcaption") && mc.contains("Boats"), "{mc}");
+    assert_eq!(body("wp_caption"), mc);
+}
+
+/// A post with `[wp_caption]` in its content renders the caption through the_content.
+#[test]
+fn a_post_with_wp_caption_renders_the_caption() {
+    let hooks = Hooks::new();
+    let s = Arc::new(Shortcodes::new());
+    s.register_core_shortcodes();
+    s.register_the_content(&hooks);
+    let post = |tag: &str| {
+        hooks.apply_filters(
+            THE_CONTENT,
+            format!(r#"[{tag} id="attachment_7" width="300"]<img src="/a.jpg" /> Boats[/{tag}]"#),
+        )
+    };
+    let out = post("wp_caption");
+    assert!(
+        out.contains(r#"<figcaption id="caption-attachment-7""#),
+        "{out}"
+    );
+    assert_eq!(out, post("mc_caption"));
+}
+
 /// WordPress's default `[caption]` (`img_caption_shortcode`, Ruling R134), in its HTML5 output.
 #[test]
 fn caption_renders_wordpress_html5_figure() {
