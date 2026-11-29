@@ -294,6 +294,8 @@ pub struct Frontend {
     global_styles: String,
     /// The `theme.json` and the slug and folder of the theme that has it, for its fonts.
     theme_json: Option<(serde_json::Value, String, PathBuf)>,
+    /// Sends the email of a new 404 address, when the site has a mailer.
+    notifier: Option<Arc<dyn crate::seo::not_found::Notifier>>,
 }
 
 /// The `mc_head` callback of the front end itself: the robots meta tag at priority 1, as
@@ -345,6 +347,7 @@ impl Frontend {
             assets,
             global_styles,
             theme_json: json,
+            notifier: None,
         };
         frontend.register_head();
         for violation in crate::theme::check_contract(&frontend.theme) {
@@ -388,6 +391,7 @@ impl Frontend {
         );
         crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
         crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
+        crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db), self.notifier.clone());
     }
 
     /// This front end with the post types of `registry` deciding the archives: a type with
@@ -398,6 +402,15 @@ impl Frontend {
     pub fn with_registry(mut self, registry: Arc<crate::types::Registry>) -> Self {
         self.registry = Some(registry);
         // The SEO callback holds the registry: register it again.
+        self.register_head();
+        self
+    }
+
+    /// This front end with `notifier` sending the email of a new 404 address (when the 404
+    /// settings ask for it).
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn crate::seo::not_found::Notifier>) -> Self {
+        self.notifier = Some(notifier);
         self.register_head();
         self
     }

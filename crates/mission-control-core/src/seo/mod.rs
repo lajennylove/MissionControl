@@ -16,12 +16,15 @@
 //! - **Local SEO** ([`local`]): the business and its locations, which feed the LocalBusiness
 //!   schema.
 //! - **Redirects** ([`redirects`]): the redirect manager, run on `mc_template_redirect`.
+//! - **404 monitoring** ([`not_found`]): the log of 404 addresses, one-click redirects, an
+//!   optional automatic redirect and an email notice.
 
 pub mod auto;
 pub mod breadcrumbs;
 pub mod context;
 pub mod front;
 pub mod local;
+pub mod not_found;
 pub mod preview;
 pub mod redirects;
 pub mod schema;

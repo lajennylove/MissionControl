@@ -87,6 +87,15 @@ impl Site {
     }
 
     pub async fn client(&self, definitions: Vec<Definition>) -> Client {
+        self.client_with(AppOptions {
+            definitions,
+            ..AppOptions::default()
+        })
+        .await
+    }
+
+    /// The app with `options`; its database is the site's.
+    pub async fn client_with(&self, options: AppOptions) -> Client {
         let config = Config {
             database_url: "unused: the database is passed in".to_owned(),
             secret_key: "unused".to_owned(),
@@ -100,8 +109,7 @@ impl Site {
         };
         let options = AppOptions {
             database: Some(self.test.shared()),
-            definitions,
-            ..AppOptions::default()
+            ..options
         };
         Client::tracked(rocket_with_options(config, options))
             .await

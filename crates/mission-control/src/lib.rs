@@ -77,6 +77,7 @@ mod editor;
 mod front;
 mod hooks;
 mod installed;
+mod notices;
 mod rest;
 mod uploads;
 
@@ -175,6 +176,9 @@ pub struct AppOptions {
     /// registered at every start, after the admin's stored ones, which they override (ACF's
     /// local JSON rule), and the admin's managers list them locked, as "Defined in code".
     pub definitions: Vec<Definition>,
+    /// Sends the email of a new 404 address (SEO > Redirect tools). `None` uses Emailit when
+    /// `EMAILIT_API_KEY` and `IGNITE_MAIL_FROM` are set, and sends nothing otherwise.
+    pub mailer: Option<Arc<dyn ignite_panel::Mailer>>,
 }
 
 /// The Mission Control app for `config`. The database at `config.database_url` is opened at
@@ -203,6 +207,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         user_roles,
         kses_concurrency,
         definitions,
+        mailer,
     } = options;
     // Design 5.7: theme templates are capped in size and render work. Propel's defaults: a
     // template of at most 1 MiB, and a budget of 100,000 loop iterations and template entries
@@ -272,7 +277,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         .attach(rest::auth::RestAuthFairing)
         .attach(hooks::RequestHooks::default())
         .attach(AdHoc::try_on_ignite("Mission Control", move |rocket| {
-            ignite(rocket, config, db, hooks, types)
+            ignite(rocket, config, db, hooks, types, mailer)
         }))
         .attach(AdHoc::on_liftoff("Mission Control scheduler", |rocket| {
             Box::pin(async move {
@@ -355,6 +360,7 @@ async fn ignite(
     db: Option<Arc<Database>>,
     hooks: Arc<Hooks>,
     types: Types,
+    mailer: Option<Arc<dyn ignite_panel::Mailer>>,
 ) -> Result<Rocket<Build>, Rocket<Build>> {
     let db = match db {
         Some(db) => db,
@@ -446,6 +452,10 @@ async fn ignite(
 
     let frontend =
         Frontend::new(Arc::clone(&db), hooks, theme).with_registry(Arc::clone(&types.registry));
+    let frontend = match notices::notifier(mailer) {
+        Some(notifier) => frontend.with_notifier(notifier),
+        None => frontend,
+    };
     let mut rocket = rocket.mount("/", front::routes(FRONT_RANK));
     for (prefix, dir) in frontend.asset_dirs() {
         // `Missing`: a theme that has not been built has no folder yet. Dot files and index
