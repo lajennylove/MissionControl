@@ -24,8 +24,10 @@ use std::io::{self, Cursor};
 use std::sync::Arc;
 
 use ignite_panel::{AdminUser, CsrfToken};
+use mission_control_core::admin::appearance::DELETE_THEMES;
 use mission_control_core::admin::{
-    PREVIEW_CAPABILITY, PREVIEW_PARAM, THEMES, ThemeCard, theme_cards, theme_screenshot,
+    PREVIEW_CAPABILITY, PREVIEW_PARAM, THEMES, ThemeCard, active_theme_slug, theme_cards,
+    theme_screenshot,
 };
 use orbit_orm::Database;
 use propel_runtime::Loader;
@@ -37,6 +39,7 @@ use serde_json::{Value, json};
 use super::ADMIN_PATH;
 use super::wordpress_theme::NAME as WORDPRESS;
 use crate::front::ThemesDir;
+use mission_control_core::front::{DEFAULT_THEME, is_theme_slug};
 
 /// What opening the screen's files needs, as the screen does.
 const EDIT_THEME_OPTIONS: &str = "edit_theme_options";
@@ -249,6 +252,16 @@ impl Fairing for ThemeBrowserViews {
     async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
         let path = request.uri().path();
         let base = themes_url();
+        // A theme's details page (Ignite's read-only view) gets the Delete section.
+        if let Some(slug) = details_slug(path.as_str(), &base) {
+            if request.method() == Method::Get
+                && response.status() == Status::Ok
+                && response.content_type() == Some(ContentType::HTML)
+            {
+                inject_delete(request, response, &slug).await;
+            }
+            return;
+        }
         if request.method() != Method::Get
             || response.status() != Status::Ok
             || !(path.as_str() == base || path.as_str() == format!("{base}/"))
@@ -294,6 +307,73 @@ impl Fairing for ThemeBrowserViews {
         let html = with_grid(&html, &grid, cards.len());
         response.set_sized_body(html.len(), Cursor::new(html));
     }
+}
+
+/// The slug of a theme's details page, `<base>/<slug>/edit`, or `None` for any other path.
+fn details_slug(path: &str, base: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix(base)?
+        .strip_prefix('/')?
+        .strip_suffix("/edit")?;
+    (is_theme_slug(rest) && !rest.contains('/')).then(|| rest.to_owned())
+}
+
+/// Adds the Delete section to the details page of theme `slug` for a user who may delete themes
+/// (`delete_themes`, the administrator), when the theme is inactive and not the default, as
+/// WordPress shows Delete on a theme's details. The row action refuses everything else.
+async fn inject_delete<'r>(request: &'r Request<'_>, response: &mut Response<'r>, slug: &str) {
+    let rocket = request.rocket();
+    let (Some(db), Some(themes)) = (rocket.state::<Arc<Database>>(), rocket.state::<ThemesDir>())
+    else {
+        return;
+    };
+    let (Some(user), Some(token)) = (
+        request.guard::<AdminUser>().await.succeeded(),
+        request.guard::<CsrfToken>().await.succeeded(),
+    ) else {
+        return;
+    };
+    let deletable = user.can(DELETE_THEMES)
+        && slug != DEFAULT_THEME
+        && themes.0.join(slug).is_dir()
+        && matches!(active_theme_slug(db).await, Ok(active) if active != slug);
+    if !deletable {
+        return;
+    }
+    let Ok(html) = response.body_mut().to_string().await else {
+        return;
+    };
+    let section = delete_section(slug, token.value(), &themes_url());
+    let at = html.rfind("</main>").or_else(|| html.rfind("</body>"));
+    let html = match at {
+        Some(at) => format!("{}{section}{}", &html[..at], &html[at..]),
+        None => html,
+    };
+    response.set_sized_body(html.len(), Cursor::new(html));
+}
+
+/// The Delete section: a confirmed POST to the theme's row action, with the session's token.
+fn delete_section(slug: &str, token: &str, back: &str) -> String {
+    let action = html_escape(&format!("{ADMIN_PATH}/{THEMES}/{slug}/actions/delete"));
+    format!(
+        "<section class=\"mc-theme-delete\" id=\"mc-theme-delete\" aria-labelledby=\"mc-theme-delete-title\">\
+         <h2 id=\"mc-theme-delete-title\">Delete this theme</h2>\
+         <p>Deleting removes the theme's files. The theme will not come back at start-up.</p>\
+         <form method=\"post\" action=\"{action}\" onsubmit=\"return confirm('Delete this theme\\'s files? This cannot be undone.')\">\
+         <input type=\"hidden\" name=\"_token\" value=\"{}\"><input type=\"hidden\" name=\"_back\" value=\"{}\">\
+         <button type=\"submit\" class=\"ig-btn ig-btn-danger px-3 py-1.5\">Delete</button></form></section>",
+        html_escape(token),
+        html_escape(back)
+    )
+}
+
+/// Escapes `text` for an HTML attribute.
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 /// The routes: a theme's screenshot, mounted at the admin path.

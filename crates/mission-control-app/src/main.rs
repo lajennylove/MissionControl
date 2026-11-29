@@ -16,6 +16,7 @@
 //! --name ...`, `ignite user role add <email> administrator` and the others `ignite` lists. It
 //! reads `DATABASE_URL` from the environment or `.env`, and exits with the command's status.
 
+use mission_control::AppOptions;
 use mission_control_app::restart::{Action, RestartHandle, RestartMethod, action, restart};
 use mission_control_app::setup::{Mode, setup_rocket_with_restart};
 
@@ -69,7 +70,15 @@ fn check_secret_key(key: Option<String>) -> Result<(), &'static str> {
 async fn run(hook: test_hook::Hook) {
     let handle = RestartHandle::new();
     let rocket = match Mode::from_environment() {
-        Ok(Mode::Normal(config)) => mission_control::rocket(config),
+        Ok(Mode::Normal(config)) => {
+            // The bundled themes and plugins the install is missing are restored when the app
+            // starts (except those the owner deleted); a restored plugin stays inactive.
+            let options = AppOptions {
+                bundled: Some(mission_control_app::install::bundle::embedded()),
+                ..AppOptions::default()
+            };
+            mission_control::rocket_with_options(config, options)
+        }
         Ok(Mode::Setup) => {
             test_hook::attach(hook, setup_rocket_with_restart(".", &handle), &handle)
         }

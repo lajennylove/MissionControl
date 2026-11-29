@@ -90,6 +90,7 @@ use std::time::Duration;
 
 use admin::AdminMode;
 use mission_control_core::admin::apply_media_sizes;
+use mission_control_core::bundle::{self, Bundle};
 use mission_control_core::config::Config;
 use mission_control_core::content::{
     Shortcodes, register_delete_auto_drafts, register_publish_future_post,
@@ -184,6 +185,10 @@ pub struct AppOptions {
     /// .htaccess). `None` is the folder named by `MC_SITE_ROOT` (else the working directory) and
     /// the web server named by `SERVER_SOFTWARE`.
     pub site_files: Option<SiteFiles>,
+    /// The bundled themes and plugins (the binary's own folders), restored at start-up when the
+    /// install is missing them, except those the owner deleted (see `mission_control_core::bundle`).
+    /// `None` restores nothing.
+    pub bundled: Option<Bundle>,
 }
 
 /// The Mission Control app for `config`. The database at `config.database_url` is opened at
@@ -214,6 +219,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         definitions,
         mailer,
         site_files,
+        bundled,
     } = options;
     // Design 5.7: theme templates are capped in size and render work. Propel's defaults: a
     // template of at most 1 MiB, and a budget of 100,000 loop iterations and template entries
@@ -284,7 +290,7 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
         .attach(rest::auth::RestAuthFairing)
         .attach(hooks::RequestHooks::default())
         .attach(AdHoc::try_on_ignite("Mission Control", move |rocket| {
-            ignite(rocket, config, db, hooks, types, mailer)
+            ignite(rocket, config, db, hooks, types, mailer, bundled)
         }))
         .attach(AdHoc::on_liftoff("Mission Control scheduler", |rocket| {
             Box::pin(async move {
@@ -357,6 +363,41 @@ impl Types {
     }
 }
 
+/// Keeps the saved front theme (the `stylesheet` option) in step with the theme that loaded.
+///
+/// When the saved theme could not be loaded, [`load_active_theme`] serves the default theme. As
+/// WordPress's `validate_current_theme` does, the saved theme is then switched to the default, so
+/// the Themes screen and the front end agree. A saved theme that loads is never changed.
+async fn keep_saved_theme_usable(db: &Database, theme: &mission_control_core::theme::Theme) {
+    let saved = match mission_control_core::admin::active_theme_slug(db).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            log::error!("The saved theme could not be read: {e}");
+            return;
+        }
+    };
+    if saved == theme.slug() {
+        return;
+    }
+    log::warn!(
+        "The saved theme `{saved}` is not usable, so the `{}` theme is used and saved as the \
+         site's theme.",
+        theme.slug()
+    );
+    if let Err(e) = mission_control_core::content::set_option(
+        db,
+        "stylesheet",
+        &serde_json::json!(theme.slug()),
+    )
+    .await
+    {
+        log::error!(
+            "The site's theme could not be saved as `{}`: {e}",
+            theme.slug()
+        );
+    }
+}
+
 /// Opens the database, loads the stored type definitions and the active theme, and mounts the
 /// public site. The result is what `AdHoc::try_on_ignite` takes: the app to go on with, or back
 /// on failure.
@@ -368,6 +409,7 @@ async fn ignite(
     hooks: Arc<Hooks>,
     types: Types,
     mailer: Option<Arc<dyn ignite_panel::Mailer>>,
+    bundled: Option<Bundle>,
 ) -> Result<Rocket<Build>, Rocket<Build>> {
     let db = match db {
         Some(db) => db,
@@ -381,6 +423,18 @@ async fn ignite(
             }
         },
     };
+    // The bundled themes and plugins the install is missing, before the front end loads its
+    // theme. A failure is logged; the front end then falls back, or stops with its own error.
+    if let Some(bundle) = &bundled {
+        match bundle::restore(&db, &config.themes_dir, &config.plugins_dir, bundle).await {
+            Ok(restored) => {
+                if !restored.is_empty() {
+                    log::info!("Restored the bundled items: {}.", restored.join(", "));
+                }
+            }
+            Err(e) => log::error!("The bundled themes and plugins could not be restored: {e}"),
+        }
+    }
     types.load(&db).await;
     // The site's own definitions, after the stored ones, which they override.
     types.register_code();
@@ -419,6 +473,7 @@ async fn ignite(
             return Err(rocket);
         }
     };
+    keep_saved_theme_usable(&db, &theme).await;
     // The admin, with the stored and the plugins' post types. Ignite registers its own 401 and
     // 500 catchers at `/`; without the panel, the REST catchers take those too.
     // The Media settings' sizes (Task 6.5), on every database: uploads are resized to them.

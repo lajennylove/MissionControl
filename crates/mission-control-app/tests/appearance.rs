@@ -827,9 +827,13 @@ fn themes_screen_lists_themes_and_activate_changes_only_the_front_theme() {
                 !html.contains("/mc-admin/themes/twentytwentysix/actions/activate"),
                 "{admin_theme}: {html}"
             );
-            // There is no New and no Delete.
+            // There is no New. The active theme has no Delete; the administrator's inactive
+            // theme has one (see `an_administrator_sees_the_delete_action_on_an_inactive_theme`).
             assert!(!html.contains("/mc-admin/themes/new"), "{admin_theme}");
-            assert!(!html.contains("/delete"), "{admin_theme}");
+            assert!(
+                !html.contains("/mc-admin/themes/twentytwentysix/actions/delete"),
+                "{admin_theme}"
+            );
             // A theme's page shows its details, read-only.
             let (status, details) = get(&client, "/mc-admin/themes/twentytwentysix/edit").await;
             assert_eq!(status, Status::Ok, "{admin_theme}: {details}");
@@ -907,6 +911,106 @@ fn a_user_without_switch_themes_sees_the_themes_but_cannot_activate() {
             active_theme_slug(&db).await.unwrap(),
             "twentytwentysix",
             "nothing changed"
+        );
+    });
+}
+
+#[test]
+fn delete_theme_is_for_administrators_and_a_switcher_is_refused() {
+    // WordPress grants `delete_themes` to the administrator only. A role with `switch_themes`
+    // sees the Themes screen but no Delete, and a Delete POST is refused with 403.
+    run("appearance_delete", |client, db| async move {
+        ignite_panel::authz::create_role(&db, "switcher")
+            .await
+            .expect("creates the role");
+        for capability in ["read", "edit_theme_options", "switch_themes"] {
+            ignite_panel::authz::grant_permission(&db, "switcher", capability)
+                .await
+                .expect("grants the capability");
+        }
+        let (_, sam) = user(&db, "sam", "switcher").await;
+        sign_in(&client, &sam).await;
+        let (status, html) = get(&client, "/mc-admin/themes").await;
+        assert_eq!(status, Status::Ok, "{html}");
+        assert!(
+            html.contains("/mc-admin/themes/default/actions/activate"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("/mc-admin/themes/default/actions/delete"),
+            "no Delete for a switcher: {html}"
+        );
+        let csrf = token(&client).await;
+        let response = post(
+            &client,
+            "/mc-admin/themes/twentytwentysix/actions/delete",
+            &[("_token", &csrf)],
+        )
+        .await;
+        assert_eq!(response.status(), Status::Forbidden);
+        assert!(
+            shipped_themes()
+                .join("twentytwentysix")
+                .join("theme.toml")
+                .is_file(),
+            "the theme is kept"
+        );
+        assert_eq!(active_theme_slug(&db).await.unwrap(), "twentytwentysix");
+    });
+}
+
+#[test]
+fn an_administrator_sees_delete_on_an_inactive_themes_details_only() {
+    // WordPress shows Delete on a theme's details, for an inactive theme, to the administrator
+    // with `delete_themes`; the Themes cards keep Activate only.
+    run("appearance_delete_admin", |client, db| async move {
+        let (_, ada) = user(&db, "ada", "administrator").await;
+        let perms = ignite_panel::authz::role_permissions(&db, "administrator")
+            .await
+            .unwrap();
+        assert!(perms.iter().any(|p| p == "delete_themes"), "{perms:?}");
+        sign_in(&client, &ada).await;
+        choose_theme(&client, IGNITE).await;
+        let (status, cards) = get(&client, "/mc-admin/themes").await;
+        assert_eq!(status, Status::Ok, "{cards}");
+        assert!(
+            !cards.contains("/actions/delete"),
+            "no Delete on the cards: {cards}"
+        );
+        // The inactive theme's details have the Delete; the active theme's do not.
+        let (status, details) = get(&client, "/mc-admin/themes/default/edit").await;
+        assert_eq!(status, Status::Ok, "{details}");
+        assert!(
+            details.contains("/mc-admin/themes/default/actions/delete"),
+            "{details}"
+        );
+        assert!(details.contains("id=\"mc-theme-delete\""), "{details}");
+        let (status, active) = get(&client, "/mc-admin/themes/twentytwentysix/edit").await;
+        assert_eq!(status, Status::Ok, "{active}");
+        assert!(!active.contains("mc-theme-delete"), "{active}");
+    });
+}
+
+#[test]
+fn an_editor_has_no_delete_and_is_refused() {
+    run("appearance_delete_editor", |client, db| async move {
+        let (_, ed) = user(&db, "ed", "editor").await;
+        sign_in(&client, &ed).await;
+        let (_, details) = get(&client, "/mc-admin/themes/default/edit").await;
+        assert!(!details.contains("mc-theme-delete"), "{details}");
+        let csrf = token(&client).await;
+        let response = post(
+            &client,
+            "/mc-admin/themes/default/actions/delete",
+            &[("_token", &csrf)],
+        )
+        .await;
+        assert_eq!(response.status(), Status::Forbidden);
+        assert!(
+            shipped_themes()
+                .join("default")
+                .join("theme.toml")
+                .is_file()
         );
     });
 }

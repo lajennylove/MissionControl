@@ -13,8 +13,10 @@
 //! 2. **Site and administrator** (`?step=2`), on one form as WordPress's `install` shows
 //!    them: site title, administrator username, password and email, and search engine
 //!    visibility.
-//! 3. **Finished**: the wizard checks that `.env` is still absent, runs Ignite's panel migrations
-//!    and the core migrations ([`run_migrations`]), stores the options WordPress's installer
+//! 3. **Finished**: the wizard checks that `.env` is still absent, copies the bundled themes
+//!    and plugins into the install's `themes/` and `plugins/` folders ([`themes::copy_missing`],
+//!    [`plugins::copy_missing`]; the plugins stay inactive), runs Ignite's panel
+//!    migrations and the core migrations ([`run_migrations`]), stores the options WordPress's installer
 //!    sets that Mission Control has, creates the administrator, creates the default category
 //!    "Uncategorized" and stores it as `default_category` (as `wp_install_defaults` does),
 //!    stores `siteurl` last, writes
@@ -78,9 +80,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use crate::install::plugins;
 use crate::install::run::{InstallError, run_migrations};
+use crate::install::themes;
 use crate::restart::RestartHandle;
 use crate::setup::{INSTALL_PATH, SetupState};
+
+/// The folder of the installed themes, beside `.env`, as the default `MC_THEMES_DIR` names it.
+const THEMES_DIR_NAME: &str = "themes";
+
+/// The folder of the installed plugins, beside `.env`, as the default `MC_PLUGINS_DIR` names it.
+const PLUGINS_DIR_NAME: &str = "plugins";
 
 /// The SQLite file the default choice creates, in the install folder beside `.env`.
 pub const SQLITE_FILE_NAME: &str = "database.sqlite";
@@ -1303,6 +1313,30 @@ async fn finish(
     let env = EnvFile::new(url, secret);
     // Checked before the database is touched: a value `.env` cannot hold stops here.
     env.render().map_err(|e| Refusal::failed(e.to_string()))?;
+    // The bundled themes, as WordPress's install has them: the front end's default theme must
+    // load on the first start. A theme already in the folder is kept.
+    let themes_dir = wizard.install_dir.join(THEMES_DIR_NAME);
+    if let Err(e) = themes::copy_missing(&themes_dir) {
+        log::error!("The installer could not copy the bundled themes: {e}");
+        return Err(Refusal::failed(format!(
+            "Mission Control could not copy its themes into {}: {e}. Nothing was written to the \
+             database or to .env, so you can fix the problem (the log has the details) and \
+             submit the form again.",
+            themes_dir.display()
+        )));
+    }
+    // The bundled plugins, inactive: copying writes no setting, so none runs until it is
+    // activated (as WordPress ships its plugins inactive).
+    let plugins_dir = wizard.install_dir.join(PLUGINS_DIR_NAME);
+    if let Err(e) = plugins::copy_missing(&plugins_dir) {
+        log::error!("The installer could not copy the bundled plugins: {e}");
+        return Err(Refusal::failed(format!(
+            "Mission Control could not copy its plugins into {}: {e}. Nothing was written to the \
+             database or to .env, so you can fix the problem (the log has the details) and \
+             submit the form again.",
+            plugins_dir.display()
+        )));
+    }
 
     let db = connect(url).await.map_err(|e| {
         log::error!("The installer could not reconnect to the database: {e}");
@@ -1406,6 +1440,18 @@ async fn install_database(
     let created = create_administrator(db, admin).await?;
     let uncategorized = default_category(db).await?;
     store("default_category", &json!(uncategorized)).await?;
+    // The bundled themes and plugins the install took: the start-up restore brings back only
+    // the ones missing that the owner did not delete.
+    mission_control_core::bundle::record_installed(db, &crate::install::bundle::embedded())
+        .await
+        .map_err(|e| {
+            log::error!("The installer could not record the bundled items: {e}");
+            Refusal::failed(
+                "Mission Control created its tables but could not record its bundled themes. \
+                 Nothing was written to .env, so you can fix the problem (the log has the details) \
+                 and submit the form again.",
+            )
+        })?;
     store(marker, marker_value).await?;
     Ok(created)
 }

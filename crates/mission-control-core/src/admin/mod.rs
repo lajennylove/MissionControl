@@ -25,9 +25,10 @@ pub mod terms;
 pub mod theme_browser;
 
 pub use appearance::{
-    ActivateError, THEMES, ThemesData, UPDATE_THEMES, WIDGETS, WidgetsData, activate_theme,
-    active_theme_slug, installed_themes, refresh_themes_label, register_appearance_resources,
-    themes_label, themes_resource, themes_with_updates, widgets_resource,
+    ActivateError, DeleteThemeError, THEMES, ThemesData, UPDATE_THEMES, WIDGETS, WidgetsData,
+    activate_theme, active_theme_slug, delete_theme, installed_themes, refresh_themes_label,
+    register_appearance_resources, themes_label, themes_resource, themes_with_updates,
+    widgets_resource,
 };
 pub use media::{
     ATTACHMENT, AttachmentData, AttachmentPage, AttachmentPolicy, AttachmentQuery, Attachments,
