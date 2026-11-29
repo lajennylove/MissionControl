@@ -40,6 +40,7 @@ use crate::hooks::names::{
 };
 use crate::hooks::payloads::Output;
 use crate::hooks::{Hooks, THE_CONTENT};
+use crate::seo::front::PageSchema;
 
 /// The separator between the parts of the document title, as `document_title_separator`'s
 /// default.
@@ -72,6 +73,10 @@ pub struct PageInfo {
     pub post_type: Option<String>,
     /// That post's title.
     pub post_title: Option<String>,
+    /// What the JSON-LD of the page is made from: its subject and the page's context. `None`
+    /// for a page that has no schema. The SEO feature's `mc_head` callback reads it.
+    #[serde(skip)]
+    pub schema: Option<PageSchema>,
 }
 
 /// What a printing hook (`mc_head`, `mc_footer`, `mc_body_open`) is fired with.

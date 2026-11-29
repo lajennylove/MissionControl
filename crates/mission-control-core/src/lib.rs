@@ -12,6 +12,7 @@ pub mod migrations;
 pub mod plugins;
 pub mod rest;
 pub mod scheduler;
+pub mod seo;
 mod text;
 pub mod theme;
 pub mod types;

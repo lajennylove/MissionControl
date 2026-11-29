@@ -33,6 +33,7 @@
 //! | `is.*` | the conditional tags: `front_page`, `home`, `singular`, `single`, `page`, `attachment`, `archive`, `category`, `tag`, `tax` (a custom taxonomy's term), `author`, `date`, `post_type_archive`, `search`, `not_found`, `paged` | `is_*` |
 //! | `post` | the post of a singular request, or `null` | `$post` |
 //! | `posts` | the loop's posts; the one post of a singular request | The Loop |
+//! | `breadcrumbs.items`, `breadcrumbs.label`, `breadcrumbs.separator`, `breadcrumbs.separator_css` | the trail of the page: each item has `name`, `url` (empty when it is not a link), `current` and `position`; no items when the page has none. A theme prints it with `@include('partials.breadcrumbs')` (see [`crate::seo::breadcrumbs`]) | Yoast's and SEOPress's breadcrumbs |
 //! | `archive.title`, `archive.description` | an archive's heading and its term's description; a custom taxonomy's term is headed with the taxonomy's singular label (`Genre: Fiction`) | `the_archive_title` |
 //! | `search_query` | the search terms as typed | `get_search_query` |
 //! | `pagination.*` | `current`, `total`, `has_pages`, and the `previous` (newer) and `next` (older) page links or `null` | `posts_nav_link` |
@@ -88,6 +89,7 @@ use crate::hooks::names::{MC_HEAD, MC_ROBOTS, MC_TEMPLATE_REDIRECT};
 use crate::hooks::{Hooks, Owner};
 use crate::media::get_attachment;
 use crate::rest::media::UPLOADS_PATH;
+use crate::seo::front::PageSchema;
 use crate::text::{escape_html, html_class, strip_all_tags};
 #[cfg(doc)]
 use crate::theme::NavMenuItem;
@@ -377,6 +379,7 @@ impl Frontend {
             },
             STYLES_PRIORITY,
         );
+        crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
     }
 
     /// This front end with the post types of `registry` deciding the archives: a type with
@@ -386,6 +389,8 @@ impl Frontend {
     #[must_use]
     pub fn with_registry(mut self, registry: Arc<crate::types::Registry>) -> Self {
         self.registry = Some(registry);
+        // The SEO callback holds the registry: register it again.
+        self.register_head();
         self
     }
 
@@ -533,10 +538,29 @@ impl Frontend {
         }
         let post = singular_post(resolved).and_then(|_| posts.first().cloned());
         let is = page.is.clone();
+        let archive = self.archive_view(resolved).await?;
+        // The head, the footer and the opening of the body print through the `mc_*` actions:
+        // `wp_robots` first (priority 1), then the styles (8), then what the features add, such
+        // as the JSON-LD of the SEO feature (`seo::front::register_head`).
+        let schema = self
+            .page_schema(options, resolved, post.as_ref(), rules)
+            .await?;
+        let page = &Arc::new(PageInfo {
+            schema,
+            ..(**page).clone()
+        });
         let head = mc_head(&self.hooks, page).await;
         let footer = mc_footer(&self.hooks, page).await;
         let body_open = mc_body_open(&self.hooks, page).await;
-        let archive = self.archive_view(resolved).await?;
+        let breadcrumbs = crate::seo::breadcrumbs::build(&crate::seo::breadcrumbs::Request {
+            db: &self.db,
+            registry: self.registry.as_deref(),
+            home: &options.home,
+            structure: &options.structure,
+            rules,
+            resolved,
+        })
+        .await?;
         let search_query = match resolved {
             Resolved::Search { terms, .. } => terms.clone(),
             _ => String::new(),
@@ -599,6 +623,7 @@ impl Frontend {
             post,
             posts,
             archive,
+            breadcrumbs,
             search_query,
             pagination,
             theme: {
@@ -823,6 +848,86 @@ impl Frontend {
         Ok(())
     }
 
+    /// What the JSON-LD of the page is made from (`mission_control_core::seo`): the subject
+    /// (its post or term) and the context of the page. `None` for a page that has no schema,
+    /// and for a protected post. The SEO feature's `mc_head` callback reads it from
+    /// [`PageInfo::schema`].
+    async fn page_schema(
+        &self,
+        options: &Options,
+        resolved: &Resolved,
+        post: Option<&PostView>,
+        rules: &ArchiveRules,
+    ) -> Result<Option<PageSchema>, FrontError> {
+        use crate::seo::SchemaContext;
+        use crate::seo::front::Subject;
+        let mut ctx = SchemaContext {
+            site_name: options.name.clone(),
+            site_description: options.description.clone(),
+            site_url: if options.home.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{}/", options.home)
+            },
+            ..SchemaContext::default()
+        };
+        ctx.is_front_page = matches!(resolved, Resolved::FrontPage { .. });
+        let subject = if let (Some(source), Some(view)) = (singular_post(resolved), post) {
+            if view.password_required {
+                return Ok(None);
+            }
+            let modified = local(source.modified_at, options.offset);
+            ctx.url = view.url.clone();
+            ctx.title = view.title.clone();
+            ctx.description = crate::text::decode_entities(&view.excerpt);
+            ctx.image = view
+                .featured_image
+                .as_ref()
+                .map(|image| image.url.clone())
+                .unwrap_or_default();
+            ctx.published = view.datetime.clone();
+            ctx.modified = modified.to_rfc3339();
+            ctx.date = view.date.clone();
+            ctx.modified_date = modified.format("%B %-d, %Y").to_string();
+            ctx.author = view.author.clone();
+            ctx.categories = view.categories.iter().map(|t| t.name.clone()).collect();
+            ctx.tags = view.tags.iter().map(|t| t.name.clone()).collect();
+            Subject::Post {
+                id: source.id,
+                post_type: source.post_type.clone(),
+            }
+        } else if let Resolved::Archive {
+            archive: Archive::Category(term) | Archive::Tag(term) | Archive::Taxonomy { term, .. },
+            ..
+        } = resolved
+        {
+            let links = term_links_with(
+                &self.db,
+                &options.structure,
+                std::slice::from_ref(term),
+                rules,
+            )
+            .await?;
+            if let Some(Some(link)) = links.into_iter().next() {
+                ctx.url = format!("{}{link}", options.home);
+            }
+            ctx.title = term.name.clone();
+            ctx.description = term.description.clone();
+            ctx.is_term = true;
+            Subject::Term {
+                term_id: term.term_id,
+                taxonomy: term.taxonomy.clone(),
+            }
+        } else if ctx.is_front_page {
+            // The front page of the latest posts: the locations' schemas (Local SEO).
+            ctx.url = ctx.site_url.clone();
+            Subject::Other
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(PageSchema { subject, ctx }))
+    }
+
     /// The heading and description of an archive, or empty ones.
     async fn archive_view(&self, resolved: &Resolved) -> Result<ArchiveView, FrontError> {
         let Resolved::Archive { archive, .. } = resolved else {
@@ -880,7 +985,7 @@ impl Frontend {
 /// The featured image of `post` (`get_the_post_thumbnail`): the attachment `_thumbnail_id` names,
 /// when it is an image, with its address, size, alt text and `srcset` made from the files under
 /// the uploads' address. `None` when the post has no featured image or the attachment is gone.
-async fn featured_image(
+pub(crate) async fn featured_image(
     db: &Database,
     home: &str,
     post: &Post,
@@ -1089,7 +1194,7 @@ async fn author_names_by_id(
 }
 
 /// A UTC date in the site's time zone.
-fn local(utc: NaiveDateTime, offset: FixedOffset) -> chrono::DateTime<FixedOffset> {
+pub(crate) fn local(utc: NaiveDateTime, offset: FixedOffset) -> chrono::DateTime<FixedOffset> {
     utc.and_utc().with_timezone(&offset)
 }
 
@@ -1283,6 +1388,7 @@ fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) ->
         post_id: post.map(|p| p.id),
         post_type: post.map(|p| p.post_type.clone()),
         post_title: post.map(|p| p.title.clone()),
+        schema: None,
     }
 }
 
@@ -1389,24 +1495,24 @@ async fn preview_resolved(db: &Database, id: i64) -> Result<Resolved, FrontError
 }
 
 /// The options a page reads, once per request.
-struct Options {
+pub(crate) struct Options {
     /// `permalink_structure`; plain when unset or not valid.
-    structure: PermalinkStructure,
+    pub(crate) structure: PermalinkStructure,
     /// `home`, without a trailing slash; empty when unset, for links from the root.
-    home: String,
+    pub(crate) home: String,
     /// `blogname`.
-    name: String,
+    pub(crate) name: String,
     /// `blogdescription`.
-    description: String,
+    pub(crate) description: String,
     /// `gmt_offset`, for dates.
-    offset: FixedOffset,
+    pub(crate) offset: FixedOffset,
     /// `blog_public`: whether search engines may index the site (Settings > Reading's
     /// "Discourage search engines" stores 0).
-    public: bool,
+    pub(crate) public: bool,
 }
 
 impl Options {
-    async fn load(db: &Database) -> Result<Self, FrontError> {
+    pub(crate) async fn load(db: &Database) -> Result<Self, FrontError> {
         let text_option = async |name| -> Result<String, FrontError> {
             Ok(option(db, name)
                 .await?
@@ -1514,6 +1620,9 @@ struct Context {
     post: Option<PostView>,
     posts: Vec<PostView>,
     archive: ArchiveView,
+    /// The trail of breadcrumbs (`mission_control_core::seo::breadcrumbs`); no items when the
+    /// page has none.
+    breadcrumbs: crate::seo::breadcrumbs::Breadcrumbs,
     search_query: String,
     pagination: Pagination,
     theme: ThemeView,
@@ -1573,9 +1682,9 @@ struct PostView {
 
 /// A featured image as `get_the_post_thumbnail` outputs it.
 #[derive(Debug, Clone, Serialize)]
-struct FeaturedImageView {
+pub(crate) struct FeaturedImageView {
     /// The file's address.
-    url: String,
+    pub(crate) url: String,
     width: Option<u32>,
     height: Option<u32>,
     /// The alt text (`_wp_attachment_image_alt`).

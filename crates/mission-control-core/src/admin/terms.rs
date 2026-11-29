@@ -285,6 +285,8 @@ fn screen_resource(taxonomy: &Taxonomy, screen: TermScreen, kses: KsesLimiter) -
         FieldKindDef::Textarea,
         false,
     ));
+    // The SEO fields of the term (`crate::seo`): its schemas.
+    fields.extend(crate::seo::terms::fields());
     let mut resource = super::stay_on_edit(RuntimeResource::new(
         screen.slug.clone(),
         screen.title.clone(),
@@ -701,7 +703,11 @@ impl TermsData {
             return Ok(None);
         };
         let defaults = default_term_ids(db, &self.taxonomy.name).await?;
-        Ok(Some(Self::row_of(&term, 0, &defaults)))
+        let mut row = Self::row_of(&term, 0, &defaults);
+        for (name, value) in crate::seo::terms::form_values(db, term.term_id).await? {
+            row.insert(name, value);
+        }
+        Ok(Some(row))
     }
 
     /// The Name field's refusal of `input`, for the term `id` (`None` on the New screen):
@@ -779,6 +785,7 @@ impl RuntimeData for TermsData {
             let term = Term::create(db, &self.taxonomy, new)
                 .await
                 .map_err(|e| self.term_error(e))?;
+            crate::seo::terms::save(db, term.term_id, &input).await?;
             Ok(Self::row_of(&term, 0, &[]))
         })
     }
@@ -802,6 +809,7 @@ impl RuntimeData for TermsData {
                 .update(db, &self.taxonomy, changes)
                 .await
                 .map_err(|e| self.term_error(e))?;
+            crate::seo::terms::save(db, term.term_id, &input).await?;
             Ok(Self::row_of(&term, 0, &[]))
         })
     }

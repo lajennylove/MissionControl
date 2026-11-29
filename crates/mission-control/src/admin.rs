@@ -130,11 +130,11 @@ use ignite_panel::{AdminUser, Ignite, NavigationItem, NotFound, Role, ignite_cor
 use mission_control_core::admin::managers::{CapabilityGrants, Managers};
 use mission_control_core::admin::menus::{MenuObjectType, default_menu_object_types};
 use mission_control_core::admin::{
-    NAV_MENUS, PostScreen, Refusal, SETTINGS_RECORD, SettingsScreen, SettingsServices,
-    TERM_SCREENS, TaxonomyScreens, attachment_post_type, authorize_menus_screen,
-    authorize_post_screen, authorize_settings_screen, authorize_term_screen, may_upload,
-    register_appearance_resources, register_nav_menus_resource, register_settings_resources,
-    register_term_resources,
+    NAV_MENUS, PostScreen, Refusal, SEO_RECORD, SETTINGS_RECORD, SeoScreen, SettingsScreen,
+    SettingsServices, TERM_SCREENS, TaxonomyScreens, attachment_post_type, authorize_menus_screen,
+    authorize_post_screen, authorize_seo_screen, authorize_settings_screen, authorize_term_screen,
+    may_upload, register_appearance_resources, register_nav_menus_resource, register_seo_resources,
+    register_settings_resources, register_term_resources,
 };
 use mission_control_core::admin::{dashboard, navigation};
 use mission_control_core::config::Config;
@@ -168,6 +168,7 @@ mod menus;
 mod post_tools;
 mod profile;
 mod quick_draft;
+mod seo;
 mod users;
 mod wordpress_theme;
 
@@ -222,6 +223,8 @@ pub(crate) struct AdminScreens {
     menus: bool,
     /// The slugs of the Categories and Tags screens registered.
     terms: Vec<&'static str>,
+    /// The slugs of the SEO screens registered.
+    seo: Vec<&'static str>,
 }
 
 /// Whether the admin can be mounted for this site, and why not.
@@ -342,6 +345,11 @@ pub(crate) async fn mount_panel(
                 .group(navigation::SITE)
                 .sort(navigation::SETTINGS)
                 .icon(navigation::SETTINGS_ICON),
+            // The SEO entry: label-only, after Settings, with the SEO screens under it.
+            NavigationItem::make(navigation::SEO_PARENT)
+                .group(navigation::SITE)
+                .sort(navigation::SEO)
+                .icon(navigation::SEO_ICON),
         ])
         // WordPress's dashboard: the At a Glance cards, then its At a Glance, Activity and
         // Quick Draft boxes.
@@ -385,6 +393,11 @@ pub(crate) async fn mount_panel(
     });
     for e in refused_settings {
         log::error!("A settings screen is not served by this app: {e}");
+    }
+    // The SEO screens (schemas, breadcrumbs, local SEO), before the post types too.
+    let (seo, refused_seo) = register_seo_resources(&registry);
+    for e in refused_seo {
+        log::error!("A SEO screen is not served by this app: {e}");
     }
     // The post type screens read the acting user's capabilities as the REST API does: the app's
     // roles provider and kses limiter (Task A1).
@@ -472,6 +485,7 @@ pub(crate) async fn mount_panel(
     }
     slugs.extend(terms.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(settings.iter().map(|slug| (*slug).to_owned()));
+    slugs.extend(seo.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(manager_screens.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(appearance.iter().map(|slug| (*slug).to_owned()));
     slugs.extend(term_screens.registered());
@@ -493,6 +507,7 @@ pub(crate) async fn mount_panel(
         .attach(profile::ProfileView)
         .attach(profile::IgniteProfileView)
         .attach(chrome::ChromeViews)
+        .attach(seo::SeoViews)
         .manage(profile::ProfileNotices::default())
         .register(
             format!("{ADMIN_PATH}/profile"),
@@ -500,10 +515,12 @@ pub(crate) async fn mount_panel(
         )
         .mount(ADMIN_PATH, locks::routes())
         .mount(ADMIN_PATH, post_tools::routes())
+        .mount(ADMIN_PATH, seo::routes())
         .mount(ADMIN_PATH, menus::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)
         .mount(ADMIN_PATH, settings_routes())
+        .mount(ADMIN_PATH, seo_list_routes())
         .mount(ADMIN_PATH, users::routes())
         .mount(ADMIN_PATH, profile::routes())
         .mount(ADMIN_PATH, chrome::routes())
@@ -513,6 +530,7 @@ pub(crate) async fn mount_panel(
             settings,
             menus,
             terms,
+            seo,
         })
 }
 
@@ -766,6 +784,9 @@ async fn refusal(request: &Request<'_>) -> Option<AdminRefusal> {
     if let Some(refusal) = theme_or_settings_refusal(request, slug, &rest).await {
         return refusal;
     }
+    if let Some(screen) = SeoScreen::from_slug(slug) {
+        return seo_screen_refusal(request, screen, &rest).await;
+    }
     if TERM_SCREENS.contains(&slug) {
         return term_screen_refusal(request, slug, &rest).await;
     }
@@ -916,6 +937,36 @@ async fn theme_or_settings_refusal(
     Some(refusal.map(AdminRefusal::Refused))
 }
 
+/// The fairing's answer for a SEO screen: its capability, and no New or Delete. A screen this
+/// app did not register while Ignite has a resource at its slug answers 503 (fail closed).
+async fn seo_screen_refusal(
+    request: &Request<'_>,
+    screen: SeoScreen,
+    rest: &[&str],
+) -> Option<AdminRefusal> {
+    let ours = request
+        .rocket()
+        .state::<AdminScreens>()
+        .is_some_and(|screens| screens.seo.contains(&screen.slug()));
+    if !ours {
+        if ignite_core::runtime_resource(screen.slug()).is_some() {
+            log::error!(
+                "Refused `{}`: Ignite's resource `{}` was not registered by this app.",
+                request.uri().path(),
+                screen.slug()
+            );
+            return Some(AdminRefusal::NotServed);
+        }
+        return None;
+    }
+    let (_, caps) = match signed_in_caps(request).await? {
+        Ok(found) => found,
+        Err(failed) => return Some(failed),
+    };
+    let screen = PostScreen::parse(request.method().as_str(), rest);
+    authorize_seo_screen(&caps, screen).map(AdminRefusal::Refused)
+}
+
 /// The fairing's answer for the Categories and Tags screens: their policy decides each action,
 /// unless this app did not register the screen while Ignite has a resource at its slug, which
 /// answers 503 (fail closed). Delete on the default category is refused here, before anything
@@ -1048,6 +1099,51 @@ fn settings_routes() -> Vec<Route> {
 fn settings_list(screen: SettingsSlug, _user: AdminUser) -> Redirect {
     Redirect::to(format!(
         "{ADMIN_PATH}/{}/{SETTINGS_RECORD}/edit",
+        screen.0.slug()
+    ))
+}
+
+/// The SEO screen a request is for: the first segment after the admin path, when it is a SEO
+/// screen this app registered. Any other slug forwards.
+struct SeoSlug(SeoScreen);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for SeoSlug {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        let screen = request
+            .routed_segment(0)
+            .and_then(SeoScreen::from_slug)
+            .filter(|screen| {
+                request
+                    .rocket()
+                    .state::<AdminScreens>()
+                    .is_some_and(|screens| screens.seo.contains(&screen.slug()))
+            });
+        match screen {
+            Some(screen) => Outcome::Success(Self(screen)),
+            None => Outcome::Forward(Status::NotFound),
+        }
+    }
+}
+
+/// The SEO screens' list address, just after the settings screens'.
+fn seo_list_routes() -> Vec<Route> {
+    let mut routes = rocket::routes![seo_list];
+    for route in &mut routes {
+        // After the settings screens' (the same address), before Ignite's list.
+        route.rank = SETTINGS_RANK + 1;
+    }
+    routes
+}
+
+/// A SEO screen's list address: a redirect (303) to its one record's edit form, as the settings
+/// screens do.
+#[rocket::get("/<_>")]
+fn seo_list(screen: SeoSlug, _user: AdminUser) -> Redirect {
+    Redirect::to(format!(
+        "{ADMIN_PATH}/{}/{SEO_RECORD}/edit",
         screen.0.slug()
     ))
 }

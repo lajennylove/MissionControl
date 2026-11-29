@@ -735,7 +735,15 @@ pub fn post_type_resource_with_access(
 
     // The field groups' fields, one card per group, where its position puts it.
     let mut group_sections: Vec<(Position, Section)> = Vec::new();
-    for group in registry.groups_for(&ScreenContext::post(slug)) {
+    // The schema editor (`crate::seo`) is on every type that has pages on the site, after the
+    // groups of the registry.
+    let seo_group = (matches!(slug, "post" | "page") || def.effective_publicly_queryable())
+        .then(crate::seo::schema_group);
+    for group in registry
+        .groups_for(&ScreenContext::post(slug))
+        .into_iter()
+        .chain(seo_group)
+    {
         let mut section = Section::make(group.title.clone());
         for def in group.fields {
             let skip = |reason: &str| {

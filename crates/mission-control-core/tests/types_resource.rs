@@ -192,7 +192,18 @@ fn title_and_content_in_supports_make_those_fields() {
     assert_eq!(resource.singular, "Thing");
     assert_eq!(
         field_names(&resource),
-        ["title", "slug", "content", "status", "date", "password"]
+        [
+            "title",
+            "slug",
+            "content",
+            "status",
+            "date",
+            "password",
+            // The schema editor (SEO), on every type that has pages on the site.
+            "field_mc_seo_schemas",
+            "field_mc_seo_breadcrumb_title",
+            "field_mc_seo_breadcrumb_hidden"
+        ]
     );
     assert_eq!(field(&resource, "title").kind, FieldKindDef::Text);
     assert_eq!(field(&resource, "content").kind, FieldKindDef::Wysiwyg);
@@ -206,7 +217,18 @@ fn title_and_content_in_supports_make_those_fields() {
 
     // A type with no supports has the slug, status, date and password only.
     let bare = post_type_resource(&post_type("rs_bare", Vec::new()), &Registry::default());
-    assert_eq!(field_names(&bare), ["slug", "status", "date", "password"]);
+    assert_eq!(
+        field_names(&bare),
+        [
+            "slug",
+            "status",
+            "date",
+            "password",
+            "field_mc_seo_schemas",
+            "field_mc_seo_breadcrumb_title",
+            "field_mc_seo_breadcrumb_hidden"
+        ]
+    );
 }
 
 #[test]
@@ -230,7 +252,10 @@ fn the_builtin_types_have_wordpress_s_boxes() {
             // The Add New Category link's and the tags box's new terms.
             "new_category",
             "tax_post_tag",
-            "tax_input_post_tag"
+            "tax_input_post_tag",
+            "field_mc_seo_schemas",
+            "field_mc_seo_breadcrumb_title",
+            "field_mc_seo_breadcrumb_hidden"
         ]
     );
     assert_eq!(field(&post, "author").kind, FieldKindDef::User);
@@ -275,7 +300,10 @@ fn the_builtin_types_have_wordpress_s_boxes() {
             "featured_media",
             "status",
             "date",
-            "password"
+            "password",
+            "field_mc_seo_schemas",
+            "field_mc_seo_breadcrumb_title",
+            "field_mc_seo_breadcrumb_hidden"
         ]
     );
     assert_eq!(field(&page, "parent").kind, FieldKindDef::PostObject);
@@ -756,7 +784,10 @@ async fn a_field_group_field_is_stored_as_acf_meta_and_read_by_get_field() {
             "field_venue_name",
             "field_seats",
             "field_opens",
-            "field_ok"
+            "field_ok",
+            "field_mc_seo_schemas",
+            "field_mc_seo_breadcrumb_title",
+            "field_mc_seo_breadcrumb_hidden"
         ]
     );
     assert_eq!(field(&resource, "field_venue_name").label, "Venue");

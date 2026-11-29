@@ -52,6 +52,7 @@ const DASHICONS: &[(&str, &str)] = &[
     ("users", "dashicons dashicons-admin-users"),
     ("tools", "dashicons dashicons-admin-tools"),
     ("settings", "dashicons dashicons-admin-settings"),
+    ("seo", "dashicons dashicons-search"),
     // The managers of post types, taxonomies and field groups (Task 5.7), as the design names
     // their Dashicons.
     ("post-types", "dashicons dashicons-admin-post"),
