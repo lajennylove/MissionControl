@@ -1,6 +1,9 @@
 //! SEO: structured data and the trail of breadcrumbs, as the SEOPress PRO features that
 //! Mission Control builds on its own meta, options and field patterns.
 //!
+//! - **SEO metadata** ([`meta`]): the SEO title, meta description, canonical address, robots
+//!   directives, primary category, Open Graph and Twitter fields of a post and a term (SEOPress's
+//!   meta keys), the site defaults of SEO > Titles and metas, and their output in the page head.
 //! - **Schema.org / JSON-LD** ([`schema`]): a post or a term has a list of schemas, kept in
 //!   its meta under [`SCHEMAS_META`] as the rows of a flexible content field (`[{"type":
 //!   "article", "data": {...}}]`), edited on the post and term screens ([`schema_fields`]). The
@@ -30,6 +33,7 @@ pub mod context;
 pub mod feeds;
 pub mod front;
 pub mod local;
+pub mod meta;
 pub mod not_found;
 pub mod preview;
 pub mod redirects;
