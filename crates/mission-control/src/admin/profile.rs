@@ -52,13 +52,16 @@
 
 use std::collections::HashMap;
 use std::io::{self, Cursor};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ignite_panel::ignite_core::{ActingUser, FieldDef, FieldKindDef, Row, ValidationError};
 use ignite_panel::theme::AdminTheme;
 use ignite_panel::{AdminUser, CsrfForm, CsrfToken, ProfileFields, users as ignite_users};
 use mission_control_core::content::MetaError;
+use mission_control_core::hooks::Hooks;
+use mission_control_core::hooks::names::MC_PROFILE_UPDATE;
+use mission_control_core::hooks::payloads::ProfileUpdate;
 use mission_control_core::users::app_password::{self, AppPasswordError, PlainPassword};
 use mission_control_core::users::avatar::{NOT_AN_IMAGE, avatar_attachment, set_avatar_attachment};
 use mission_control_core::users::profile::{
@@ -194,6 +197,7 @@ async fn update_profile(
     cookies: &CookieJar<'_>,
     db: &State<Database>,
     notices: &State<ProfileNotices>,
+    hooks: &State<Arc<Hooks>>,
     form: CsrfForm,
 ) -> Result<Redirect, Status> {
     let user = page.0;
@@ -299,6 +303,7 @@ async fn update_profile(
             .await
             .map_err(server_error)?;
     }
+    fire_update(Some(hooks.inner().as_ref()), id).await;
     Ok(Redirect::to(format!("{}?updated=1", profile_url())))
 }
 
@@ -696,7 +701,7 @@ fn field(name: &str, label: &str, kind: FieldKindDef) -> FieldDef {
 /// and saves them: through `Profile::load`, `ProfileForm::read` (its checks and messages) and
 /// `Profile::save_meta`. "Display name publicly as" is a lookup of the names the user can
 /// display ([`Profile::display_name_choices`]). See the [module](self).
-pub(crate) fn profile_fields() -> ProfileFields {
+pub(crate) fn profile_fields(hooks: Option<Arc<Hooks>>) -> ProfileFields {
     ProfileFields::make()
         .field(field(
             RICH_EDITING,
@@ -731,7 +736,16 @@ pub(crate) fn profile_fields() -> ProfileFields {
             FieldKindDef::Textarea,
         ))
         .load(|db, user| Box::pin(load_fields(db, user)))
-        .save(|db, user, values| Box::pin(save_fields(db, user, values)))
+        .save(move |db, user, values| {
+            let hooks = hooks.clone();
+            Box::pin(async move {
+                let saved = save_fields(db, user, values).await?;
+                if saved.is_ok() {
+                    fire_update(hooks.as_deref(), user.id()).await;
+                }
+                Ok(saved)
+            })
+        })
         .options(|db, user, name| Box::pin(field_options(db, user, name)))
 }
 
@@ -804,6 +818,15 @@ fn posted(values: &Row, name: &str, current: &Profile) -> Option<String> {
         URL_FIELD => Some(text(URL_FIELD, &current.url)),
         DESCRIPTION => Some(text(DESCRIPTION, &current.description)),
         other => values.get(other).and_then(Value::as_str).map(str::to_owned),
+    }
+}
+
+/// `profile_update`, once, after a profile is saved. A failed or refused save never gets here.
+async fn fire_update(hooks: Option<&Hooks>, id: i64) {
+    if let Some(hooks) = hooks {
+        hooks
+            .mc_do_action(MC_PROFILE_UPDATE, ProfileUpdate { user_id: id })
+            .await;
     }
 }
 

@@ -30,6 +30,8 @@
 //! | [`MC_ADD_META_BOXES`] | `add_meta_boxes` | action | [`MetaBoxes`](super::admin::MetaBoxes) |
 //! | [`MC_SAVE_POST`] | `save_post` | action | [`SavePost`](super::payloads::SavePost) |
 //! | [`MC_REST_API_INIT`] | `rest_api_init` | action | [`RestApiInit`](super::payloads::RestApiInit) |
+//! | [`MC_USER_REGISTER`] | `user_register` | action | [`UserRegister`](super::payloads::UserRegister) |
+//! | [`MC_PROFILE_UPDATE`] | `profile_update` | action | [`ProfileUpdate`](super::payloads::ProfileUpdate) |
 
 /// `wp_head`: prints into the `<head>` (priority 1 robots, 8 styles and scripts, 10 the rest).
 pub const MC_HEAD: &str = "mc_head";
@@ -73,3 +75,8 @@ pub const MC_ADD_META_BOXES: &str = "mc_add_meta_boxes";
 pub const MC_SAVE_POST: &str = "mc_save_post";
 /// `rest_api_init`: once, before the first REST request is answered.
 pub const MC_REST_API_INIT: &str = "mc_rest_api_init";
+/// `user_register`: once after a user is created from the admin's Users screen.
+pub const MC_USER_REGISTER: &str = "mc_user_register";
+/// `profile_update`: once after a user's profile is saved (the profile page, in either admin
+/// theme, or the Users screen's Edit User form).
+pub const MC_PROFILE_UPDATE: &str = "mc_profile_update";

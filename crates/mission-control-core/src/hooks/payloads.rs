@@ -39,6 +39,20 @@ pub struct SavePost {
     pub update: bool,
 }
 
+/// `user_register`'s argument: the user that was created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserRegister {
+    /// The new user's id.
+    pub user_id: i64,
+}
+
+/// `profile_update`'s argument: the user whose profile was saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileUpdate {
+    /// The user's id.
+    pub user_id: i64,
+}
+
 /// `rest_api_init`'s argument: the registry a callback adds its routes to
 /// (`$wp_rest_server`).
 #[derive(Clone, Debug)]

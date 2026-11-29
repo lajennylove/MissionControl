@@ -315,6 +315,10 @@ pub(crate) async fn mount_panel(
         }),
         _ => log::error!("Users' pictures are off: the uploads' storage is missing"),
     }
+    // `mc_user_register` and `mc_profile_update` run from the Users screen and the profile.
+    let user_hooks = rocket
+        .state::<Arc<mission_control_core::hooks::Hooks>>()
+        .cloned();
     // Ignite first: it reserves its own pages' slugs (`login`, `profile`, ...) before a post type
     // can take one; such a type is then refused below instead of stopping the panel.
     let mut panel = Ignite::new()
@@ -359,10 +363,10 @@ pub(crate) async fn mount_panel(
         .form_widget(dashboard::quick_draft_widget())
         // WordPress's profile fields (Task 8.5), kept in the user's meta as `profile` keeps
         // them, and the picture, an image of the media library.
-        .profile_fields(profile::profile_fields())
+        .profile_fields(profile::profile_fields(user_hooks.clone()))
         .profile_picture(avatars::profile_picture())
         // WordPress's Users screens and the Roles screen, in Site.
-        .runtime_resource(users::users_screen())
+        .runtime_resource(users::users_screen(user_hooks))
         .runtime_resource(users::profile_entry())
         .runtime_resource(users::roles_screen())
         // WordPress's capabilities as abilities, and its five roles with their capabilities.

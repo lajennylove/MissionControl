@@ -52,6 +52,9 @@ use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
 use mission_control_core::content::is_email;
 use mission_control_core::content::set_user_meta;
+use mission_control_core::hooks::Hooks;
+use mission_control_core::hooks::names::{MC_PROFILE_UPDATE, MC_USER_REGISTER};
+use mission_control_core::hooks::payloads::{ProfileUpdate, UserRegister};
 use mission_control_core::users::profile::{
     EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
 };
@@ -141,10 +144,10 @@ fn role_names(row: &Row) -> Vec<String> {
 
 /// The Users screen: Ignite's, with WordPress's fields, columns, views and actions. See the
 /// [module](self).
-pub(crate) fn users_screen() -> RuntimeResource {
+pub(crate) fn users_screen(hooks: Option<Arc<Hooks>>) -> RuntimeResource {
     let mut resource = stay_on_edit(users_resource());
     resource.title = "Users".to_owned();
-    resource.data = Arc::new(McUsersData);
+    resource.data = Arc::new(McUsersData { hooks });
     resource.fields = vec![
         field("name", "Username", FieldKindDef::Text, true),
         // Text, not Ignite's Email and URL kinds: they refuse with Ignite's own wording ("Email
@@ -347,10 +350,31 @@ fn database_error(error: authz::AuthzError) -> Error {
 
 /// The Users screen's rows: Ignite's [`UsersData`], with the first and last names, the website,
 /// the role and the number of published posts. See the [module](self).
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct McUsersData;
+#[derive(Debug, Clone, Default)]
+pub(crate) struct McUsersData {
+    /// Where `mc_user_register` and `mc_profile_update` run; none runs no hook.
+    hooks: Option<Arc<Hooks>>,
+}
 
 impl McUsersData {
+    /// `user_register` (`wp-includes/user.php`, `wp_insert_user`): once, after a user is created.
+    async fn fired_register(&self, id: i64) {
+        if let Some(hooks) = &self.hooks {
+            hooks
+                .mc_do_action(MC_USER_REGISTER, UserRegister { user_id: id })
+                .await;
+        }
+    }
+
+    /// `profile_update`, as `wp_update_user` fires it: once, after an edit of the user is saved.
+    async fn fired_update(&self, id: i64) {
+        if let Some(hooks) = &self.hooks {
+            hooks
+                .mc_do_action(MC_PROFILE_UPDATE, ProfileUpdate { user_id: id })
+                .await;
+        }
+    }
+
     /// The `first_name`, `last_name` and `user_url` meta of users `ids`.
     async fn meta(db: &Database, ids: &[i64]) -> Result<HashMap<(i64, String), String>, Error> {
         let mut meta = HashMap::new();
@@ -606,6 +630,7 @@ impl RuntimeData for McUsersData {
             let row = UsersData.create(db, input.clone()).await?;
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
+            self.fired_register(id).await;
             Self::with_profile(db, row).await
         })
     }
@@ -615,6 +640,7 @@ impl RuntimeData for McUsersData {
             Self::roles_input(db, &mut input, Some(id)).await?;
             let row = UsersData.update(db, id, input.clone()).await?;
             Self::save_profile(db, id, &input).await?;
+            self.fired_update(id).await;
             Self::with_profile(db, row).await
         })
     }
@@ -677,6 +703,7 @@ impl RuntimeData for McUsersData {
             };
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
+            self.fired_register(id).await;
             Ok(Ok(Self::with_profile(db, row).await?))
         })
     }
@@ -706,6 +733,7 @@ impl RuntimeData for McUsersData {
                 Err(refused) => return Ok(Err(refused)),
             };
             Self::save_profile(db, id, &input).await?;
+            self.fired_update(id).await;
             Ok(Ok(Self::with_profile(db, row).await?))
         })
     }
@@ -1065,7 +1093,7 @@ mod tests {
     #[test]
     fn the_screens_check_wordpresss_capabilities() {
         use ignite_panel::ignite_core::{RegisteredResource, ResourceAction};
-        let users = RegisteredResource::new(users_screen()).unwrap();
+        let users = RegisteredResource::new(users_screen(None)).unwrap();
         assert_eq!(users.ability_for(ResourceAction::ViewAny), "list_users");
         assert_eq!(users.ability_for(ResourceAction::Create), "create_users");
         assert_eq!(users.ability_for(ResourceAction::Update), "edit_users");
