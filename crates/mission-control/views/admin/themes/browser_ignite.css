@@ -1,0 +1,30 @@
+/* The theme browser in Ignite's admin theme: Ignite's tokens, a responsive grid. */
+.mc-tb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 1.25rem; }
+.mc-tb-card { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.mc-tb-active { outline: 2px solid var(--color-primary); }
+.mc-tb-shot, .mc-tb-panel-shot { position: relative; display: block; aspect-ratio: 4 / 3; background: var(--color-code-bg); overflow: hidden; border-bottom: 1px solid var(--color-border); }
+.mc-tb-shot img, .mc-tb-panel-shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.mc-tb-blank { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--color-text); font-size: .875rem; }
+.mc-tb-body { display: flex; flex-direction: column; gap: .5rem; padding: 1rem 1.25rem 1.25rem; }
+.mc-tb-title { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.mc-tb-name, .mc-tb-panel-name { margin: 0; color: var(--color-heading); font-size: 1.05rem; font-weight: 600; }
+.mc-tb-panel-name { font-size: 1.4rem; margin-top: .5rem; }
+.mc-tb-meta { margin: 0; color: var(--color-text); font-size: .875rem; }
+.mc-tb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .25rem; }
+.mc-tb-actions form { margin: 0; }
+.mc-tb-label { color: var(--color-heading); font-weight: 600; font-size: .875rem; }
+.mc-tb-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; margin: .5rem 0; }
+.mc-tb-chip { display: inline-block; padding: .125rem .5rem; border: 1px solid var(--color-border); border-radius: 999px; font-size: .75rem; color: var(--color-text); }
+.mc-tb-areas { margin: .25rem 0 1rem; padding-left: 1.25rem; list-style: disc; color: var(--color-text); }
+.mc-tb-overlay { display: none; position: fixed; inset: 0; z-index: 60; }
+.mc-tb-overlay:target { display: block; }
+.mc-tb-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, .6); }
+.mc-tb-panel { position: absolute; top: 4%; bottom: 4%; left: 50%; transform: translateX(-50%); width: min(60rem, 94%); overflow: auto; padding: 0; background: var(--color-surface); }
+.mc-tb-panel-bar { display: flex; justify-content: flex-end; gap: .25rem; padding: .5rem; border-bottom: 1px solid var(--color-border); position: sticky; top: 0; background: var(--color-surface); z-index: 1; }
+.mc-tb-panel-bar a:first-child { margin-right: auto; }
+.mc-tb-panel-bar .mc-tb-close { margin-left: .5rem; }
+.mc-tb-panel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1.5rem; padding: 1.5rem; }
+.mc-tb-panel-shot { border: 1px solid var(--color-border); border-radius: var(--radius-md); align-self: start; }
+.mc-tb-preview { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; background: var(--color-page); }
+.mc-tb-preview-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .625rem 1.25rem; border-bottom: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-heading); }
+.mc-tb-preview iframe { flex: 1; width: 100%; border: 0; background: #fff; }

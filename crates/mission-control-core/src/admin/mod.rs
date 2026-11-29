@@ -21,6 +21,7 @@ pub mod posts;
 pub mod seo;
 pub mod settings;
 pub mod terms;
+pub mod theme_browser;
 
 pub use appearance::{
     ActivateError, THEMES, ThemesData, UPDATE_THEMES, WIDGETS, WidgetsData, activate_theme,
@@ -50,6 +51,9 @@ pub use terms::{
     CATEGORY_SCREEN, POST_TAG_SCREEN, TERM_SCREENS, TaxonomyScreens, TermsData, TermsPolicy,
     authorize_term_screen, custom_terms_resource, register_term_resources, term_screen_parent,
     term_screen_taxonomy, terms_resource,
+};
+pub use theme_browser::{
+    PREVIEW_CAPABILITY, PREVIEW_PARAM, ThemeCard, preview_theme, theme_cards, theme_screenshot,
 };
 
 /// `resource` with its saves staying on the edit page, as WordPress's screens do: a create goes

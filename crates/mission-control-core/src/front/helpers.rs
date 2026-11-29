@@ -77,6 +77,11 @@ pub struct PageInfo {
     /// for a page that has no schema. The SEO feature's `mc_head` callback reads it.
     #[serde(skip)]
     pub schema: Option<PageSchema>,
+    /// The tags of the theme's styles and scripts (and its global styles and fonts) for the
+    /// page's `<head>`; the front end's own `mc_head` callback prints them at priority 8, and a
+    /// callback of a plugin can read them. Empty for a page not built by a front end.
+    #[serde(skip)]
+    pub theme_head: Arc<str>,
 }
 
 /// What a printing hook (`mc_head`, `mc_footer`, `mc_body_open`) is fired with.

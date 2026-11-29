@@ -4,9 +4,13 @@
 use std::sync::Arc;
 
 use ignite_panel::AdminUser;
+use mission_control_core::admin::{PREVIEW_CAPABILITY, PREVIEW_PARAM, preview_theme};
 use mission_control_core::front::{Frontend, Query, RSS2_CONTENT_TYPE, Response};
 use mission_control_core::rest::discovery;
+use mission_control_core::theme::Theme;
 use orbit_orm::Database;
+
+use std::path::PathBuf;
 
 use crate::ADMIN_PATH;
 use crate::admin::{App, may_preview};
@@ -94,16 +98,28 @@ async fn front(
     frontend: &State<Arc<Frontend>>,
     db: &State<Arc<Database>>,
     preview: Preview,
+    theme_preview: ThemePreview,
 ) -> Result<Page, Status> {
     let path = origin.path().as_str();
     let query = origin.query().map_or("", |query| query.as_str());
     let preview = preview.0;
+    // A theme preview renders with another theme's front end and stores nothing.
+    let previewed = theme_preview.0.map(|theme| {
+        let slug = theme.slug().to_owned();
+        (frontend.for_preview(theme), slug)
+    });
+    let front: &Frontend = previewed
+        .as_ref()
+        .map_or(frontend.inner().as_ref(), |(front, _)| front);
     let answer = match preview {
-        Some(id) => frontend.respond_preview(path, query, id).await,
-        None => frontend.respond(path, query).await,
+        Some(id) => front.respond_preview(path, query, id).await,
+        None => front.respond(path, query).await,
     };
     match answer {
-        Ok(response) => {
+        Ok(mut response) => {
+            if let (Some((_, slug)), Response::Page { html, .. }) = (&previewed, &mut response) {
+                keep_preview(html, slug);
+            }
             // Not worth failing a page for: without the home option the header is left out.
             let api = match &response {
                 Response::Feed { .. } | Response::Redirect { .. } => None,
@@ -118,13 +134,56 @@ async fn front(
             Ok(Page {
                 response,
                 api,
-                private: preview.is_some(),
+                private: preview.is_some() || previewed.is_some(),
             })
         }
         Err(e) => {
             log::error!("Could not render `{path}`: {e}");
             Err(Status::InternalServerError)
         }
+    }
+}
+
+/// Where the themes are, for the theme preview.
+pub(crate) struct ThemesDir(pub(crate) PathBuf);
+
+/// The theme a request previews (`?customize_theme=slug`), when the signed-in user may: a user
+/// with `switch_themes` (the capability Activate needs) and a slug that is an installed theme.
+/// Anyone else, a visitor included, gets the site as it is: the parameter is ignored, and the
+/// session is looked up only for a request that carries it. The preview changes no option.
+struct ThemePreview(Option<Theme>);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for ThemePreview {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        let query = request.uri().query().map_or("", |query| query.as_str());
+        let Some(slug) = Query::parse(query).get(PREVIEW_PARAM).map(str::to_owned) else {
+            return Outcome::Success(Self(None));
+        };
+        let Some(themes) = request.rocket().state::<ThemesDir>() else {
+            return Outcome::Success(Self(None));
+        };
+        if let Outcome::Success(user) = request.guard::<AdminUser>().await
+            && user.can(PREVIEW_CAPABILITY)
+        {
+            return Outcome::Success(Self(preview_theme(&themes.0, &slug)));
+        }
+        Outcome::Success(Self(None))
+    }
+}
+
+/// Keeps the preview while the user browses the framed site: a script that adds the preview
+/// argument to the links of the site (WordPress's customizer rewrites them the same way).
+/// `slug` is a theme's folder name (letters, digits, `-` and `_`), so it is safe in the script.
+fn keep_preview(html: &mut String, slug: &str) {
+    let script = format!(
+        "<script>document.addEventListener('click',function(e){{var a=e.target.closest&&e.target.closest('a[href]');if(!a||a.origin!==location.origin||a.pathname.indexOf('{ADMIN_PATH}/')===0)return;var u=new URL(a.href);u.searchParams.set('{PREVIEW_PARAM}','{slug}');a.href=u.href;}},true);</script>"
+    );
+    match html.rfind("</body>") {
+        Some(at) => html.insert_str(at, &script),
+        None => html.push_str(&script),
     }
 }
 
@@ -170,7 +229,15 @@ fn preview_target(query: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::preview_target;
+    use super::{keep_preview, preview_target};
+
+    #[test]
+    fn a_theme_preview_keeps_its_argument_on_links() {
+        let mut html = "<html><body><a href=\"/\">x</a></body></html>".to_owned();
+        keep_preview(&mut html, "default");
+        assert!(html.contains("searchParams.set('customize_theme','default')"));
+        assert!(html.ends_with("</script></body></html>"));
+    }
 
     #[test]
     fn a_preview_names_its_post() {
