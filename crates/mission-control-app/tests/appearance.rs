@@ -319,7 +319,7 @@ async fn the_widget_areas_are_the_active_themes() {
     // Twenty Twenty-Six declares no widget area: only the inactive one is listed.
     let page = data.list(db, &query()).await.unwrap();
     assert_eq!(page.total, 1);
-    assert_eq!(text(&page.rows[0], "area"), "wp_inactive_widgets");
+    assert_eq!(text(&page.rows[0], "area"), "mc_inactive_widgets");
     assert_eq!(text(&page.rows[0], "name"), "Inactive widgets");
     // The default theme declares `footer`.
     activate_theme(db, &shipped_themes(), "default")
@@ -329,7 +329,7 @@ async fn the_widget_areas_are_the_active_themes() {
     assert_eq!(page.total, 2);
     assert_eq!(text(&page.rows[0], "area"), "footer");
     assert_eq!(text(&page.rows[0], "name"), "Footer");
-    assert_eq!(text(&page.rows[1], "area"), "wp_inactive_widgets");
+    assert_eq!(text(&page.rows[1], "area"), "mc_inactive_widgets");
     assert_eq!(page.rows[0]["col_widgets"], json!(0));
     // An area the theme does not declare is not there.
     assert!(
@@ -619,7 +619,7 @@ async fn activate_moves_widgets_of_areas_the_new_theme_lacks_to_inactive() {
     activate_theme(db, dir.path(), "beta").await.unwrap();
     let now = areas(db).await;
     assert_eq!(now["footer"], ["text-2", "search-2"], "{now:?}");
-    assert_eq!(now["wp_inactive_widgets"], ["categories-2"], "{now:?}");
+    assert_eq!(now["mc_inactive_widgets"], ["categories-2"], "{now:?}");
     assert!(!now.contains_key("side"), "{now:?}");
     // Nothing was deleted.
     for id in ["text-2", "search-2", "categories-2"] {
@@ -638,11 +638,11 @@ async fn activate_moves_widgets_of_areas_the_new_theme_lacks_to_inactive() {
         [
             ("footer".to_owned(), json!(2)),
             ("extra".to_owned(), json!(0)),
-            ("wp_inactive_widgets".to_owned(), json!(1)),
+            ("mc_inactive_widgets".to_owned(), json!(1)),
         ]
     );
     let inactive = beta
-        .find_by_key_for(db, &admin(), "wp_inactive_widgets")
+        .find_by_key_for(db, &admin(), "mc_inactive_widgets")
         .await
         .unwrap()
         .expect("the inactive area");
@@ -653,7 +653,7 @@ async fn activate_moves_widgets_of_areas_the_new_theme_lacks_to_inactive() {
     activate_theme(db, dir.path(), "gamma").await.unwrap();
     let now = areas(db).await;
     assert_eq!(
-        now["wp_inactive_widgets"],
+        now["mc_inactive_widgets"],
         ["categories-2", "text-2", "search-2"],
         "{now:?}"
     );
@@ -663,7 +663,7 @@ async fn activate_moves_widgets_of_areas_the_new_theme_lacks_to_inactive() {
     }
     // Activating again moves nothing twice.
     activate_theme(db, dir.path(), "gamma").await.unwrap();
-    assert_eq!(areas(db).await["wp_inactive_widgets"].len(), 3);
+    assert_eq!(areas(db).await["mc_inactive_widgets"].len(), 3);
 }
 
 // ----- The screens, in both admin themes -----
@@ -1060,7 +1060,7 @@ fn activating_a_theme_shows_the_moved_widgets_as_inactive_in_both_admin_themes()
             assert_eq!(status, Status::Ok, "{admin_theme}: {html}");
             assert!(plain(&html).contains("Inactive widgets"), "{admin_theme}");
             assert!(!html.contains("/mc-admin/widgets/footer/edit"), "{html}");
-            let (status, form) = get(&client, "/mc-admin/widgets/wp_inactive_widgets/edit").await;
+            let (status, form) = get(&client, "/mc-admin/widgets/mc_inactive_widgets/edit").await;
             assert_eq!(status, Status::Ok, "{admin_theme}: {form}");
             assert!(form.contains("Moved along"), "{admin_theme}: {form}");
             assert!(form.contains(&id), "{admin_theme}");
@@ -1073,7 +1073,7 @@ fn activating_a_theme_shows_the_moved_widgets_as_inactive_in_both_admin_themes()
             let csrf = token(&client).await;
             let response = post(
                 &client,
-                "/mc-admin/widgets/wp_inactive_widgets",
+                "/mc-admin/widgets/mc_inactive_widgets",
                 &[("_token", &csrf), ("widgets", "")],
             )
             .await;

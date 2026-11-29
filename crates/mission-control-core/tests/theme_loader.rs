@@ -657,7 +657,7 @@ fn menu_and_sidebar_tables_are_strict() {
 #[test]
 fn reserved_widget_area_ids_are_refused() {
     let themes = Themes::new();
-    for id in ["wp_inactive_widgets", "array_version"] {
+    for id in ["mc_inactive_widgets", "array_version"] {
         let error = manifest_error(
             &themes,
             &format!("name = \"X\"\n[sidebars]\n{id} = \"A\"\n"),

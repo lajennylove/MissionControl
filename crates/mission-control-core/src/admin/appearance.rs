@@ -45,7 +45,7 @@
 //!   database failure in the middle can leave an unused instance.
 //! - **Inactive widgets** is listed last, read-only: when a theme is activated
 //!   ([`activate_theme`]), the widgets of areas the new theme does not declare move there, as
-//!   WordPress's `switch_theme` does (`wp_inactive_widgets`), kept and not shown on the site; the
+//!   WordPress's `switch_theme` does (`mc_inactive_widgets`), kept and not shown on the site; the
 //!   areas with the same id keep their widgets, and nothing is deleted. Dragging a widget
 //!   between areas, and editing or reactivating an inactive widget, are not part of this screen:
 //!   a widget lives in one area, and removing it deletes it.
