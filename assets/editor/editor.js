@@ -190,7 +190,7 @@
    */
   function toCaptions(html) {
     return html.replace(
-      /(?:<p>)?\[(?:mc_|wp_)?caption([^\]]+)\]([\s\S]+?)\[\/(?:mc_|wp_)?caption\](?:<\/p>)?/g,
+      /(?:<p>)?\[caption([^\]]+)\]([\s\S]+?)\[\/caption\](?:<\/p>)?/g,
       function (all, attributes, content) {
         var id = attributes.match(/id=['"]([^'"]*)['"] ?/);
         var align = attributes.match(/align=['"]([^'"]*)['"] ?/);
