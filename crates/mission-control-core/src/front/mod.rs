@@ -18,8 +18,8 @@ mod route;
 pub use feed::RSS2_CONTENT_TYPE;
 pub use helpers::{
     DEFAULT_TITLE_SEPARATOR, HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class,
-    mc_body_open, mc_document_title, mc_footer, mc_head, mc_post_class, mc_the_content,
-    mc_the_excerpt, mc_the_title,
+    mc_body_open, mc_document_title, mc_footer, mc_get_title_rss, mc_head, mc_post_class,
+    mc_the_content, mc_the_excerpt, mc_the_title, mc_title_rss,
 };
 pub use render::{
     ActiveThemeError, Conditionals, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,

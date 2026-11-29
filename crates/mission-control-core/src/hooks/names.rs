@@ -18,6 +18,8 @@
 //! | [`MC_DOCUMENT_TITLE_SEPARATOR`] | `document_title_separator` | filter | `String`, [`PageInfo`](crate::front::PageInfo) |
 //! | [`MC_DOCUMENT_TITLE_PARTS`] | `document_title_parts` | filter | [`TitleParts`](crate::front::TitleParts), [`PageInfo`](crate::front::PageInfo) |
 //! | [`MC_DOCUMENT_TITLE`] | `document_title` | filter | `String`, [`PageInfo`](crate::front::PageInfo) |
+//! | [`MC_GET_TITLE_RSS`] | `get_wp_title_rss` | filter | `String`, [`PageInfo`](crate::front::PageInfo) |
+//! | [`MC_TITLE_RSS`] | `wp_title_rss` | filter | `String`, [`PageInfo`](crate::front::PageInfo) |
 //! | [`MC_THE_TITLE`] | `the_title` | filter | `String`, `i64` (the post id) |
 //! | [`MC_THE_CONTENT`] | `the_content` | filter | `String`, `i64` (the post id) |
 //! | [`MC_THE_EXCERPT`] | `the_excerpt` | filter | `String`, `i64` (the post id) |
@@ -47,6 +49,10 @@ pub const MC_DOCUMENT_TITLE_SEPARATOR: &str = "mc_document_title_separator";
 pub const MC_DOCUMENT_TITLE_PARTS: &str = "mc_document_title_parts";
 /// `document_title`: the finished `<title>` text.
 pub const MC_DOCUMENT_TITLE: &str = "mc_document_title";
+/// `get_wp_title_rss`: the document title as the feed's title, before `mc_title_rss`.
+pub const MC_GET_TITLE_RSS: &str = "mc_get_title_rss";
+/// `wp_title_rss`: the feed channel title, as printed.
+pub const MC_TITLE_RSS: &str = "mc_title_rss";
 /// `the_title`: a post's title on its way to the page.
 pub const MC_THE_TITLE: &str = "mc_the_title";
 /// `the_content`: a post's body on its way to the page.

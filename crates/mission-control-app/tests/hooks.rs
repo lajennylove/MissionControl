@@ -25,8 +25,9 @@ use mission_control_core::content::{NewPost, Post, PostStatus, set_option};
 use mission_control_core::front::{Frontend, HeadArgs, Response, TemplateRedirect, TitleParts};
 use mission_control_core::hooks::Hooks;
 use mission_control_core::hooks::names::{
-    MC_BODY_CLASS, MC_DOCUMENT_TITLE, MC_DOCUMENT_TITLE_PARTS, MC_FOOTER, MC_HEAD,
-    MC_PRE_DOCUMENT_TITLE, MC_TEMPLATE_REDIRECT, MC_THE_CONTENT, MC_THE_TITLE,
+    MC_BODY_CLASS, MC_DOCUMENT_TITLE, MC_DOCUMENT_TITLE_PARTS, MC_FOOTER, MC_GET_TITLE_RSS,
+    MC_HEAD, MC_PRE_DOCUMENT_TITLE, MC_TEMPLATE_REDIRECT, MC_THE_CONTENT, MC_THE_TITLE,
+    MC_TITLE_RSS,
 };
 use mission_control_core::migrations::migrator;
 use mission_control_core::theme::{check_contract, load_theme};
@@ -312,6 +313,43 @@ async fn the_feed_title_goes_through_the_document_title_filters() {
     assert_eq!(
         feed_title(&frontend, "/comments/feed/").await,
         "Comments for Feed (SEO) | Hooks Site!"
+    );
+}
+
+// `get_wp_title_rss()` filters the document title; `wp_title_rss()` filters that result, last.
+#[rocket::async_test]
+async fn the_feed_title_rss_filters_run_in_order() {
+    let site = Site::new().await;
+    site.post("Hello", "hello").await;
+    let hooks = Arc::new(Hooks::new());
+    let frontend = site.frontend(&hooks, &fixtures().join("minimal-theme"));
+    assert_eq!(feed_title(&frontend, "/feed/").await, "Hooks Site");
+
+    hooks.mc_add_filter(
+        MC_GET_TITLE_RSS,
+        |title: String, _: Arc<mission_control_core::front::PageInfo>| async move {
+            format!("{title} [get]")
+        },
+        10,
+    );
+    assert_eq!(feed_title(&frontend, "/feed/").await, "Hooks Site [get]");
+
+    hooks.mc_add_filter(
+        MC_TITLE_RSS,
+        |title: String, _: Arc<mission_control_core::front::PageInfo>| async move {
+            format!("{title} [title]")
+        },
+        10,
+    );
+    // `mc_title_rss` runs last, on the result of `mc_get_title_rss`.
+    assert_eq!(
+        feed_title(&frontend, "/feed/").await,
+        "Hooks Site [get] [title]"
+    );
+    // The comments feed of the site uses `get_wp_title_rss()` only, as WordPress does.
+    assert_eq!(
+        feed_title(&frontend, "/comments/feed/").await,
+        "Comments for Hooks Site [get]"
     );
 }
 

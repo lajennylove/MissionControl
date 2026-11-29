@@ -35,8 +35,8 @@ use serde::Serialize;
 use super::render::Conditionals;
 use crate::hooks::names::{
     MC_BODY_CLASS, MC_BODY_OPEN, MC_DOCUMENT_TITLE, MC_DOCUMENT_TITLE_PARTS,
-    MC_DOCUMENT_TITLE_SEPARATOR, MC_FOOTER, MC_HEAD, MC_POST_CLASS, MC_PRE_DOCUMENT_TITLE,
-    MC_THE_CONTENT, MC_THE_EXCERPT, MC_THE_TITLE,
+    MC_DOCUMENT_TITLE_SEPARATOR, MC_FOOTER, MC_GET_TITLE_RSS, MC_HEAD, MC_POST_CLASS,
+    MC_PRE_DOCUMENT_TITLE, MC_THE_CONTENT, MC_THE_EXCERPT, MC_THE_TITLE, MC_TITLE_RSS,
 };
 use crate::hooks::payloads::Output;
 use crate::hooks::{Hooks, THE_CONTENT};
@@ -247,6 +247,23 @@ pub async fn mc_document_title(hooks: &Hooks, parts: TitleParts, page: &PageInfo
     let title = parts.joined(&separator);
     hooks
         .mc_apply_filter(MC_DOCUMENT_TITLE, title, page.clone())
+        .await
+}
+
+/// `get_wp_title_rss()`: the document title (`title`, from [`mc_document_title`]) through
+/// `mc_get_title_rss`. WordPress passes the title and an unused deprecated argument; here the
+/// second argument is the [`PageInfo`], as for the document title filters.
+pub async fn mc_get_title_rss(hooks: &Hooks, title: String, page: &PageInfo) -> String {
+    hooks
+        .mc_apply_filter(MC_GET_TITLE_RSS, title, page.clone())
+        .await
+}
+
+/// `wp_title_rss()`: the feed channel title (the result of [`mc_get_title_rss`]) through
+/// `mc_title_rss`. It adds no separator: the separator is already in the document title.
+pub async fn mc_title_rss(hooks: &Hooks, title: String, page: &PageInfo) -> String {
+    hooks
+        .mc_apply_filter(MC_TITLE_RSS, title, page.clone())
         .await
 }
 

@@ -75,8 +75,8 @@ use serde::Serialize;
 use super::feed;
 use super::helpers::{
     HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class, mc_body_open,
-    mc_document_title, mc_footer, mc_head, mc_post_class, mc_the_content, mc_the_excerpt,
-    mc_the_title,
+    mc_document_title, mc_footer, mc_get_title_rss, mc_head, mc_post_class, mc_the_content,
+    mc_the_excerpt, mc_the_title, mc_title_rss,
 };
 use super::route::{option, text};
 use super::{
@@ -599,7 +599,8 @@ impl Frontend {
                     ..TitleParts::default()
                 };
                 let info = page_info(options, of, path, query);
-                mc_document_title(&self.hooks, parts, &info).await
+                let title = mc_document_title(&self.hooks, parts, &info).await;
+                mc_get_title_rss(&self.hooks, title, &info).await
             }
         };
         let title = match (comments, post, of) {
@@ -608,7 +609,12 @@ impl Frontend {
                 format!("Comments for {} searching on {terms}", options.name)
             }
             (true, None, _) => format!("Comments for {site_title}"),
-            (false, ..) => site_title,
+            // `wp_title_rss()`: the channel title of the main feed (the comments feeds print
+            // "Comments for" and `get_wp_title_rss()` only).
+            (false, ..) => {
+                let info = page_info(options, of, path, query);
+                mc_title_rss(&self.hooks, site_title, &info).await
+            }
         };
         let link = match post {
             Some(post) => {
