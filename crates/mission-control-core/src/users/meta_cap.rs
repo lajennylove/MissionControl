@@ -398,8 +398,8 @@ impl PostTypeCaps {
         match post_type {
             "post" | "attachment" | "revision" => Self::for_capability_type("post"),
             "page" => Self::for_capability_type("page"),
-            "nav_menu_item" | "wp_template" | "wp_template_part" | "wp_global_styles"
-            | "wp_navigation" => Self::uniform("edit_theme_options"),
+            "nav_menu_item" | "mc_template" | "mc_template_part" | "mc_global_styles"
+            | "mc_navigation" => Self::uniform("edit_theme_options"),
             "customize_changeset" => Self {
                 edit_published_posts: DO_NOT_ALLOW.to_owned(),
                 ..Self::uniform("customize")

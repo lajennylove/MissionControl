@@ -1134,13 +1134,13 @@ pub(crate) const NON_PUBLIC_TYPES: [&str; 13] = [
     "customize_changeset",
     "oembed_cache",
     "user_request",
-    "wp_block",
-    "wp_template",
-    "wp_template_part",
-    "wp_global_styles",
-    "wp_navigation",
-    "wp_font_family",
-    "wp_font_face",
+    "mc_block",
+    "mc_template",
+    "mc_template_part",
+    "mc_global_styles",
+    "mc_navigation",
+    "mc_font_family",
+    "mc_font_face",
 ];
 
 /// Whether posts of `post_type` may be shown on the site.

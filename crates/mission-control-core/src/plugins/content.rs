@@ -197,15 +197,15 @@ async fn find(db: &Database, id: i64) -> Result<Post, ContentError> {
 /// [`PostTypeCaps::for_post_type`]: crate::users::PostTypeCaps::for_post_type
 const INTERNAL_TYPES: [&str; 10] = [
     "nav_menu_item",
-    "wp_template",
-    "wp_template_part",
-    "wp_global_styles",
-    "wp_navigation",
+    "mc_template",
+    "mc_template_part",
+    "mc_global_styles",
+    "mc_navigation",
     "customize_changeset",
     "oembed_cache",
     "user_request",
-    "wp_font_family",
-    "wp_font_face",
+    "mc_font_family",
+    "mc_font_face",
 ];
 
 /// The parent of `post`, when it has one that exists and is not itself.
