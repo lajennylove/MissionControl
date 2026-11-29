@@ -81,20 +81,23 @@ async fn the_mail_plugin_sends_through_smtp_to_a_fake_server() {
     let manifest = Manifest::parse(&manifest_text).expect("the plugin's manifest parses");
 
     let (port, server) = fake_server();
-    // The plugin reads its settings from the environment, as the .env file provides them.
-    // SAFETY: this test is the only one in its process that touches these variables.
-    unsafe {
-        std::env::set_var("MAIL_MAILER", "smtp");
-        std::env::set_var("MAIL_HOST", "127.0.0.1");
-        std::env::set_var("MAIL_PORT", port.to_string());
-        std::env::set_var("MAIL_ENCRYPTION", "none");
-        std::env::set_var("MAIL_FROM_ADDRESS", "noreply@example.test");
-        std::env::set_var("MAIL_FROM_NAME", "Mission Control");
-    }
-
     let test = database().await;
     create_users_table(test.db()).await;
     migrator().unwrap().run(test.db()).await.expect("migrates");
+    // The plugin reads its settings through config-get, from the site's options (the Mail
+    // settings screen saves them there). Only the secrets come from the environment.
+    for (name, value) in [
+        ("MAIL_MAILER", "smtp"),
+        ("MAIL_HOST", "127.0.0.1"),
+        ("MAIL_PORT", &port.to_string()),
+        ("MAIL_ENCRYPTION", "none"),
+        ("MAIL_FROM_ADDRESS", "noreply@example.test"),
+        ("MAIL_FROM_NAME", "Mission Control"),
+    ] {
+        mission_control_core::content::set_option(test.db(), name, &serde_json::json!(value))
+            .await
+            .expect("the setting is saved");
+    }
     let hooks = Arc::new(Hooks::new());
     let host = PluginHost::new(Arc::clone(&hooks), test.shared()).expect("starts the host");
     let plugin = host.load(manifest, &wasm).expect("the plugin loads");

@@ -15,6 +15,7 @@ use mission_control_testing::{create_users_table, database};
 /// A migrated test database: `mc_send_mail` writes its log there.
 async fn with_log() -> mission_control_testing::TestDatabase {
     let test = database().await;
+    create_users_table(test.db()).await;
     migrator().unwrap().run(test.db()).await.unwrap();
     test
 }
@@ -145,7 +146,6 @@ fn manifest(slug: &str) -> Manifest {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
-    let db = with_log().await;
     let test = database().await;
     create_users_table(test.db()).await;
     migrator().unwrap().run(test.db()).await.unwrap();
@@ -158,14 +158,16 @@ async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
     ok.init().unwrap();
     assert_eq!(MC_MAIL_TRANSPORT, MAIL_TRANSPORT.name());
     assert_eq!(
-        mc_send_mail(db.db(), &hooks, message()).await.unwrap(),
+        mc_send_mail(test.db(), &hooks, message()).await.unwrap(),
         "wat-mail-1"
     );
 
     // Deactivated, the plugin no longer answers: the mail is refused again.
     ok.remove_hooks();
     assert_eq!(
-        mc_send_mail(db.db(), &hooks, message()).await.unwrap_err(),
+        mc_send_mail(test.db(), &hooks, message())
+            .await
+            .unwrap_err(),
         MailError::NoTransport
     );
 
@@ -177,7 +179,9 @@ async fn a_wasm_plugin_on_the_filter_is_the_mail_transport() {
         .unwrap();
     failing.init().unwrap();
     assert_eq!(
-        mc_send_mail(db.db(), &hooks, message()).await.unwrap_err(),
+        mc_send_mail(test.db(), &hooks, message())
+            .await
+            .unwrap_err(),
         MailError::Failed("The mail service refused the key.".to_owned())
     );
 }
