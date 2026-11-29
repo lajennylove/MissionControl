@@ -48,9 +48,11 @@ plugin_uri = "https://acme.example/forms"
 author = "Acme"
 author_uri = "https://acme.example"
 permissions = ["hooks", "read-content", "write-content", "migrations", "register-types",
-               "admin-pages", "rest-routes", "shortcodes", "http", "data-files", "env", "smtp"]
+               "admin-pages", "rest-routes", "shortcodes", "http", "data-files", "env", "smtp",
+               "settings"]
 hosts = ["api.acme.example", "Hooks.Acme.Example:8443", "*.cdn.acme.example"]
 env = ["ACME_API_KEY", "ACME_REGION"]
+settings = ["ACME_SITE_NAME"]
 settings_url = "/mc-admin/acme-settings"
 "#;
     let m = parse(text).expect("a full manifest parses");
@@ -71,6 +73,7 @@ settings_url = "/mc-admin/acme-settings"
     assert_eq!(m.author.as_deref(), Some("Acme"));
     assert_eq!(m.author_uri.as_deref(), Some("https://acme.example"));
     assert_eq!(m.env, ["ACME_API_KEY", "ACME_REGION"]);
+    assert_eq!(m.settings, ["ACME_SITE_NAME"]);
     assert_eq!(m.settings_url.as_deref(), Some("/mc-admin/acme-settings"));
     assert_eq!(m.permissions, Permission::ALL.to_vec());
     for permission in Permission::ALL {
@@ -190,7 +193,8 @@ fn permission_names_are_stable() {
             "http",
             "data-files",
             "env",
-            "smtp"
+            "smtp",
+            "settings"
         ]
     );
     for permission in Permission::ALL {
@@ -795,4 +799,27 @@ fn settings_url_stays_in_the_admin() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn settings_names_follow_the_settings_permission() {
+    let ok = parse(&manifest(
+        "permissions = [\"settings\"]\nsettings = [\"MAIL_HOST\"]",
+    ))
+    .unwrap();
+    assert_eq!(ok.settings, ["MAIL_HOST"]);
+    assert!(ok.allows(Permission::Settings));
+    assert_eq!(
+        parse(&manifest("settings = [\"MAIL_HOST\"]")).unwrap_err(),
+        ManifestError::SettingsWithoutPermission
+    );
+    assert_eq!(
+        parse(&manifest("permissions = [\"settings\"]")).unwrap_err(),
+        ManifestError::SettingsPermissionWithoutNames
+    );
+    let bad = manifest("permissions = [\"settings\"]\nsettings = [\"mail_host\"]");
+    assert!(matches!(
+        parse(&bad).unwrap_err(),
+        ManifestError::InvalidSettings { .. }
+    ));
 }

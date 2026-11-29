@@ -181,6 +181,8 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 use wasmtime::component::{Component, Linker, LinkerInstance, TypedFunc};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, StoreContextMut, Trap};
 
+use serde_json::Value;
+
 use super::content::{self, ContentError};
 use super::manifest::{HOST_API_VERSION, HostPattern, Manifest, Permission};
 use super::smtp;
@@ -197,15 +199,15 @@ mod bindings {
 }
 
 use bindings::mission_control::plugin::{
-    content_read, content_write, env as wit_env, hooks as wit_hooks, http as wit_http, logging,
-    smtp as wit_smtp, types as wit_types,
+    config as wit_config, content_read, content_write, env as wit_env, hooks as wit_hooks,
+    http as wit_http, logging, smtp as wit_smtp, types as wit_types,
 };
 
 /// The WIT package of the plugin API, without its version ([`HOST_API_VERSION`]).
 pub const PACKAGE: &str = "mission-control:plugin";
 
 /// The interfaces a plugin may import, with the permission each needs; `None` is always linked.
-pub const INTERFACES: [(&str, Option<Permission>); 8] = [
+pub const INTERFACES: [(&str, Option<Permission>); 9] = [
     ("logging", None),
     ("hooks", Some(Permission::Hooks)),
     ("content-read", Some(Permission::ReadContent)),
@@ -214,6 +216,7 @@ pub const INTERFACES: [(&str, Option<Permission>); 8] = [
     ("http", Some(Permission::Http)),
     ("env", Some(Permission::Env)),
     ("smtp", Some(Permission::Smtp)),
+    ("config", Some(Permission::Settings)),
 ];
 
 /// The interface a plugin exports to ship database tables (world `plugin-with-migrations`),
@@ -896,6 +899,7 @@ impl PluginHost {
             registry: self.registry.clone(),
             hosts: manifest.hosts.clone(),
             env: manifest.env.clone(),
+            settings: manifest.settings.clone(),
             limits: self.limits,
             limiter: Limiter::new(self.limits),
             log: LogBudget::default(),
@@ -1059,6 +1063,7 @@ impl PluginHost {
         }
         if manifest.allows(Permission::Smtp) {
             define("smtp", define_smtp)?;
+            define("config", define_config)?;
         }
         Ok(linker)
     }
@@ -1226,6 +1231,17 @@ fn define_smtp(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result<
          (config, message): (wit_smtp::Config, String)| {
             charge(&mut store)?;
             Ok((wit_smtp::Host::smtp_send(store.data_mut(), config, message),))
+        },
+    )
+}
+
+/// The `config` interface's import, charged.
+fn define_config(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result<()> {
+    imports.func_wrap(
+        "config-get",
+        |mut store: StoreContextMut<'_, HostState>, (key,): (String,)| {
+            charge(&mut store)?;
+            Ok((wit_config::Host::config_get(store.data_mut(), key),))
         },
     )
 }
@@ -1954,6 +1970,8 @@ struct HostState {
     hosts: Vec<HostPattern>,
     /// The environment variables the manifest lets the plugin read.
     env: Vec<String>,
+    /// The site settings the manifest lets the plugin read with `config-get`.
+    settings: Vec<String>,
     /// The host's limits.
     limits: PluginLimits,
     /// The store's limits on memories, tables and instances.
@@ -2322,6 +2340,35 @@ impl wit_http::Host for HostState {
             headers,
             body: bytes,
         })
+    }
+}
+
+impl wit_config::Host for HostState {
+    fn config_get(&mut self, key: String) -> Option<String> {
+        if self.settings.contains(&key) {
+            // A setting the admin saved: an option, read from the database. A string is
+            // returned as it is; a number or a boolean as its text; anything else is no value.
+            let db = Arc::clone(&self.db);
+            let name = key.clone();
+            let value = self
+                .run(async move {
+                    crate::content::get_option(&db, &name)
+                        .await
+                        .map_err(|_| ContentError::Failed("the setting could not be read".into()))
+                })
+                .ok()
+                .flatten()?;
+            return match value {
+                Value::String(s) => Some(s),
+                Value::Number(n) => Some(n.to_string()),
+                Value::Bool(b) => Some(b.to_string()),
+                _ => None,
+            };
+        }
+        if self.env.contains(&key) {
+            return std::env::var(&key).ok().filter(|v| !v.is_empty());
+        }
+        None
     }
 }
 

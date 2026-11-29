@@ -239,6 +239,15 @@ interface env {
     env-get: func(name: string) -> option<string>;
 }
 
+/// Settings and secrets (permission `settings`). `config-get` returns the value of a name the
+/// manifest lists: a site setting the admin saved (listed under `settings`), read from the
+/// database, or an environment variable (listed under `env`, a secret, never stored). Any other
+/// name returns `none`, so a plugin gets only the values it asked for by name (MC-T49).
+interface config {
+    /// The value of `key`, or `none` when it is not listed or not set.
+    config-get: func(key: string) -> option<string>;
+}
+
 /// Sending mail over SMTP (permission `smtp`), for a mail plugin whose transport is an SMTP
 /// server: any server, on any port. A WebAssembly component has no socket of its own, so the
 /// host speaks SMTP for it, and this is the one host piece of the mail transport (MC-T49).
@@ -387,6 +396,7 @@ world plugin {
     import http;
     import env;
     import smtp;
+    import config;
 
     export handler;
 }

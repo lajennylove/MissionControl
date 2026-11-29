@@ -12,7 +12,7 @@ wit_bindgen::generate!({
 });
 
 use exports::mission_control::plugin::handler::Guest;
-use mission_control::plugin::{env, hooks, http, smtp as wit_smtp};
+use mission_control::plugin::{config, hooks, http, smtp as wit_smtp};
 
 struct Plugin;
 
@@ -73,7 +73,7 @@ impl Guest for Plugin {
         value_json: String,
         _args_json: String,
     ) -> Result<String, String> {
-        let env_get = |key: &str| env::env_get(key);
+        let env_get = |key: &str| config::config_get(key);
         let http_call =
             |req: HttpRequest| http::http_request(&to_wit_request(req)).map(from_wit_response);
         let smtp_call = |call: Call| {

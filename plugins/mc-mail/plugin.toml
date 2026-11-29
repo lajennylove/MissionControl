@@ -7,7 +7,7 @@ requires = "0.1"
 description = "Sends Mission Control's mail through an SMTP server or Emailit's API. The mailer and the From address are set in the .env file (MAIL_MAILER, MAIL_FROM_ADDRESS, ...); passwords and API keys are read from .env and never stored."
 plugin_uri = "https://emailit.com"
 author = "Mission Control"
-permissions = ["hooks", "http", "env", "smtp"]
+permissions = ["hooks", "http", "env", "smtp", "settings"]
 hosts = [
     "api.emailit.com",
     "api.elasticemail.com",
@@ -26,21 +26,12 @@ hosts = [
     "api.sparkpost.com",
     "api.eu.sparkpost.com",
 ]
+# Secrets: read from the environment (.env) by config-get, never stored or shown.
 env = [
-    "MAIL_MAILER",
-    "MAIL_FROM_ADDRESS",
-    "MAIL_FROM_NAME",
-    "MAIL_HOST",
-    "MAIL_PORT",
-    "MAIL_ENCRYPTION",
-    "MAIL_USERNAME",
     "MAIL_PASSWORD",
-    "MAIL_AUTH",
     "EMAILIT_API_KEY",
     "ELASTICEMAIL_API_KEY",
     "MAILGUN_SECRET",
-    "MAILGUN_DOMAIN",
-    "MAILGUN_ENDPOINT",
     "MAILERSEND_API_KEY",
     "MAILJET_API_KEY",
     "MAILJET_SECRET_KEY",
@@ -48,11 +39,24 @@ env = [
     "POSTMARK_TOKEN",
     "RESEND_KEY",
     "SENDGRID_API_KEY",
-    "SENDGRID_REGION",
     "SENDPULSE_API_KEY",
     "SENDPULSE_SECRET_KEY",
     "BREVO_API_KEY",
     "SMTP2GO_API_KEY",
     "SPARKPOST_API_KEY",
+]
+# Non-secret settings: saved by the admin's Mail settings screen, in the database.
+settings = [
+    "MAIL_MAILER",
+    "MAIL_FROM_ADDRESS",
+    "MAIL_FROM_NAME",
+    "MAIL_HOST",
+    "MAIL_PORT",
+    "MAIL_ENCRYPTION",
+    "MAIL_USERNAME",
+    "MAIL_AUTH",
+    "MAILGUN_DOMAIN",
+    "MAILGUN_ENDPOINT",
+    "SENDGRID_REGION",
     "SPARKPOST_REGION",
 ]
