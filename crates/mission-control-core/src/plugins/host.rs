@@ -183,6 +183,7 @@ use wasmtime::{Config, Engine, ResourceLimiter, Store, StoreContextMut, Trap};
 
 use super::content::{self, ContentError};
 use super::manifest::{HOST_API_VERSION, HostPattern, Manifest, Permission};
+use super::smtp;
 use crate::hooks::{Hooks, Owner};
 use crate::types::{FieldGroupDef, Origin, PostTypeDef, Registry, TaxonomyDef};
 use crate::users::UserCaps;
@@ -197,14 +198,14 @@ mod bindings {
 
 use bindings::mission_control::plugin::{
     content_read, content_write, env as wit_env, hooks as wit_hooks, http as wit_http, logging,
-    types as wit_types,
+    smtp as wit_smtp, types as wit_types,
 };
 
 /// The WIT package of the plugin API, without its version ([`HOST_API_VERSION`]).
 pub const PACKAGE: &str = "mission-control:plugin";
 
 /// The interfaces a plugin may import, with the permission each needs; `None` is always linked.
-pub const INTERFACES: [(&str, Option<Permission>); 7] = [
+pub const INTERFACES: [(&str, Option<Permission>); 8] = [
     ("logging", None),
     ("hooks", Some(Permission::Hooks)),
     ("content-read", Some(Permission::ReadContent)),
@@ -212,6 +213,7 @@ pub const INTERFACES: [(&str, Option<Permission>); 7] = [
     ("types", Some(Permission::RegisterTypes)),
     ("http", Some(Permission::Http)),
     ("env", Some(Permission::Env)),
+    ("smtp", Some(Permission::Smtp)),
 ];
 
 /// The interface a plugin exports to ship database tables (world `plugin-with-migrations`),
@@ -1055,6 +1057,9 @@ impl PluginHost {
         if manifest.allows(Permission::Env) {
             define("env", define_env)?;
         }
+        if manifest.allows(Permission::Smtp) {
+            define("smtp", define_smtp)?;
+        }
         Ok(linker)
     }
 }
@@ -1209,6 +1214,18 @@ fn define_env(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result<(
         |mut store: StoreContextMut<'_, HostState>, (name,): (String,)| {
             charge(&mut store)?;
             Ok((wit_env::Host::env_get(store.data_mut(), name),))
+        },
+    )
+}
+
+/// The `smtp` interface's import, charged.
+fn define_smtp(imports: &mut LinkerInstance<'_, HostState>) -> wasmtime::Result<()> {
+    imports.func_wrap(
+        "smtp-send",
+        |mut store: StoreContextMut<'_, HostState>,
+         (config, message): (wit_smtp::Config, String)| {
+            charge(&mut store)?;
+            Ok((wit_smtp::Host::smtp_send(store.data_mut(), config, message),))
         },
     )
 }
@@ -2317,6 +2334,61 @@ impl wit_env::Host for HostState {
     }
 }
 
+/// The password the `smtp-send` import names: the value of the variable `name`, when the
+/// manifest's `env` lists it. Any other name is refused; an unset or empty variable is no
+/// password.
+pub fn password_from_env(listed: &[String], name: Option<&str>) -> Result<Option<String>, String> {
+    match name {
+        None => Ok(None),
+        Some(name) if listed.iter().any(|l| l == name) => {
+            Ok(std::env::var(name).ok().filter(|p| !p.is_empty()))
+        }
+        Some(name) => Err(format!(
+            "the variable `{}` is not in the plugin's `env` list",
+            shown(name)
+        )),
+    }
+}
+
+/// The longest host name the `smtp-send` import takes, in bytes.
+pub const MAX_SMTP_HOST_BYTES: usize = 255;
+
+impl wit_smtp::Host for HostState {
+    fn smtp_send(
+        &mut self,
+        config: wit_smtp::Config,
+        message_json: String,
+    ) -> Result<String, String> {
+        if config.host.is_empty() || config.host.len() > MAX_SMTP_HOST_BYTES {
+            return Err("the SMTP host is empty or too long".to_owned());
+        }
+        if message_json.len() > MAX_JSON_BYTES {
+            return Err("the message is too large".to_owned());
+        }
+        // The password is read here, from a variable the manifest lists, and never crosses the
+        // boundary: the plugin names the variable only.
+        let password = password_from_env(&self.env, config.password_env.as_deref())?;
+        let encryption = match config.encryption {
+            wit_smtp::Encryption::None => smtp::Encryption::None,
+            wit_smtp::Encryption::Starttls => smtp::Encryption::StartTls,
+            wit_smtp::Encryption::Tls => smtp::Encryption::Tls,
+        };
+        let auth = match config.auth {
+            wit_smtp::AuthMechanism::Plain => smtp::AuthMechanism::Plain,
+            wit_smtp::AuthMechanism::Login => smtp::AuthMechanism::Login,
+        };
+        let config = smtp::Config {
+            host: config.host,
+            port: config.port,
+            encryption,
+            username: config.username,
+            password,
+            auth,
+        };
+        smtp::send(&config, &message_json)
+    }
+}
+
 impl From<ContentError> for content_read::Error {
     fn from(error: ContentError) -> Self {
         match error {
@@ -2409,5 +2481,23 @@ impl content_write::Host for HostState {
     ) -> Result<bool, content_write::Error> {
         let user = current_user();
         Ok(self.run(content::remove_post_meta(&self.db, &user, post_id, &key))?)
+    }
+}
+
+#[cfg(test)]
+mod smtp_password_tests {
+    use super::password_from_env;
+
+    #[test]
+    fn only_a_listed_variable_gives_a_password() {
+        let listed = vec!["MC_TEST_SMTP_PASSWORD_UNSET_49".to_owned()];
+        assert_eq!(password_from_env(&listed, None), Ok(None));
+        // Listed but not set: no password, not an error (the server decides).
+        assert_eq!(
+            password_from_env(&listed, Some("MC_TEST_SMTP_PASSWORD_UNSET_49")),
+            Ok(None)
+        );
+        // Not listed: refused, whatever the site's environment holds.
+        assert!(password_from_env(&listed, Some("DATABASE_URL")).is_err());
     }
 }

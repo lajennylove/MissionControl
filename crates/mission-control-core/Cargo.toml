@@ -39,6 +39,10 @@ infer = "0.22"
 # The plugins' `http-request` import (MIT OR Apache-2.0): the blocking client over rustls, the
 # version already in the lock. No redirects, no cookies.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+# The SMTP client's TLS (MIT OR Apache-2.0): rustls over ring, the versions reqwest already locks,
+# with the web's root certificates (MPL-2.0 for webpki-roots' data, a CDLA-permissive list).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 # The logging facade Rocket 0.5 logs through.
 log = "0.4"
 # MD5 for the `Content-MD5` upload check, as WordPress checks it (MIT OR Apache-2.0). The version

@@ -48,7 +48,7 @@ plugin_uri = "https://acme.example/forms"
 author = "Acme"
 author_uri = "https://acme.example"
 permissions = ["hooks", "read-content", "write-content", "migrations", "register-types",
-               "admin-pages", "rest-routes", "shortcodes", "http", "data-files", "env"]
+               "admin-pages", "rest-routes", "shortcodes", "http", "data-files", "env", "smtp"]
 hosts = ["api.acme.example", "Hooks.Acme.Example:8443", "*.cdn.acme.example"]
 env = ["ACME_API_KEY", "ACME_REGION"]
 settings_url = "/mc-admin/acme-settings"
@@ -189,7 +189,8 @@ fn permission_names_are_stable() {
             "shortcodes",
             "http",
             "data-files",
-            "env"
+            "env",
+            "smtp"
         ]
     );
     for permission in Permission::ALL {

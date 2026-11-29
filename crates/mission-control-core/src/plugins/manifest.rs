@@ -195,11 +195,13 @@ pub enum Permission {
     DataFiles,
     /// `env`: read the environment variables listed in `env`, and only those.
     Env,
+    /// `smtp`: send mail through an SMTP server, any server (the `smtp-send` import).
+    Smtp,
 }
 
 impl Permission {
     /// Every permission, in the order of design section 4.2.
-    pub const ALL: [Permission; 11] = [
+    pub const ALL: [Permission; 12] = [
         Permission::Hooks,
         Permission::ReadContent,
         Permission::WriteContent,
@@ -211,6 +213,7 @@ impl Permission {
         Permission::Http,
         Permission::DataFiles,
         Permission::Env,
+        Permission::Smtp,
     ];
 
     /// The permission's name in the manifest, such as `read-content`.
@@ -227,6 +230,7 @@ impl Permission {
             Permission::Http => "http",
             Permission::DataFiles => "data-files",
             Permission::Env => "env",
+            Permission::Smtp => "smtp",
         }
     }
 
@@ -249,6 +253,7 @@ impl Permission {
             Permission::Http => "Connect to the web sites listed below.",
             Permission::DataFiles => "Store files in its own data folder.",
             Permission::Env => "Read the environment variables listed below.",
+            Permission::Smtp => "Send mail through an SMTP server.",
         }
     }
 }

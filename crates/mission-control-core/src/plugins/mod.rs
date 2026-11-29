@@ -27,6 +27,7 @@ mod host;
 mod lifecycle;
 mod manifest;
 mod migrations;
+mod smtp;
 
 pub use content::{MAX_META_KEY_BYTES, MAX_POST_FIELD_BYTES};
 pub use host::{
@@ -49,6 +50,10 @@ pub use migrations::{
     MAX_MIGRATION_NAME_BYTES, MAX_MIGRATIONS_JSON_BYTES, MAX_PLUGIN_MIGRATIONS, MAX_PLUGIN_TABLES,
     MAX_STATEMENTS, MAX_STRING_LENGTH, MigrationError, PLUGIN_MIGRATIONS_TABLE, PluginMigration,
     applied_migrations, parse_migrations, plugin_tables, reset_migrations, run_pending_migrations,
+};
+
+pub use smtp::{
+    AuthMechanism, Config as SmtpConfig, Encryption as SmtpEncryption, send as smtp_send,
 };
 
 pub use manifest::{

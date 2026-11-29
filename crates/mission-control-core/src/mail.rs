@@ -50,6 +50,7 @@ pub const MAX_RECIPIENTS: usize = 100;
 
 /// A message to send. `from` is left `None` for the transport to fill with the site's address.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MailMessage {
     /// The sender, `Name <address>` or an address.
     pub from: Option<String>,
