@@ -20,6 +20,7 @@ pub mod auto;
 pub mod breadcrumbs;
 pub mod context;
 pub mod front;
+pub mod local;
 pub mod preview;
 pub mod schema;
 pub mod terms;

@@ -25,6 +25,8 @@ use super::settings::refused_save;
 use crate::content::{MetaError, get_option, set_option};
 use crate::seo::auto::{RULES_OPTION, Rule};
 use crate::seo::breadcrumbs;
+use crate::seo::local;
+use crate::seo::schema::BUSINESS_KINDS;
 use crate::seo::schema::schema_fields;
 use crate::types::Registry;
 use crate::users::{UserCaps, can};
@@ -42,17 +44,20 @@ pub enum SeoScreen {
     Schemas,
     /// The breadcrumbs' settings.
     Breadcrumbs,
+    /// The business and its locations.
+    Local,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 2] = [Self::Schemas, Self::Breadcrumbs];
+    pub const ALL: [Self; 3] = [Self::Schemas, Self::Breadcrumbs, Self::Local];
 
     /// The resource's slug.
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Schemas => "seo-schemas",
             Self::Breadcrumbs => "seo-breadcrumbs",
+            Self::Local => "seo-local",
         }
     }
 
@@ -66,6 +71,7 @@ impl SeoScreen {
         match self {
             Self::Schemas => "Automatic schemas",
             Self::Breadcrumbs => "Breadcrumbs",
+            Self::Local => "Local SEO",
         }
     }
 
@@ -74,6 +80,7 @@ impl SeoScreen {
         match self {
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
+            Self::Local => local::OPTION,
         }
     }
 }
@@ -161,6 +168,77 @@ fn type_choices(registry: &Registry) -> (Choices, Choices) {
 /// start, as the Menus screen's object types are.
 pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
     match screen {
+        SeoScreen::Local => {
+            let kinds: Choices = BUSINESS_KINDS
+                .iter()
+                .map(|(v, l)| ((*v).to_owned(), (*l).to_owned()))
+                .collect();
+            let days: Choices = local::DAYS
+                .iter()
+                .map(|d| ((*d).to_owned(), (*d).to_owned()))
+                .collect();
+            let text = |name: &str, label: &str| field(name, label, FieldKindDef::Text);
+            vec![
+                field(
+                    "business_type",
+                    "Type of business (all locations)",
+                    FieldKindDef::Select(kinds.clone()),
+                ),
+                text("name", "Name of the business (blank: the site title)"),
+                field("image", "Image address", FieldKindDef::Url),
+                field("logo", "Logo address", FieldKindDef::Url),
+                field(
+                    "same_as",
+                    "Profiles elsewhere, one address per line",
+                    FieldKindDef::Textarea,
+                ),
+                flag_field(
+                    "hide_on_front_page",
+                    "Do not print the schemas on the front page",
+                ),
+                field(
+                    "locations",
+                    "Locations",
+                    FieldKindDef::Repeater(vec![
+                        text("name", "Name"),
+                        field(
+                            "business_type",
+                            "Type of business",
+                            select_with_blank(kinds),
+                        ),
+                        text("telephone", "Telephone"),
+                        field("email", "Email", FieldKindDef::Email),
+                        field("url", "Address of the location's page", FieldKindDef::Url),
+                        field("image", "Image address", FieldKindDef::Url),
+                        text("price_range", "Price range, such as $$"),
+                        text("street", "Street address"),
+                        text("locality", "City"),
+                        text("region", "State or region"),
+                        text("postal_code", "Postal code"),
+                        text("country", "Country"),
+                        field(
+                            "latitude",
+                            "Latitude",
+                            FieldKindDef::Decimal("any".to_owned()),
+                        ),
+                        field(
+                            "longitude",
+                            "Longitude",
+                            FieldKindDef::Decimal("any".to_owned()),
+                        ),
+                        field(
+                            "hours",
+                            "Opening hours",
+                            FieldKindDef::Repeater(vec![
+                                field("day", "Day", FieldKindDef::Select(days)),
+                                text("opens", "Opens, such as 09:00"),
+                                text("closes", "Closes, such as 17:00"),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]
+        }
         SeoScreen::Breadcrumbs => {
             let (post_types, taxonomies) = type_choices(registry);
             vec![
@@ -258,6 +336,17 @@ fn layout(screen: SeoScreen) -> FormLayout {
             ]),
             Section::make("Per post type").schema(["post_types"]),
             Section::make("Per taxonomy").schema(["taxonomies"]),
+        ],
+        SeoScreen::Local => vec![
+            Section::make("The business").schema([
+                "business_type",
+                "name",
+                "image",
+                "logo",
+                "same_as",
+                "hide_on_front_page",
+            ]),
+            Section::make("Locations").schema(["locations"]),
         ],
     };
     FormLayout::new()
@@ -364,7 +453,7 @@ impl SeoData {
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
             }
-            SeoScreen::Breadcrumbs => {
+            SeoScreen::Breadcrumbs | SeoScreen::Local => {
                 let object = stored.as_ref().and_then(Value::as_object);
                 for field in &self.fields {
                     let value = object.and_then(|o| o.get(&field.name));
@@ -375,13 +464,14 @@ impl SeoData {
                         FieldKindDef::Repeater(_) => json_text(value),
                         _ => match value {
                             Some(Value::String(s)) => Value::String(s.clone()),
+                            Some(Value::Number(n)) => Value::String(n.to_string()),
                             _ => Value::String(String::new()),
                         },
                     };
                     row.insert(field.name.clone(), form);
                 }
                 // The settings' defaults, shown until the screen is saved.
-                if object.is_none() {
+                if object.is_none() && self.screen == SeoScreen::Breadcrumbs {
                     let defaults = breadcrumbs::Settings::default();
                     row.insert("separator".into(), Value::String(defaults.separator));
                     row.insert("home_label".into(), Value::String(defaults.home_label));
@@ -420,6 +510,28 @@ impl SeoData {
                         .await
                         .map_err(meta_error)?;
                 }
+            }
+            SeoScreen::Local => {
+                let mut object = serde_json::Map::new();
+                for name in ["business_type", "name", "image", "logo", "same_as"] {
+                    object.insert(
+                        name.to_owned(),
+                        Value::from(text(&input, name).unwrap_or_default()),
+                    );
+                }
+                object.insert(
+                    "hide_on_front_page".to_owned(),
+                    Value::Bool(flag(&input, "hide_on_front_page").unwrap_or(false)),
+                );
+                object.insert(
+                    "locations".to_owned(),
+                    Value::Array(list(&input, "locations").unwrap_or_default()),
+                );
+                // Read and written again, so the option holds only what Local SEO uses.
+                let value = local::Local::from_value(&Value::Object(object)).to_value();
+                set_option(db, local::OPTION, &value)
+                    .await
+                    .map_err(meta_error)?;
             }
             SeoScreen::Breadcrumbs => {
                 let flag = |name: &str| flag(&input, name).unwrap_or(false);

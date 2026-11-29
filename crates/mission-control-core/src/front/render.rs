@@ -784,6 +784,7 @@ impl Frontend {
             },
             ..SchemaContext::default()
         };
+        ctx.is_front_page = matches!(resolved, Resolved::FrontPage { .. });
         let subject = if let (Some(source), Some(view)) = (singular_post(resolved), post) {
             if view.password_required {
                 return Ok(String::new());
@@ -830,6 +831,10 @@ impl Frontend {
                 term_id: term.term_id,
                 taxonomy: term.taxonomy.clone(),
             }
+        } else if ctx.is_front_page {
+            // The front page of the latest posts: the locations' schemas (Local SEO).
+            ctx.url = ctx.site_url.clone();
+            Subject::Other
         } else {
             return Ok(String::new());
         };

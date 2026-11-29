@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::auto;
 use super::context::SchemaContext;
+use super::local::Local;
 use super::schema::{SCHEMAS_META, SchemaRow, build_schemas, script_tags};
 use crate::content::{MetaError, get_post_meta, get_term_meta};
 use crate::types::Registry;
@@ -63,8 +64,20 @@ pub async fn json_ld(
     ctx: &SchemaContext,
 ) -> Result<Vec<Value>, Error> {
     let manual = stored_rows(db, subject).await?;
-    let automatic = auto::rows_for(db, registry, subject).await?;
-    Ok(build_schemas(&auto::merge(manual, automatic), ctx))
+    let mut automatic = auto::rows_for(db, registry, subject).await?;
+    // Local SEO: the front page prints the locations; a LocalBusiness schema may take one.
+    let wants_locations = ctx.is_front_page
+        || manual.iter().any(|r| r.kind == "local_business")
+        || automatic.iter().any(|r| r.kind == "local_business");
+    let mut ctx = ctx.clone();
+    if wants_locations {
+        let local = Local::load(db).await?;
+        ctx.locations = local.location_data();
+        if ctx.is_front_page {
+            automatic.extend(local.front_rows());
+        }
+    }
+    Ok(build_schemas(&auto::merge(manual, automatic), &ctx))
 }
 
 /// The JSON-LD tags for the head of the page ([`json_ld`], written by

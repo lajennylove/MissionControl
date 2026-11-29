@@ -41,6 +41,12 @@ pub struct SchemaContext {
     pub tags: Vec<String>,
     /// Whether the page is a term's archive, not a post.
     pub is_term: bool,
+    /// Whether the page is the site's front page.
+    pub is_front_page: bool,
+    /// The business's locations (Local SEO): for each, the values of a LocalBusiness schema, by
+    /// the schema editor's field names. Read when a LocalBusiness schema or the front page needs
+    /// them.
+    pub locations: Vec<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl SchemaContext {

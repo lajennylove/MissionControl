@@ -117,7 +117,8 @@ const APP_KINDS: &[(&str, &str)] = &[
     ("WebApplication", "Web application"),
 ];
 
-const BUSINESS_KINDS: &[(&str, &str)] = &[
+/// The kinds of business the LocalBusiness schema offers: `(schema.org type, label)`.
+pub const BUSINESS_KINDS: &[(&str, &str)] = &[
     ("LocalBusiness", "Local business"),
     ("Restaurant", "Restaurant"),
     ("CafeOrCoffeeShop", "Cafe or coffee shop"),
@@ -226,11 +227,17 @@ static TYPES: &[SchemaType] = &[
         slug: "local_business",
         label: "Local business",
         props: &[
+            num(
+                "location",
+                "Take the details from location number (Local SEO), blank to write them here",
+            ),
             pick("business_type", "Type", BUSINESS_KINDS),
             text("name", "Name"),
             area("description", "Description"),
             url("image", "Image address"),
             url("url", "Address of the business"),
+            url("logo", "Logo address"),
+            area("same_as", "Profiles elsewhere, one address per line"),
             text("telephone", "Telephone"),
             text("email", "Email"),
             text("price_range", "Price range"),
@@ -614,6 +621,7 @@ pub fn build_schemas(rows: &[SchemaRow], ctx: &SchemaContext) -> Vec<Value> {
         };
         let data = Data {
             map: &row.data,
+            fallback: None,
             ctx,
         };
         let built = (kind.build)(&data);
@@ -708,14 +716,27 @@ fn clean(value: Value) -> Option<Value> {
 /// A row's values with the page they are for.
 pub struct Data<'a> {
     map: &'a Map<String, Value>,
+    /// Values for the fields the row leaves empty: a location's details.
+    fallback: Option<&'a Map<String, Value>>,
     ctx: &'a SchemaContext,
 }
 
 impl<'a> Data<'a> {
+    /// The value of `name`: the row's, or when that is empty the fallback's.
+    fn value(&self, name: &str) -> Option<&'a Value> {
+        let empty = |v: &Value| {
+            matches!(v, Value::Null) || matches!(v, Value::String(s) if s.trim().is_empty())
+        };
+        self.map
+            .get(name)
+            .filter(|v| !empty(v))
+            .or_else(|| self.fallback.and_then(|m| m.get(name)))
+    }
+
     /// The text of `name` with its variables replaced; `None` when empty. A number is its
     /// digits.
     fn text(&self, name: &str) -> Option<String> {
-        let text = match self.map.get(name)? {
+        let text = match self.value(name)? {
             Value::String(s) => s.clone(),
             Value::Number(n) => n.to_string(),
             Value::Bool(true) => "true".to_owned(),
@@ -749,7 +770,7 @@ impl<'a> Data<'a> {
 
     /// The lines of `name`, each trimmed, with its variables replaced.
     fn lines(&self, name: &str) -> Vec<Value> {
-        let Some(Value::String(text)) = self.map.get(name) else {
+        let Some(Value::String(text)) = self.value(name) else {
             return Vec::new();
         };
         text.lines()
@@ -765,7 +786,11 @@ impl<'a> Data<'a> {
             Some(Value::Array(items)) => items
                 .iter()
                 .filter_map(|item| match item {
-                    Value::Object(map) => Some(Data { map, ctx: self.ctx }),
+                    Value::Object(map) => Some(Data {
+                        map,
+                        fallback: None,
+                        ctx: self.ctx,
+                    }),
                     _ => None,
                 })
                 .collect(),
@@ -918,7 +943,19 @@ pub(crate) fn opening_hours(lines: &[String]) -> Vec<Value> {
     out
 }
 
-fn local_business(d: &Data<'_>) -> Value {
+fn local_business(row: &Data<'_>) -> Value {
+    // A location of the Local SEO screen fills what the row leaves empty.
+    let location = row
+        .number("location")
+        .and_then(|n| n.as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| row.ctx.locations.get(n));
+    let d = &Data {
+        map: row.map,
+        fallback: location,
+        ctx: row.ctx,
+    };
     let ctx = d.ctx;
     let kind = d
         .text("business_type")
@@ -960,6 +997,8 @@ fn local_business(d: &Data<'_>) -> Value {
             ("description", s(d.or("description", &ctx.description))),
             ("image", s(d.or("image", &ctx.image))),
             ("url", s(d.or("url", &ctx.url))),
+            ("logo", s(d.text("logo"))),
+            ("sameAs", Value::Array(d.lines("same_as"))),
             ("telephone", s(d.text("telephone"))),
             ("email", s(d.text("email"))),
             ("priceRange", s(d.text("price_range"))),
