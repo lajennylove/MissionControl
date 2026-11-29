@@ -15,7 +15,8 @@ use chrono::NaiveDate;
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
 use mission_control_core::content::{
-    NewPost, NewTerm, Post, PostStatus, Taxonomy, set_option, set_post_meta, set_user_meta,
+    NewPost, NewTerm, Post, PostStatus, Taxonomy, get_post_meta, set_option, set_post_meta,
+    set_user_meta,
 };
 use mission_control_core::front::{Frontend, Response};
 use mission_control_core::hooks::Hooks;
@@ -1113,4 +1114,30 @@ async fn a_book_with_no_acf_values_prints_none_of_them() {
     assert!(!main.contains("<dt>"), "{main}");
     assert!(!main.contains("<li>"), "{main}");
     assert!(!main.contains("Publisher"), "{main}");
+}
+
+#[rocket::async_test]
+async fn a_book_single_prints_its_cover_image_from_the_media_library() {
+    let site = Site::new().await;
+    let book = site.post("book", "Cover", "cover-book", 5).await;
+    site.feature(&book).await;
+    let image = get_post_meta(site.db(), book.id, "_thumbnail_id")
+        .await
+        .unwrap()
+        .and_then(|value| value.as_i64())
+        .expect("the image the feature helper attached");
+    let registry = Registry::default();
+    registry.register(book_details_group()).unwrap();
+    update_field(site.db(), &registry, book.id, "cover", json!(image))
+        .await
+        .unwrap();
+    let client = site.client(book_with_details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/cover-book/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    assert!(
+        main.contains("src=\"/mc-content/uploads/2026/03/rocket.jpg\""),
+        "the cover's url, as the image format gives it: {main}"
+    );
 }

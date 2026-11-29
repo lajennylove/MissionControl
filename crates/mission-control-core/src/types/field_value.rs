@@ -270,10 +270,10 @@ pub(crate) async fn field_for(
     name: &str,
 ) -> Result<Option<FieldDef>, FieldError> {
     let reference = get_post_meta(db, post_id, &format!("_{name}")).await?;
-    if let Some(key) = reference.as_ref().and_then(Value::as_str) {
-        if let Some(def) = find_field(registry, |field| field.key == key) {
-            return Ok(Some(def));
-        }
+    if let Some(key) = reference.as_ref().and_then(Value::as_str)
+        && let Some(def) = find_field(registry, |field| field.key == key)
+    {
+        return Ok(Some(def));
     }
     Ok(resolve_field(registry, name))
 }

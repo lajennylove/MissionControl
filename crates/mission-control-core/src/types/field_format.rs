@@ -207,10 +207,10 @@ pub(crate) async fn format_value(
 /// a URL (a string of a `url` or `link` field, or under a `url` or `link` key) through
 /// [`safe_url`].
 pub(crate) fn escape_value(def: &FieldDef, value: Value) -> Value {
-    if matches!(def.kind, FieldKindDef::Url | FieldKindDef::Link) {
-        if let Some(url) = value.as_str() {
-            return json!(safe_url(url));
-        }
+    if matches!(def.kind, FieldKindDef::Url | FieldKindDef::Link)
+        && let Some(url) = value.as_str()
+    {
+        return json!(safe_url(url));
     }
     escape_tree(value, None)
 }
