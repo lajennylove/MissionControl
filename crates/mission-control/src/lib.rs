@@ -447,7 +447,16 @@ async fn ignite(
     let frontend =
         Frontend::new(Arc::clone(&db), hooks, theme).with_registry(Arc::clone(&types.registry));
     let mut rocket = rocket.mount("/", front::routes(FRONT_RANK));
-    for (prefix, dir) in frontend.asset_dirs() {
+    // The built assets of every installed theme, not only the active one's: a theme preview
+    // shows another theme, which needs its own styles and scripts.
+    let mut asset_dirs: std::collections::BTreeMap<String, std::path::PathBuf> =
+        frontend.asset_dirs().into_iter().collect();
+    for installed in mission_control_core::admin::installed_themes(&config.themes_dir) {
+        for (prefix, dir) in mission_control_core::front::theme_asset_dirs(&installed) {
+            asset_dirs.entry(prefix).or_insert(dir);
+        }
+    }
+    for (prefix, dir) in asset_dirs {
         // `Missing`: a theme that has not been built has no folder yet. Dot files and index
         // pages are not served.
         rocket = rocket.mount(
@@ -456,6 +465,7 @@ async fn ignite(
         );
     }
     Ok(rocket
+        .manage(front::ThemesDir(config.themes_dir.clone()))
         .manage(db)
         .manage(scheduler)
         .manage(plugins)

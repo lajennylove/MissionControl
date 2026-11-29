@@ -263,7 +263,7 @@ impl std::error::Error for ActiveThemeError {
 
 /// True for a non-empty run of ASCII letters, digits, `-` and `_`, so a slug read from the
 /// database names a folder directly inside the themes folder.
-fn is_theme_slug(text: &str) -> bool {
+pub fn is_theme_slug(text: &str) -> bool {
     !text.is_empty()
         && text
             .bytes()
@@ -294,6 +294,10 @@ pub struct Frontend {
     global_styles: String,
     /// The `theme.json` and the slug and folder of the theme that has it, for its fonts.
     theme_json: Option<(serde_json::Value, String, PathBuf)>,
+    /// What [`head`](Self::head) makes, kept for the pages: the `mc_head` callback of the front
+    /// end prints the page's copy ([`PageInfo::theme_head`]), so one set of hooks serves a
+    /// front end for any theme (a preview, see [`for_preview`](Self::for_preview)).
+    head_styles: Arc<str>,
 }
 
 /// The `mc_head` callback of the front end itself: the robots meta tag at priority 1, as
@@ -319,6 +323,35 @@ impl Frontend {
     /// Each theme's built assets are its `public/build` folder, served at
     /// [`asset_dirs`](Self::asset_dirs).
     pub fn new(db: Arc<Database>, hooks: Arc<Hooks>, theme: Theme) -> Self {
+        let frontend = Self::build(db, hooks, theme, None);
+        frontend.register_head();
+        for violation in crate::theme::check_contract(&frontend.theme) {
+            log::warn!("{violation}");
+        }
+        frontend
+    }
+
+    /// A front end that shows `theme` the way this one shows its own, for a preview: the same
+    /// database, hooks, registry and plugins, so the site's content, SEO tags and plugins' output
+    /// are the same; only the theme's templates, styles and scripts differ. It registers nothing
+    /// on the hooks, so the site's own front end keeps printing its own theme's styles. Nothing
+    /// is stored: the active theme is not touched.
+    #[must_use]
+    pub fn for_preview(&self, theme: Theme) -> Self {
+        Self::build(
+            Arc::clone(&self.db),
+            Arc::clone(&self.hooks),
+            theme,
+            self.registry.clone(),
+        )
+    }
+
+    fn build(
+        db: Arc<Database>,
+        hooks: Arc<Hooks>,
+        theme: Theme,
+        registry: Option<Arc<crate::types::Registry>>,
+    ) -> Self {
         let mut assets = Assets::empty();
         for theme in themes_of(&theme) {
             assets = assets.namespace(
@@ -336,20 +369,18 @@ impl Frontend {
                 global_stylesheet(json)
             )
         });
-        let frontend = Self {
+        let mut frontend = Self {
             loader: theme.loader(),
             db,
-            registry: None,
+            registry,
             hooks,
             theme,
             assets,
             global_styles,
             theme_json: json,
+            head_styles: Arc::from(""),
         };
-        frontend.register_head();
-        for violation in crate::theme::check_contract(&frontend.theme) {
-            log::warn!("{violation}");
-        }
+        frontend.head_styles = frontend.head().into();
         frontend
     }
 
@@ -376,14 +407,10 @@ impl Frontend {
             },
             ROBOTS_PRIORITY,
         );
-        let styles = self.head();
         self.hooks.mc_add_action_as(
             Owner::Frontend,
             MC_HEAD,
-            move |args: Arc<HeadArgs>| {
-                let styles = styles.clone();
-                async move { args.out.print(&styles) }
-            },
+            move |args: Arc<HeadArgs>| async move { args.out.print(&*args.page.theme_head) },
             STYLES_PRIORITY,
         );
         crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
@@ -409,15 +436,7 @@ impl Frontend {
     /// The folders of built assets to serve, as (URL prefix, folder): each theme's
     /// `public/build`, at `/themes/{slug}/build`. A folder may not exist until the theme is built.
     pub fn asset_dirs(&self) -> Vec<(String, PathBuf)> {
-        themes_of(&self.theme)
-            .into_iter()
-            .map(|theme| {
-                (
-                    asset_prefix(theme.slug()),
-                    theme.dir().join("public").join("build"),
-                )
-            })
-            .collect()
+        theme_asset_dirs(&self.theme)
     }
 
     /// Answers the request for `path` (from the site's root, still percent-encoded) and `query`
@@ -692,6 +711,7 @@ impl Frontend {
             .await?;
         let page = &Arc::new(PageInfo {
             schema,
+            theme_head: Arc::clone(&self.head_styles),
             ..(**page).clone()
         });
         let head = mc_head(&self.hooks, page).await;
@@ -1262,6 +1282,20 @@ fn themes_of(theme: &Theme) -> Vec<&Theme> {
     std::iter::once(theme).chain(theme.parent()).collect()
 }
 
+/// The folders of built assets of `theme` and its parent, as (URL prefix, folder): each theme's
+/// `public/build`, at `/themes/{slug}/build`. A folder may not exist until the theme is built.
+pub fn theme_asset_dirs(theme: &Theme) -> Vec<(String, PathBuf)> {
+    themes_of(theme)
+        .into_iter()
+        .map(|theme| {
+            (
+                asset_prefix(theme.slug()),
+                theme.dir().join("public").join("build"),
+            )
+        })
+        .collect()
+}
+
 /// The URL prefix a theme's built assets are served under.
 fn asset_prefix(slug: &str) -> String {
     format!("/themes/{slug}/build")
@@ -1544,6 +1578,7 @@ fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) ->
         post_type: post.map(|p| p.post_type.clone()),
         post_title: post.map(|p| p.title.clone()),
         schema: None,
+        theme_head: Arc::default(),
     }
 }
 

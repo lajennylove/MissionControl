@@ -7,6 +7,8 @@ description = "The default theme shipped with Mission Control: a clean, readable
 license = "GPL-2.0-or-later"
 requires = "0.1"
 supports = ["title-tag", "menus", "widgets", "post-thumbnails", "html5", "responsive-embeds"]
+# The Tags header: shown on the Themes screen's details.
+tags = ["blog", "one-column", "custom-menu", "featured-images"]
 
 # Menu locations (register_nav_menus): `menus.primary` in the templates.
 [menus]

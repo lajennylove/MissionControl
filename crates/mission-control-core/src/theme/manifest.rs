@@ -12,6 +12,7 @@
 //! tested = "0.1"            # Tested up to
 //! template = "orbit-base"   # the parent theme's slug, for a child theme
 //! supports = ["menus", "post-thumbnails", "custom-logo"]
+//! tags = ["blog", "one-column"]   # the Tags header, shown on the Themes screen's details
 //!
 //! [menus]                   # register_nav_menus: location => description
 //! primary = "Primary menu"
@@ -84,6 +85,9 @@ pub struct Manifest {
     /// `menus` and `widgets` when the theme declares menu locations or widget areas and does not
     /// list them.
     pub supports: Vec<Support>,
+    /// The theme's tags (WordPress's `Tags` header), trimmed, in the order written, without
+    /// empty or repeated ones: at most [`MAX_TAGS`], each at most [`MAX_TAG_LENGTH`] characters.
+    pub tags: Vec<String>,
     /// The theme's menu locations (`register_nav_menus`), in the order written.
     pub menus: Vec<MenuLocation>,
     /// The theme's widget areas (`register_sidebar`), in the order written.
@@ -197,6 +201,8 @@ struct RawManifest {
     template: Option<String>,
     #[serde(default)]
     supports: Vec<Support>,
+    #[serde(default)]
+    tags: Vec<String>,
     menus: Option<toml::Table>,
     sidebars: Option<toml::Table>,
     image_sizes: Option<toml::Table>,
@@ -234,6 +240,7 @@ impl Manifest {
             .map(|(id, name)| Sidebar { id, name })
             .collect::<Vec<_>>();
         let image_sizes = image_sizes(raw.image_sizes).map_err(invalid)?;
+        let tags = tags(raw.tags).map_err(invalid)?;
         let mut supports = raw.supports;
         if !menus.is_empty() && !supports.contains(&Support::Menus) {
             supports.push(Support::Menus);
@@ -252,6 +259,7 @@ impl Manifest {
             tested: raw.tested,
             template: raw.template.filter(|template| !template.is_empty()),
             supports,
+            tags,
             menus,
             sidebars,
             image_sizes,
@@ -262,6 +270,34 @@ impl Manifest {
     pub fn supports(&self, feature: Support) -> bool {
         self.supports.contains(&feature)
     }
+}
+
+/// The most tags a theme lists.
+pub const MAX_TAGS: usize = 20;
+
+/// The longest tag, in characters.
+pub const MAX_TAG_LENGTH: usize = 40;
+
+/// The `tags` list: each tag trimmed, empty and repeated ones dropped, at most [`MAX_TAGS`] tags
+/// of at most [`MAX_TAG_LENGTH`] characters (the error never repeats a tag).
+fn tags(raw: Vec<String>) -> Result<Vec<String>, String> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in raw {
+        let tag = tag.trim();
+        if tag.is_empty() || tags.iter().any(|t| t == tag) {
+            continue;
+        }
+        if tag.chars().count() > MAX_TAG_LENGTH {
+            return Err(format!(
+                "a `tags` entry is longer than {MAX_TAG_LENGTH} characters"
+            ));
+        }
+        tags.push(tag.to_owned());
+    }
+    if tags.len() > MAX_TAGS {
+        return Err(format!("`tags` lists more than {MAX_TAGS} tags"));
+    }
+    Ok(tags)
 }
 
 /// The `[image_sizes]` table: each name lowercase letters, digits, `-` and `_` (at most

@@ -24,6 +24,9 @@ supports = [
     "automatic-feed-links",
 ]
 
+# The Tags header: shown on the Themes screen's details.
+tags = ["blog", "one-column", "custom-logo", "custom-menu", "featured-images"]
+
 # Menu locations (register_nav_menus): `menus.primary` in the header, and the two footer menus
 # Twenty Twenty-Five's footer shows, empty until the site owner assigns menus.
 [menus]

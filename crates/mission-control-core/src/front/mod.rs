@@ -23,7 +23,7 @@ pub use helpers::{
 };
 pub use render::{
     ActiveThemeError, Conditionals, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,
-    load_active_theme, site_address,
+    is_theme_slug, load_active_theme, site_address, theme_asset_dirs,
 };
 pub(crate) use render::{Options, featured_image, local, trim_excerpt};
 pub use route::{
