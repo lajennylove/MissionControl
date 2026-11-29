@@ -607,6 +607,9 @@ async fn a_theme_is_deleted_only_when_inactive_and_the_default_is_never_deleted(
     let (_, config) = install(dir.path(), "Theme Delete").await;
     let db = Database::connect(&config.database_url).await.unwrap();
     let themes = config.themes_dir.clone();
+    // An administrator holds `delete_themes`.
+    let admin = ignite_panel::ignite_core::ActingUser::new(1, "Ann", "ann@example.test")
+        .with_ability("delete_themes");
     // The fake theme is installed (and recorded), so there is a non-default theme to delete.
     bundle::restore(&db, &themes, &config.plugins_dir, &fake_bundle())
         .await
@@ -617,18 +620,18 @@ async fn a_theme_is_deleted_only_when_inactive_and_the_default_is_never_deleted(
         .await
         .unwrap();
     assert!(matches!(
-        delete_theme(&db, &themes, "fake-theme").await,
+        delete_theme(&db, &themes, "fake-theme", &admin).await,
         Err(DeleteThemeError::Active)
     ));
     assert!(themes.join("fake-theme").join("theme.toml").is_file());
 
     // The default theme is refused, whether or not it is active.
     assert!(matches!(
-        delete_theme(&db, &themes, "twentytwentysix").await,
+        delete_theme(&db, &themes, "twentytwentysix", &admin).await,
         Err(DeleteThemeError::Default)
     ));
     assert!(matches!(
-        delete_theme(&db, &themes, "missing-theme").await,
+        delete_theme(&db, &themes, "missing-theme", &admin).await,
         Err(DeleteThemeError::NotInstalled)
     ));
 
@@ -636,7 +639,9 @@ async fn a_theme_is_deleted_only_when_inactive_and_the_default_is_never_deleted(
     set_option(&db, "stylesheet", &json!("twentytwentysix"))
         .await
         .unwrap();
-    delete_theme(&db, &themes, "fake-theme").await.unwrap();
+    delete_theme(&db, &themes, "fake-theme", &admin)
+        .await
+        .unwrap();
     assert!(!themes.join("fake-theme").exists());
     assert!(
         bundle::state(&db)
@@ -663,4 +668,47 @@ async fn a_theme_is_deleted_only_when_inactive_and_the_default_is_never_deleted(
         "the Delete action asks for a confirmation"
     );
     db.close().await;
+}
+
+#[rocket::async_test]
+async fn a_user_with_switch_themes_but_not_delete_themes_cannot_delete_a_theme() {
+    // WordPress grants `delete_themes` to the administrator only: a switcher is refused, and
+    // the theme's folder is kept.
+    use mission_control_core::admin::{DeleteThemeError, delete_theme};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, config) = install(dir.path(), "Switcher Site").await;
+    let db = Database::connect(&config.database_url).await.unwrap();
+    let themes = config.themes_dir.clone();
+    bundle_restore_fake(&db, &config).await;
+    let switcher = ignite_panel::ignite_core::ActingUser::new(2, "Sam", "sam@example.test")
+        .with_ability("switch_themes")
+        .with_ability("edit_theme_options");
+    assert!(matches!(
+        delete_theme(&db, &themes, "fake-theme", &switcher).await,
+        Err(DeleteThemeError::NotAllowed)
+    ));
+    assert!(
+        themes.join("fake-theme").join("theme.toml").is_file(),
+        "the theme is kept"
+    );
+    assert!(
+        !mission_control_core::bundle::state(&db)
+            .await
+            .unwrap()
+            .deleted
+            .contains("theme:fake-theme")
+    );
+    db.close().await;
+}
+
+/// Installs the fake theme (and records it) for `config`.
+async fn bundle_restore_fake(db: &Database, config: &Config) {
+    mission_control_core::bundle::restore(
+        db,
+        &config.themes_dir,
+        &config.plugins_dir,
+        &fake_bundle(),
+    )
+    .await
+    .unwrap();
 }

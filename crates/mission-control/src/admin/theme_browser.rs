@@ -24,6 +24,7 @@ use std::io::{self, Cursor};
 use std::sync::Arc;
 
 use ignite_panel::{AdminUser, CsrfToken};
+use mission_control_core::admin::appearance::DELETE_THEMES;
 use mission_control_core::admin::{
     PREVIEW_CAPABILITY, PREVIEW_PARAM, THEMES, ThemeCard, theme_cards, theme_screenshot,
 };
@@ -33,6 +34,8 @@ use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::{ContentType, Header, Method, Status};
 use rocket::{Request, Response, Route, State};
 use serde_json::{Value, json};
+
+use mission_control_core::front::DEFAULT_THEME;
 
 use super::ADMIN_PATH;
 use super::wordpress_theme::NAME as WORDPRESS;
@@ -85,6 +88,10 @@ fn activate_url(card: &ThemeCard) -> String {
     format!("{ADMIN_PATH}/{THEMES}/{}/actions/activate", card.slug)
 }
 
+fn delete_url(card: &ThemeCard) -> String {
+    format!("{ADMIN_PATH}/{THEMES}/{}/actions/delete", card.slug)
+}
+
 fn or_unknown(text: &str) -> &str {
     if text.is_empty() { "Unknown" } else { text }
 }
@@ -94,6 +101,7 @@ fn or_unknown(text: &str) -> &str {
 fn context(
     cards: &[ThemeCard],
     can_switch: bool,
+    can_delete: bool,
     token: &str,
     preview: Option<&str>,
     css: &str,
@@ -124,6 +132,10 @@ fn context(
                 "screenshot_url": screenshot_url(card),
                 "active": card.active,
                 "show_activate": can_switch && !card.active,
+                // WordPress's Delete theme: `delete_themes`, an inactive theme that is not the
+                // default. The row action refuses the rest.
+                "show_delete": can_delete && !card.active && card.slug != DEFAULT_THEME,
+                "delete_url": delete_url(card),
                 "show_preview": can_switch,
                 "activate_url": activate_url(card),
                 "preview_url": format!("{}?{PREVIEW_QUERY}={}", themes_url(), card.slug),
@@ -172,6 +184,7 @@ fn render(
     cards: &[ThemeCard],
     wordpress: bool,
     can_switch: bool,
+    can_delete: bool,
     token: &str,
     preview: Option<&str>,
 ) -> Option<String> {
@@ -183,7 +196,7 @@ fn render(
     match propel_runtime::render(
         &Views,
         view,
-        &context(cards, can_switch, token, preview, css),
+        &context(cards, can_switch, can_delete, token, preview, css),
     ) {
         Ok(html) => Some(html),
         Err(e) => {
@@ -283,6 +296,7 @@ impl Fairing for ThemeBrowserViews {
             &cards,
             wordpress,
             user.can(PREVIEW_CAPABILITY),
+            user.can(DELETE_THEMES),
             token.value(),
             preview,
         ) else {
@@ -371,12 +385,13 @@ mod tests {
     fn both_views_render_the_cards_and_the_preview() {
         let cards = [card("one", true), card("two", false)];
         for wordpress in [true, false] {
-            let html = render(&cards, wordpress, true, "tok", Some("two")).expect("renders");
+            let html = render(&cards, wordpress, true, true, "tok", Some("two")).expect("renders");
             assert!(html.contains("id=\"theme-one\""), "{html}");
             assert!(html.contains("/mc-admin/themes/two/actions/activate"));
             assert!(!html.contains("/mc-admin/themes/one/actions/activate"));
             assert!(html.contains("/?customize_theme=two"));
-            let plain = render(&cards, wordpress, false, "tok", Some("two")).expect("renders");
+            let plain =
+                render(&cards, wordpress, false, false, "tok", Some("two")).expect("renders");
             assert!(!plain.contains("actions/activate"));
             assert!(!plain.contains("customize_theme"));
         }

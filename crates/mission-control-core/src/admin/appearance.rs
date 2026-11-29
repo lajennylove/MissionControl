@@ -51,16 +51,18 @@
 //!   a widget lives in one area, and removing it deletes it.
 //!
 //! Both screens need `edit_theme_options` to open (as `themes` and `widgets` do);
-//! Activate needs `switch_themes`. They have no New or Delete (`do_not_allow`, as the Your
-//! Profile entry).
+//! Activate needs `switch_themes`. Delete needs `delete_themes`, which WordPress grants to the
+//! administrator only; an inactive theme is deleted from its row, and the active and the
+//! default theme have no Delete. There is no New (`do_not_allow`, as the Your Profile entry).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ignite_core::{
-    ActingUser, ColumnDef, FieldDef, FieldKindDef, ListQuery, Operation, Page, RepeaterSettings,
-    Row, RowAction, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, ValidationError,
+    ActingUser, ActionAbility, ColumnDef, FieldDef, FieldKindDef, ListFilter, ListQuery, Operation,
+    Page, RepeaterSettings, Row, RowAction, RuntimeData, RuntimeError, RuntimeFuture,
+    RuntimeResource, ValidationError,
 };
 use orbit_orm::{Database, Error};
 use serde_json::{Map, Value, json};
@@ -99,6 +101,9 @@ const EDIT_THEME_OPTIONS: &str = "edit_theme_options";
 
 /// What Activate needs, as `themes?action=activate`.
 const SWITCH_THEMES: &str = "switch_themes";
+/// The capability Delete theme needs: WordPress grants it to the administrator only
+/// (`populate_roles_300`).
+pub const DELETE_THEMES: &str = "delete_themes";
 
 /// WordPress's own capability that nobody holds, so a screen has no New and no Delete.
 const DO_NOT_ALLOW: &str = "do_not_allow";
@@ -255,6 +260,8 @@ pub enum DeleteThemeError {
     Active,
     /// The default theme, which is never deleted (WordPress's `WP_DEFAULT_THEME`).
     Default,
+    /// The user lacks `delete_themes` (WordPress grants it to the administrator only).
+    NotAllowed,
     /// The database refused a query.
     Database(Error),
     /// The deletion could not be recorded, so the theme is kept.
@@ -271,6 +278,7 @@ impl std::fmt::Display for DeleteThemeError {
                 f.write_str("The active theme cannot be deleted. Activate another theme first.")
             }
             Self::Default => f.write_str("The default theme cannot be deleted."),
+            Self::NotAllowed => f.write_str("You are not allowed to delete themes."),
             Self::Database(e) => e.fmt(f),
             Self::Record(e) => write!(f, "The theme could not be recorded as deleted: {e}"),
             Self::Io(e) => write!(f, "The theme's folder could not be removed: {e}"),
@@ -293,7 +301,11 @@ pub async fn delete_theme(
     db: &Database,
     themes_dir: &Path,
     slug: &str,
+    user: &ActingUser,
 ) -> Result<(), DeleteThemeError> {
+    if !user.can(DELETE_THEMES) {
+        return Err(DeleteThemeError::NotAllowed);
+    }
     let folder = themes_dir.join(slug);
     let is_folder = folder.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     if !is_theme_slug(slug) || !is_folder {
@@ -365,6 +377,9 @@ const T_VERSION: &str = "version";
 const T_AUTHOR: &str = "author";
 const T_DESCRIPTION: &str = "description";
 const T_ACTIVE: &str = "active";
+/// Whether the theme can be deleted: inactive, and not the default (the built-in Delete hides
+/// on the rows where this is false).
+const T_DELETABLE: &str = "deletable";
 const COL_T_NAME: &str = "col_name";
 const COL_T_VERSION: &str = "col_version";
 const COL_T_AUTHOR: &str = "col_author";
@@ -401,6 +416,10 @@ pub fn themes_resource(themes_dir: &Path, label: &str) -> RuntimeResource {
         .record_route_key_name(T_SLUG)
         // A theme's page shows its details and has no Save.
         .read_only_when(|_| true)
+        // WordPress's Delete theme: an inactive theme that is not the default. The built-in
+        // Delete does the deletion (see `ThemesData::delete_by_key_for`), and it is hidden, and
+        // refused, on the other rows.
+        .hide_default_delete_when(ListFilter::new().where_eq(T_DELETABLE, false))
         .row_action(
             RowAction::make("activate")
                 .label("Activate")
@@ -423,28 +442,26 @@ pub fn themes_resource(themes_dir: &Path, label: &str) -> RuntimeResource {
                 })
                 .success_notification_title("New theme activated."),
         )
-        // WordPress's Delete theme: an inactive theme only, after the owner confirms. The
-        // default theme and the active one have no Delete button; the action refuses them too.
+        // WordPress's Delete theme, from the theme's details: `delete_themes` (the
+        // administrator), an inactive theme that is not the default, and confirmed first.
         .row_action(
             RowAction::make("delete")
                 .label("Delete")
+                .authorize(ActionAbility::Delete)
                 .requires_confirmation()
                 .modal_description(
                     "Delete this theme's files? The theme will not come back at start-up. This \
                      cannot be undone.",
                 )
-                .hidden(|row| {
-                    row.get(T_ACTIVE) == Some(&Value::Bool(true))
-                        || row.get(T_SLUG).and_then(Value::as_str) == Some(DEFAULT_THEME)
-                })
-                .action(move |db, _user, _id, record| {
+                .hidden(|row| row.get(T_DELETABLE) == Some(&Value::Bool(false)))
+                .action(move |db, user, _id, record| {
                     let themes_dir = Arc::clone(&delete_dir);
                     Box::pin(async move {
                         let slug = record
                             .get(T_SLUG)
                             .and_then(Value::as_str)
                             .unwrap_or_default();
-                        match delete_theme(db, &themes_dir, slug).await {
+                        match delete_theme(db, &themes_dir, slug, user).await {
                             Ok(()) => Ok(Ok(())),
                             Err(DeleteThemeError::Database(e)) => Err(e),
                             Err(other) => Ok(Err(other.to_string())),
@@ -473,7 +490,7 @@ pub fn themes_resource(themes_dir: &Path, label: &str) -> RuntimeResource {
         view: EDIT_THEME_OPTIONS,
         create: DO_NOT_ALLOW,
         update: SWITCH_THEMES,
-        delete: DO_NOT_ALLOW,
+        delete: DELETE_THEMES,
     }
     .apply(resource)
 }
@@ -506,6 +523,10 @@ impl ThemesData {
         let mut row = Row::new();
         row.insert(T_SLUG.into(), json!(theme.slug()));
         row.insert(T_ACTIVE.into(), json!(is_active));
+        row.insert(
+            T_DELETABLE.into(),
+            json!(!is_active && theme.slug() != DEFAULT_THEME),
+        );
         row.insert(T_NAME.into(), json!(manifest.name));
         row.insert(T_VERSION.into(), text(&manifest.version));
         row.insert(T_AUTHOR.into(), text(&manifest.author));
@@ -572,6 +593,24 @@ impl RuntimeData for ThemesData {
 
     fn delete<'a>(&'a self, _db: &'a Database, _id: i64) -> RuntimeFuture<'a, u64> {
         Box::pin(async { Ok(0) })
+    }
+
+    /// Deletes the theme `key` (its slug), as WordPress's Delete theme: one row when it is
+    /// deleted. A refusal (not allowed, active, default, not installed) deletes nothing and
+    /// returns 0; the caller has already checked the ability and the row's visibility.
+    fn delete_by_key_for<'a>(
+        &'a self,
+        db: &'a Database,
+        user: &'a ActingUser,
+        key: &'a str,
+    ) -> RuntimeFuture<'a, u64> {
+        Box::pin(async move {
+            match delete_theme(db, &self.themes_dir, key, user).await {
+                Ok(()) => Ok(1),
+                Err(DeleteThemeError::Database(e)) => Err(e),
+                Err(_) => Ok(0),
+            }
+        })
     }
 }
 
