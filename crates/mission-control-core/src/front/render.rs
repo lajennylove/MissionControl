@@ -426,6 +426,7 @@ impl Frontend {
             STYLES_PRIORITY,
         );
         crate::seo::front::register_head(&self.hooks, Arc::clone(&self.db), self.registry.clone());
+        crate::seo::meta::register(&self.hooks);
         crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
         crate::seo::feeds::register_head(&self.hooks, Arc::clone(&self.db));
         crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db), self.notifier.clone());
@@ -799,8 +800,12 @@ impl Frontend {
         let schema = self
             .page_schema(options, resolved, post.as_ref(), rules)
             .await?;
+        let seo = self
+            .page_seo(options, resolved, schema.as_ref(), &archive, page)
+            .await?;
         let page = &Arc::new(PageInfo {
             schema,
+            seo: Some(seo),
             theme_head: Arc::clone(&self.head_styles),
             ..(**page).clone()
         });
@@ -1181,6 +1186,69 @@ impl Frontend {
             return Ok(None);
         };
         Ok(Some(PageSchema { subject, ctx }))
+    }
+
+    /// The page's SEO values ([`crate::seo::meta`]): the post's or term's own fields, the site's
+    /// defaults, and the page's address, title and excerpt for what they leave empty.
+    async fn page_seo(
+        &self,
+        options: &Options,
+        resolved: &Resolved,
+        schema: Option<&PageSchema>,
+        archive: &ArchiveView,
+        page: &PageInfo,
+    ) -> Result<crate::seo::meta::PageSeo, FrontError> {
+        use crate::seo::SchemaContext;
+        use crate::seo::front::Subject;
+        use crate::seo::meta::{Kind, Request, build};
+        let (subject, ctx, kind) = match schema {
+            Some(schema) => {
+                let kind = match schema.subject {
+                    Subject::Post { .. } => Kind::Singular,
+                    Subject::Term { .. } => Kind::Term,
+                    Subject::Other => Kind::Front,
+                };
+                (schema.subject.clone(), schema.ctx.clone(), kind)
+            }
+            None => {
+                let kind = match resolved {
+                    Resolved::NotFound | Resolved::Search { .. } => Kind::Bare,
+                    Resolved::Redirect { .. } | Resolved::Feed { .. } => Kind::Bare,
+                    _ => Kind::Archive,
+                };
+                let path = format!("/{}", page.path.trim_start_matches('/'));
+                let mut ctx = SchemaContext {
+                    site_name: options.name.clone(),
+                    site_description: options.description.clone(),
+                    site_url: format!("{}/", options.home),
+                    url: format!("{}{path}", options.home),
+                    title: if archive.name.is_empty() {
+                        options.name.clone()
+                    } else {
+                        archive.name.clone()
+                    },
+                    ..SchemaContext::default()
+                };
+                ctx.description = archive.description.clone();
+                (Subject::Other, ctx, kind)
+            }
+        };
+        let post_type = match &subject {
+            Subject::Post { post_type, .. } => post_type.clone(),
+            _ => String::new(),
+        };
+        Ok(build(
+            &self.db,
+            &Request {
+                subject: &subject,
+                kind,
+                ctx: &ctx,
+                home: &options.home,
+                post_type: &post_type,
+                paged: paged_of(resolved),
+            },
+        )
+        .await?)
     }
 
     /// The heading and description of an archive, or empty ones.
@@ -1669,6 +1737,7 @@ fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) ->
         post_type: post.map(|p| p.post_type.clone()),
         post_title: post.map(|p| p.title.clone()),
         schema: None,
+        seo: None,
         theme_head: Arc::default(),
     }
 }

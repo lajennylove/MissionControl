@@ -59,7 +59,7 @@ pub const WIDGETS_POSITION: i32 = APPEARANCE + 1;
 /// The Menus screen's sort among the Appearance entries.
 pub const MENUS_POSITION: i32 = APPEARANCE + 2;
 /// The SEO entry's position, after Settings: a label-only parent in [`SITE`] that opens its first
-/// screen (Automatic schemas) and lists the SEO screens under it ([`SEO_PARENT`]).
+/// screen (Titles and metas) and lists the SEO screens under it ([`SEO_PARENT`]).
 pub const SEO: i32 = 90;
 /// The SEO entry's label.
 pub const SEO_PARENT: &str = "SEO";

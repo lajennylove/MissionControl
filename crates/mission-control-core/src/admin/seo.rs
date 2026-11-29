@@ -41,6 +41,8 @@ const MANAGE_OPTIONS: &str = "manage_options";
 /// One of the SEO screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SeoScreen {
+    /// The site defaults of the SEO title, meta description, separator and Open Graph image.
+    Titles,
     /// The rules of the automatic schemas.
     Schemas,
     /// The breadcrumbs' settings.
@@ -63,7 +65,8 @@ pub enum SeoScreen {
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
         Self::Local,
@@ -84,6 +87,7 @@ impl SeoScreen {
     /// The resource's slug.
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::Titles => "seo-titles",
             Self::Schemas => "seo-schemas",
             Self::Breadcrumbs => "seo-breadcrumbs",
             Self::Local => "seo-local",
@@ -104,6 +108,7 @@ impl SeoScreen {
     /// The heading of the screen.
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Titles => "Titles and metas",
             Self::Schemas => "Automatic schemas",
             Self::Breadcrumbs => "Breadcrumbs",
             Self::Local => "Local SEO",
@@ -124,6 +129,7 @@ impl SeoScreen {
             Self::Sitemaps => crate::seo::sitemaps::OPTION,
             Self::Robots => crate::seo::robots::OPTION,
             Self::Feeds => crate::seo::feeds::OPTION,
+            Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
             Self::Local => local::OPTION,
@@ -342,6 +348,25 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
                 ),
             ]
         }
+        SeoScreen::Titles => vec![
+            field(
+                "template",
+                "Title template (%%title%%, %%sep%%, %%sitename%%, %%excerpt%%, %%category%%, \
+                 %%tag%%)",
+                FieldKindDef::Text,
+            ),
+            field("separator", "Separator (%%sep%%)", FieldKindDef::Text),
+            field(
+                "description",
+                "Default meta description (for a page that has none)",
+                FieldKindDef::Textarea,
+            ),
+            field(
+                "og_image",
+                "Default Open Graph image address",
+                FieldKindDef::Url,
+            ),
+        ],
         SeoScreen::Schemas => {
             let condition = vec![
                 field(
@@ -394,6 +419,11 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
 
 fn layout(screen: SeoScreen) -> FormLayout {
     let sections = match screen {
+        SeoScreen::Titles => vec![
+            Section::make("Titles").schema(["template", "separator"]),
+            Section::make("Meta description").schema(["description"]),
+            Section::make("Open Graph").schema(["og_image"]),
+        ],
         SeoScreen::Schemas => vec![Section::make("").schema(["rules"])],
         SeoScreen::Redirects => vec![Section::make("Redirect").schema([
             "source",
@@ -606,6 +636,14 @@ impl SeoData {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
             }
             SeoScreen::Feeds => super::seo_more::feeds_read(db, &mut row).await?,
+            SeoScreen::Titles => {
+                // The defaults until the screen is saved.
+                let titles = crate::seo::meta::Titles::from_value(stored.as_ref());
+                row.insert("template".into(), Value::from(titles.template));
+                row.insert("separator".into(), Value::from(titles.separator));
+                row.insert("description".into(), Value::from(titles.description));
+                row.insert("og_image".into(), Value::from(titles.og_image));
+            }
             SeoScreen::Schemas => {
                 row.insert("rules".into(), json_text(stored.as_ref()));
             }
@@ -665,6 +703,21 @@ impl SeoData {
                 if let Err(refusal) = super::seo_more::tools_save(db, &input).await? {
                     return Ok(Err(refusal));
                 }
+            }
+            SeoScreen::Titles => {
+                let text = |name: &str| {
+                    crate::content::sanitize_text_field(&text(&input, name).unwrap_or_default())
+                };
+                let titles = crate::seo::meta::Titles {
+                    template: text("template"),
+                    description: text("description"),
+                    separator: text("separator"),
+                    og_image: text("og_image"),
+                    saved: true,
+                };
+                set_option(db, crate::seo::meta::OPTION, &titles.to_value())
+                    .await
+                    .map_err(meta_error)?;
             }
             SeoScreen::Schemas => {
                 if let Some(value) = structured(&input, "rules") {
