@@ -388,9 +388,9 @@ type RedirectRow = (
     String,
     String,
     String,
-    i64,
+    i32,
     String,
-    i64,
+    i32,
     i64,
     Option<NaiveDateTime>,
 );
