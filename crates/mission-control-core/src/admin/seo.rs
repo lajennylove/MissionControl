@@ -77,11 +77,13 @@ pub enum SeoScreen {
     Llms,
     /// The PRO licence: the key, its check, and the notices (SEOPress PRO feature 25).
     Licence,
+    /// SEOPress Insights: the keyword rank tracker (feature 22), gated by the PRO licence.
+    Insights,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -100,6 +102,7 @@ impl SeoScreen {
         Self::Google,
         Self::Llms,
         Self::Licence,
+        Self::Insights,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -129,6 +132,7 @@ impl SeoScreen {
             Self::Google => "seo-google",
             Self::Llms => "seo-llms",
             Self::Licence => "seo-licence",
+            Self::Insights => "seo-insights",
         }
     }
 
@@ -158,6 +162,7 @@ impl SeoScreen {
             Self::Google => "Google",
             Self::Llms => "llms.txt",
             Self::Licence => "PRO licence",
+            Self::Insights => "Insights",
         }
     }
 
@@ -177,6 +182,7 @@ impl SeoScreen {
             Self::Google => super::seo_more::GOOGLE_OPTION,
             Self::Llms => crate::seo::llms::OPTION,
             Self::Licence => crate::seo::licence::OPTION,
+            Self::Insights => crate::seo::insights::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -296,6 +302,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::Google => super::seo_more::google_fields(),
         SeoScreen::Llms => super::seo_more::llms_fields(),
         SeoScreen::Licence => super::seo_more::licence_fields(),
+        SeoScreen::Insights => super::seo_more::insights_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -519,6 +526,11 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Provider").schema(["provider", "model", "endpoint"]),
             Section::make("Key").schema(["api_key", "keys"]),
             Section::make("Bulk fill").schema(["post_ids", "run", "result"]),
+        ],
+        SeoScreen::Insights => vec![
+            Section::make("Keywords").schema(["domain", "location", "keywords", "run"]),
+            Section::make("Rank provider").schema(["rank_endpoint", "rank_key"]),
+            Section::make("Positions").schema(["report", "export"]),
         ],
         SeoScreen::Licence => vec![
             Section::make("Key").schema(["api_key"]),
@@ -763,6 +775,9 @@ impl SeoData {
             SeoScreen::Licence => {
                 super::seo_more::licence_read(db, &self.services.site_secret, &mut row).await?;
             }
+            SeoScreen::Insights => {
+                super::seo_more::insights_read(db, &self.services.site_secret, &mut row).await?;
+            }
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -884,6 +899,12 @@ impl SeoData {
             SeoScreen::Licence => {
                 let secret = self.services.site_secret.clone();
                 if let Err(refusal) = super::seo_more::licence_save(db, &secret, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::Insights => {
+                let secret = self.services.site_secret.clone();
+                if let Err(refusal) = super::seo_more::insights_save(db, &secret, &input).await? {
                     return Ok(Err(refusal));
                 }
             }

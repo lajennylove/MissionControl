@@ -191,7 +191,7 @@ pub fn json_ld(html: &str) -> Vec<Value> {
 }
 
 /// A local HTTP server for the fake provider endpoints. Each request's request line is recorded
-/// (`GET /path?query HTTP/1.1`), and `answer` gives the status and the JSON body for its target.
+/// (`GET /path?query HTTP/1.1`) with its headers, and `answer` gives the status and the JSON body for its target.
 /// Returns the server's base address (no trailing slash) and the recorded request lines.
 pub fn fake_server(
     answer: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
@@ -210,12 +210,17 @@ pub fn fake_server(
             if reader.read_line(&mut request).is_err() {
                 continue;
             }
+            // The headers follow the request line, so a test can check the key they carry.
+            let mut headers = String::new();
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                headers.push_str(&line);
                 line.clear();
             }
             let target = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
-            log.lock().unwrap().push(request.trim_end().to_owned());
+            log.lock()
+                .unwrap()
+                .push(format!("{}\n{headers}", request.trim_end()));
             let (status, body) = answer(&target);
             let _ = write!(
                 stream,

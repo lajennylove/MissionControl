@@ -1986,3 +1986,180 @@ pub async fn licence_save(
     }
     Ok(Ok(()))
 }
+
+// ---------------------------------------------------------------------------------------------
+// SEOPress Insights
+
+/// The fields of the Insights screen: the keyword rank tracker's site, location and keywords, a
+/// check now, the provider endpoint and key, and the positions and their CSV export.
+pub fn insights_fields() -> Vec<FieldDef> {
+    let locations = crate::seo::insights::LOCATIONS
+        .iter()
+        .map(|(code, name)| ((*code).to_owned(), (*name).to_owned()))
+        .collect();
+    vec![
+        field(
+            "domain",
+            "Site domain (a subdomain counts; no scheme or path)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "location",
+            "Google location",
+            FieldKindDef::Select(locations),
+        ),
+        field(
+            "keywords",
+            "Keywords (one per line, at most 50)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "run",
+            "Check the keywords now (saving with this box ticked runs one check)",
+            FieldKindDef::Checkbox,
+        ),
+        field("rank_endpoint", "Rank provider endpoint", FieldKindDef::Url),
+        field(
+            "rank_key",
+            "Rank provider key (leave blank to keep the saved one; sealed in the database)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "report",
+            "Positions: each keyword's last two checks",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "export",
+            "CSV export of the latest positions",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Insights record: the settings, the key's status, the positions, and the export. While the
+/// licence is not valid, the report starts with the locked notice.
+pub async fn insights_read(db: &Database, site_secret: &str, row: &mut Row) -> Result<(), Error> {
+    use crate::seo::insights;
+    let settings = insights::load_settings(db).await?;
+    let today = chrono::Utc::now().date_naive();
+    let mut lines = Vec::new();
+    if !crate::seo::licence::unlocked(db, today).await? {
+        lines.push(insights::LOCKED.to_owned());
+    }
+    lines.push(match insights::read_key(db, "rank", site_secret).await {
+        Ok(Some(key)) => format!(
+            "Saved rank provider key: {}",
+            crate::mail_settings::masked(&key)
+        ),
+        Ok(None) => "No rank provider key saved.".to_owned(),
+        Err(message) => message,
+    });
+    for keyword in &settings.keywords {
+        lines.push(
+            match insights::history(db, keyword, &settings.location)
+                .await?
+                .first()
+            {
+                Some((0, _, when)) => format!(
+                    "{keyword}: not in the top {} (checked {when})",
+                    insights::RESULTS
+                ),
+                Some((position, url, when)) => {
+                    format!("{keyword}: position {position} at {url} (checked {when})")
+                }
+                None => format!("{keyword}: not checked yet"),
+            },
+        );
+    }
+    row.insert("domain".into(), json!(settings.domain));
+    row.insert("location".into(), json!(settings.location));
+    row.insert("keywords".into(), json!(settings.keywords.join("\n")));
+    row.insert("run".into(), json!(false));
+    row.insert("rank_endpoint".into(), json!(settings.rank_endpoint));
+    row.insert("rank_key".into(), json!(""));
+    row.insert("report".into(), json!(lines.join("\n")));
+    row.insert(
+        "export".into(),
+        json!(insights::latest_csv(db, &settings).await?),
+    );
+    Ok(())
+}
+
+/// Saves the Insights record, when the licence is valid. A ticked "run" box checks the keywords
+/// now. A key is sealed with the site secret.
+pub async fn insights_save(
+    db: &Database,
+    site_secret: &str,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    use crate::seo::insights;
+    let today = chrono::Utc::now().date_naive();
+    if !crate::seo::licence::unlocked(db, today).await? {
+        return Ok(Err(ValidationError::with_messages([(
+            "domain",
+            insights::LOCKED,
+        )])));
+    }
+    if let Some(key) = text(input, "rank_key").filter(|k| !k.is_empty())
+        && let Err(message) = insights::save_key(db, "rank", &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([("rank_key", message)])));
+    }
+    let domain = text(input, "domain")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if domain.contains(['/', ':', ' ']) {
+        return Ok(Err(ValidationError::with_messages([(
+            "domain",
+            "Enter the domain only, such as example.com.",
+        )])));
+    }
+    let location = text(input, "location")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let location = if location.is_empty() {
+        insights::Settings::default().location
+    } else {
+        location
+    };
+    if insights::location_name(&location).is_none() {
+        return Ok(Err(ValidationError::with_messages([(
+            "location",
+            "Choose one of the listed locations.",
+        )])));
+    }
+    let keywords = match insights::parse_keywords(&text(input, "keywords").unwrap_or_default()) {
+        Ok(keywords) => keywords,
+        Err(message) => {
+            return Ok(Err(ValidationError::with_messages([("keywords", message)])));
+        }
+    };
+    let rank_endpoint = text(input, "rank_endpoint")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !rank_endpoint.is_empty()
+        && !(rank_endpoint.starts_with("http://") || rank_endpoint.starts_with("https://"))
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "rank_endpoint",
+            "The rank provider endpoint is an http or https address.",
+        )])));
+    }
+    let settings = insights::Settings {
+        domain,
+        location,
+        keywords,
+        rank_endpoint,
+    };
+    insights::save_settings(db, &settings).await?;
+    if flag(input, "run").unwrap_or(false)
+        && let Err(message) = insights::run_ranks(db, site_secret, today).await
+    {
+        return Ok(Err(ValidationError::with_messages([("run", message)])));
+    }
+    Ok(Ok(()))
+}

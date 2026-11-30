@@ -24,6 +24,8 @@
 //!   file.
 //! - **Sitemaps** ([`sitemaps`]): the XML sitemap index, the post and term sitemaps, the Video
 //!   sitemap and the Google News sitemap, mounted as WordPress's `wp-sitemap.xml`.
+//! - **SEOPress Insights** ([`insights`]): the keyword rank tracker (daily, 52 locations, up to 50
+//!   keywords), gated by the PRO licence.
 //! - **PRO licence** ([`licence`]): the licence key, its status check and the notices; the gate of
 //!   the Insights screens (SEOPress PRO feature 25).
 //! - **404 monitoring** ([`not_found`]): the log of 404 addresses, one-click redirects, an
@@ -40,6 +42,7 @@ pub mod editor_check;
 pub mod feeds;
 pub mod front;
 pub mod google;
+pub mod insights;
 pub mod internal_links;
 pub mod licence;
 pub mod llms;
