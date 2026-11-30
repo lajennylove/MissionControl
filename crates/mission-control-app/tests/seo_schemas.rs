@@ -16,7 +16,8 @@ use admin_support::{
 use mission_control_core::content::{
     NewTerm, Taxonomy, Term, get_post_meta, get_term_meta, set_option, set_post_meta, set_term_meta,
 };
-use mission_control_core::seo::{SCHEMAS_META, schema_types};
+use mission_control_core::seo::{SCHEMAS_META, schema_group, schema_types};
+use mission_control_core::types::{Registry, get_field};
 use rocket::http::Status;
 use seo_support::{Site, get, head_of, json_ld};
 use serde_json::{Value, json};
@@ -362,9 +363,19 @@ fn the_schema_editor_and_its_preview_in_the_admin() {
             ],
         )
         .await;
-        let stored = get_post_meta(&db, id, SCHEMAS_META).await.unwrap().unwrap();
-        assert_eq!(stored[0]["type"], "faq");
-        assert_eq!(stored[0]["data"]["questions"][0]["answer"], "A1");
+        // Stored as ACF stores a flexible content field: the layout names, and each row's values.
+        assert_eq!(
+            get_post_meta(&db, id, SCHEMAS_META).await.unwrap(),
+            Some(json!(["faq"]))
+        );
+        let registry = Registry::default();
+        registry.register(schema_group()).unwrap();
+        let rows = get_field::<Value>(&db, &registry, id, SCHEMAS_META)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows[0]["acf_fc_layout"], "faq");
+        assert_eq!(rows[0]["questions"][0]["answer"], "A1");
         let (status, front) = admin_get(&client, "/schema-post/").await;
         assert_eq!(status, Status::Ok, "{front}");
         let found = json_ld(head_of(&front));
