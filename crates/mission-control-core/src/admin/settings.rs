@@ -1451,6 +1451,15 @@ async fn screen_errors(
             {
                 errors.insert("default_role".to_owned(), DEFAULT_ROLE_INVALID.to_owned());
             }
+            // A custom date format needs a format: WordPress shows no date without one.
+            if input_text(input, "date_format").as_deref() == Some(CUSTOM)
+                && input_text(input, "date_format_custom").is_none_or(|f| f.trim().is_empty())
+            {
+                errors.insert(
+                    "date_format_custom".to_owned(),
+                    DATE_FORMAT_REQUIRED.to_owned(),
+                );
+            }
         }
         SettingsScreen::Writing => {
             if let Some(value) = input.get("default_category") {
@@ -1512,6 +1521,9 @@ async fn default_role_choices(db: &Database) -> Result<Vec<(String, String)>, Er
 
 /// The message of a New User Default Role that is no role of the site.
 pub const DEFAULT_ROLE_INVALID: &str = "Sorry, you are not allowed to give users that role.";
+
+/// The message of a custom date format left empty: a date needs a format to show.
+pub const DATE_FORMAT_REQUIRED: &str = "Please enter a custom date format.";
 
 /// The message of a custom permalink structure without a structure tag, an empty one included.
 pub const STRUCTURE_TAG_REQUIRED: &str =

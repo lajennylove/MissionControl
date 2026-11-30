@@ -488,6 +488,37 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
         Some(json!("admin@example.com"))
     );
 
+    // A custom date format with no format is refused (422) with a message under the field, and
+    // nothing is saved: WordPress needs a format to show a date.
+    let response = post(
+        client,
+        "/mc-admin/options-general/1",
+        &[
+            ("_token", &csrf),
+            ("blogname", "Not saved with an empty format"),
+            ("siteurl", HOME),
+            ("home", HOME),
+            ("admin_email", "admin@example.com"),
+            ("timezone_string", "UTC-3"),
+            ("date_format", "custom"),
+            ("date_format_custom", ""),
+            ("time_format", "H:i"),
+            ("start_of_week", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), Status::UnprocessableEntity);
+    let body = response.into_string().await.unwrap();
+    assert!(
+        body.contains("Please enter a custom date format."),
+        "{body}"
+    );
+    assert_eq!(
+        option(db, "blogname").await,
+        Some(json!("Renamed &amp; Co"))
+    );
+    assert_eq!(option(db, "date_format").await, Some(json!("Y-m-d")));
+
     let news = Term::create(db, &Taxonomy::CATEGORY, NewTerm::new("News"))
         .await
         .expect("creates a category");
