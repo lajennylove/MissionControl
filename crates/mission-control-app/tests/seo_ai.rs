@@ -226,7 +226,7 @@ async fn the_bulk_fill_writes_only_the_empty_seo_fields() {
 
 #[test]
 fn the_screen_lists_the_providers_and_refuses_a_key_without_a_site_secret() {
-    admin_support::run("seo_ai_screen", |client, db| async move {
+    admin_support::run_without_site_secret("seo_ai_screen", |client, db| async move {
         let (_, admin) = admin_support::user(&db, "aiscreen", "administrator").await;
         admin_support::sign_in(&client, &admin).await;
         for theme in ["ignite", "wordpress"] {

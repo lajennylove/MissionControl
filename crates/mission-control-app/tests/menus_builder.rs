@@ -33,6 +33,21 @@ use serde_json::{Value, json};
 /// Held by every test here: the flow sets `DATABASE_URL` for the process.
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// Clears the Ignite resources and policies a flow registered when the test ends, panic or not.
+/// Ignite keeps its registry for the whole process, and `nav-menus` may be registered once only,
+/// so the second flow here would find the Menus screen taken (as `admin_support`'s teardown does).
+struct Teardown;
+
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        for resource in ignite_panel::ignite_core::runtime_resources() {
+            let slug = resource.slug();
+            let _ = ignite_panel::ignite_core::unregister_runtime(slug);
+            ignite_panel::ignite_core::unregister_policy(slug);
+        }
+    }
+}
+
 const PASSWORD: &str = "correct horse battery staple";
 const HOME: &str = "http://localhost";
 
@@ -183,6 +198,7 @@ fn titles(found: &Value) -> Vec<String> {
 #[test]
 fn the_menu_builder_creates_nests_moves_and_assigns_menus() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _teardown = Teardown;
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -776,6 +792,7 @@ fn declared_background(html: &str, selector: &str) -> String {
 #[test]
 fn the_menu_screen_panels_sit_on_white_and_its_inputs_are_white() {
     let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _teardown = Teardown;
     let scratch = rocket::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

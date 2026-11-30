@@ -10,7 +10,7 @@ mod seo_support;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
-use admin_support::{choose_theme, get as admin_get, post, run, sign_in, token, user};
+use admin_support::{choose_theme, get as admin_get, post, run_without_site_secret, sign_in, token, user};
 use mission_control_core::seo::pagespeed;
 use rocket::http::Status;
 use seo_support::Site;
@@ -81,7 +81,7 @@ async fn an_api_error_is_kept_as_the_reason_and_stores_no_scores() {
 
 #[test]
 fn the_screen_runs_a_report_in_both_themes() {
-    run("seo_pagespeed", |client, db| async move {
+    run_without_site_secret("seo_pagespeed", |client, db| async move {
         let (_, admin) = user(&db, "speedscreen", "administrator").await;
         sign_in(&client, &admin).await;
         for theme in ["ignite", "wordpress"] {

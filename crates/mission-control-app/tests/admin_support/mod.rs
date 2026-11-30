@@ -86,6 +86,39 @@ where
     );
 }
 
+/// Restores `IGNITE_SECRET_KEY` to what it was when a [`run_without_site_secret`] flow ends.
+struct RestoreSecret(Option<std::ffi::OsString>);
+
+impl Drop for RestoreSecret {
+    fn drop(&mut self) {
+        // SAFETY: as in `run_in`: every flow of this process holds `LOCK` while this guard lives.
+        unsafe {
+            match self.0.take() {
+                Some(value) => std::env::set_var("IGNITE_SECRET_KEY", value),
+                None => std::env::remove_var("IGNITE_SECRET_KEY"),
+            }
+        }
+    }
+}
+
+/// [`run`], with no site secret while the app starts, so a key is refused and nothing is stored
+/// (the secret the harness sets for every other flow is put back when this one ends).
+pub fn run_without_site_secret<F, Fut>(label: &str, flow: F)
+where
+    F: FnOnce(Client, Arc<Database>) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let _restore = RestoreSecret(std::env::var_os("IGNITE_SECRET_KEY"));
+    // SAFETY: as in `run_in`: every flow of this process holds `LOCK` while it runs.
+    unsafe { std::env::remove_var("IGNITE_SECRET_KEY") };
+    run_in(
+        label,
+        AppOptions::default(),
+        std::env::temp_dir().join("mc-unused-plugins"),
+        flow,
+    );
+}
+
 /// [`run`], with the plugins installed in `plugins_dir`.
 pub fn run_with_plugins<F, Fut>(label: &str, plugins_dir: &Path, flow: F)
 where
