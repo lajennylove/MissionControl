@@ -535,6 +535,36 @@ pub async fn findings(db: &Database, id: i64) -> Result<Vec<Finding>, Error> {
         .collect())
 }
 
+/// SEO alerts, reading (b): the problems scan `id` found that the scan before it did not (a
+/// problem is the same when it is on the same post with the same kind). `None` when there is no
+/// earlier scan to compare with. Each scan's problems are read up to [`findings`]'s limit.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn new_since_previous(db: &Database, id: i64) -> Result<Option<Vec<Finding>>, Error> {
+    let previous: Vec<(i64,)> = raw::fetch_all(
+        db,
+        "SELECT id FROM site_audit_scans WHERE id < ? ORDER BY id DESC LIMIT 1",
+        &[id.into()],
+    )
+    .await?;
+    let Some((previous,)) = previous.into_iter().next() else {
+        return Ok(None);
+    };
+    let before: std::collections::HashSet<(i64, String)> = findings(db, previous)
+        .await?
+        .into_iter()
+        .map(|f| (f.post_id, f.kind))
+        .collect();
+    let now = findings(db, id).await?;
+    Ok(Some(
+        now.into_iter()
+            .filter(|f| !before.contains(&(f.post_id, f.kind.clone())))
+            .collect(),
+    ))
+}
+
 /// The longest SEO title, in characters, before a page is flagged.
 pub const MAX_TITLE: usize = 60;
 /// The longest meta description, in characters, before a page is flagged.

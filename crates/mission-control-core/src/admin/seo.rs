@@ -529,7 +529,7 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Scan").schema(["run", "progress"]),
             Section::make("Fix alt text").schema(["fix_post", "fix"]),
             Section::make("History").schema(["history"]),
-            Section::make("Latest scan").schema(["findings", "export"]),
+            Section::make("Latest scan").schema(["findings", "new_problems", "export"]),
         ],
         SeoScreen::InternalLinks => vec![
             Section::make("Post").schema(["post_id"]),

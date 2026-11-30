@@ -1587,6 +1587,11 @@ pub fn site_audit_fields() -> Vec<FieldDef> {
             FieldKindDef::Textarea,
         ),
         field(
+            "new_problems",
+            "New since the previous scan: problems the latest scan found that the scan before did not",
+            FieldKindDef::Textarea,
+        ),
+        field(
             "export",
             "Export: the latest scan's problems as CSV",
             FieldKindDef::Textarea,
@@ -1629,7 +1634,20 @@ pub async fn site_audit_read(db: &Database, row: &mut Row) -> Result<(), Error> 
     row.insert("fix_post".into(), json!(""));
     row.insert("fix".into(), json!(false));
     row.insert("history".into(), json!(history));
+    let new_problems = match scans.first() {
+        Some(latest) => match crate::seo::audit::new_since_previous(db, latest.id).await? {
+            None => "No earlier scan to compare with.".to_owned(),
+            Some(new) if new.is_empty() => "No new problems since the previous scan.".to_owned(),
+            Some(new) => new
+                .iter()
+                .map(|f| format!("{}: {}: {}", f.title, f.kind, f.message))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+        None => String::new(),
+    };
     row.insert("findings".into(), json!(findings));
+    row.insert("new_problems".into(), json!(new_problems));
     row.insert("export".into(), json!(export));
     Ok(())
 }
