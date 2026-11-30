@@ -1227,6 +1227,24 @@ mod tests {
     }
 
     #[test]
+    fn a_group_row_is_a_group_with_its_sub_fields() {
+        let row = json!({"label": "Address", "name": "address", "type": "group",
+            "sub_fields": [
+                {"label": "City", "name": "city", "type": "text"},
+                {"label": "Zip", "name": "zip", "type": "text", "required": true},
+            ]});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.sub_fields.len(), 2);
+        assert_eq!(field.sub_fields[0].name, "city");
+        assert!(matches!(field.kind, FieldKindDef::Group(ref fields) if fields.len() == 2));
+        assert_eq!(acf_type(&field), "group");
+        let shown = field_row_of(&field);
+        assert_eq!(shown["type"], "group");
+        assert_eq!(shown["sub_fields"][1]["name"], "zip");
+        assert!(PHASE_ONE_TYPES.contains(&("group", "Group")));
+    }
+
+    #[test]
     fn the_types_offered_include_the_repeater() {
         assert!(PHASE_ONE_TYPES.contains(&("repeater", "Repeater")));
     }
