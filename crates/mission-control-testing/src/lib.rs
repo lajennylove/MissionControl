@@ -42,6 +42,7 @@ pub const CORE_TABLES: &[&str] = &[
     "site_audit_scans",
     "site_audit_issues",
     "broken_links",
+    "pagespeed_reports",
     "redirects",
     "mail_log",
     "plugin_migrations",

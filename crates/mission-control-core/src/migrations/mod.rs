@@ -38,6 +38,7 @@ mod m20261128120100_create_not_found_logs_table;
 mod m20261128120200_create_mail_log_table;
 mod m20261129100000_create_site_audit_tables;
 mod m20261129100100_create_broken_links_table;
+mod m20261129100200_create_pagespeed_reports_table;
 
 /// Every core migration, in order. `run` applies the pending ones as one batch, and `rollback`
 /// reverts the last batch.
@@ -71,5 +72,6 @@ pub fn migrator() -> Result<Migrator, Error> {
         m20261128120200_create_mail_log_table::migration(),
         m20261129100000_create_site_audit_tables::migration(),
         m20261129100100_create_broken_links_table::migration(),
+        m20261129100200_create_pagespeed_reports_table::migration(),
     ])
 }

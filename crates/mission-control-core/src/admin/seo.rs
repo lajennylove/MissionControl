@@ -67,11 +67,13 @@ pub enum SeoScreen {
     SiteAudit,
     /// The broken link checker: its settings and the links that failed.
     BrokenLinks,
+    /// PageSpeed reports: the API key, and tests of a page's speed.
+    PageSpeed,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -85,6 +87,7 @@ impl SeoScreen {
         Self::InternalLinks,
         Self::SiteAudit,
         Self::BrokenLinks,
+        Self::PageSpeed,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -109,6 +112,7 @@ impl SeoScreen {
             Self::InternalLinks => "seo-internal-links",
             Self::SiteAudit => "seo-site-audit",
             Self::BrokenLinks => "seo-broken-links",
+            Self::PageSpeed => "seo-pagespeed",
         }
     }
 
@@ -133,6 +137,7 @@ impl SeoScreen {
             Self::InternalLinks => "Internal links",
             Self::SiteAudit => "Site audit",
             Self::BrokenLinks => "Broken links",
+            Self::PageSpeed => "PageSpeed",
         }
     }
 
@@ -147,6 +152,7 @@ impl SeoScreen {
             Self::InternalLinks => super::seo_more::INTERNAL_LINKS_OPTION,
             Self::SiteAudit => super::seo_more::SITE_AUDIT_OPTION,
             Self::BrokenLinks => crate::seo::broken_links::OPTION,
+            Self::PageSpeed => crate::seo::pagespeed::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -261,6 +267,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::InternalLinks => super::seo_more::internal_links_fields(),
         SeoScreen::SiteAudit => super::seo_more::site_audit_fields(),
         SeoScreen::BrokenLinks => super::seo_more::broken_links_fields(),
+        SeoScreen::PageSpeed => super::seo_more::pagespeed_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -468,6 +475,12 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::PageSpeed => vec![
+            Section::make("API key").schema(["api_key"]),
+            Section::make("Test a page").schema(["url", "strategy", "run"]),
+            Section::make("Endpoint").schema(["endpoint"]),
+            Section::make("Tests").schema(["report"]),
+        ],
         SeoScreen::BrokenLinks => vec![
             Section::make("Scheduled check").schema(["enabled", "batch"]),
             Section::make("Run now").schema(["run_now"]),
@@ -686,6 +699,9 @@ impl SeoData {
             }
             SeoScreen::SiteAudit => super::seo_more::site_audit_read(db, &mut row).await?,
             SeoScreen::BrokenLinks => super::seo_more::broken_links_read(db, &mut row).await?,
+            SeoScreen::PageSpeed => {
+                super::seo_more::pagespeed_read(db, &self.services.site_secret, &mut row).await?;
+            }
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -776,6 +792,12 @@ impl SeoData {
             }
             SeoScreen::BrokenLinks => {
                 if let Err(refusal) = super::seo_more::broken_links_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::PageSpeed => {
+                let secret = self.services.site_secret.clone();
+                if let Err(refusal) = super::seo_more::pagespeed_save(db, &secret, &input).await? {
                     return Ok(Err(refusal));
                 }
             }

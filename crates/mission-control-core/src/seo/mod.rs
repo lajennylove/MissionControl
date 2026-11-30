@@ -38,6 +38,7 @@ pub mod internal_links;
 pub mod local;
 pub mod meta;
 pub mod not_found;
+pub mod pagespeed;
 pub mod preview;
 pub mod redirects;
 pub mod robots;

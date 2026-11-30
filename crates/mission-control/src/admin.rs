@@ -417,6 +417,7 @@ pub(crate) async fn mount_panel(
             .cloned()
             .unwrap_or_default(),
         admin_path: ADMIN_PATH.to_owned(),
+        site_secret: std::env::var("IGNITE_SECRET_KEY").unwrap_or_default(),
     };
     let (seo, refused_seo) = register_seo_resources(&registry, &services);
     for e in refused_seo {

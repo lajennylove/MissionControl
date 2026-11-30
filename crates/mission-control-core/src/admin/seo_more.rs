@@ -708,6 +708,8 @@ pub struct SeoServices {
     pub files: SiteFiles,
     /// The admin's address (`/mc-admin`).
     pub admin_path: String,
+    /// The site secret that seals the saved keys (`IGNITE_SECRET_KEY`; empty when unset).
+    pub site_secret: String,
 }
 
 /// The fields of the robots.txt and .htaccess screen.
@@ -807,6 +809,127 @@ pub async fn robots_save(
         }
     }
     saved.save(db).await?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// PageSpeed
+
+/// The fields of the PageSpeed screen: the API key (entered, never shown: the screen shows the
+/// last four characters of the saved one), the endpoint, a test of one page, and the tests.
+pub fn pagespeed_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "api_key",
+            "Google API key (leave blank to keep the saved one; sealed in the database)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "endpoint",
+            "PageSpeed Insights endpoint (runPagespeed)",
+            FieldKindDef::Url,
+        ),
+        field("url", "Page to test (an address)", FieldKindDef::Url),
+        field(
+            "strategy",
+            "Device",
+            FieldKindDef::Select(vec![
+                ("mobile".to_owned(), "Mobile".to_owned()),
+                ("desktop".to_owned(), "Desktop".to_owned()),
+            ]),
+        ),
+        field(
+            "run",
+            "Test the page now (saving with this box ticked runs it)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "report",
+            "Tests, newest first: page, device, performance score, LCP, CLS and TBT",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The PageSpeed record: the endpoint, the key's status, and the tests.
+pub async fn pagespeed_read(db: &Database, site_secret: &str, row: &mut Row) -> Result<(), Error> {
+    let settings = crate::seo::pagespeed::Settings::load(db).await?;
+    let key_line = match crate::seo::pagespeed::read_key(db, site_secret).await {
+        Ok(Some(key)) => format!("Saved key: {}", crate::mail_settings::masked(&key)),
+        Ok(None) => "No key saved.".to_owned(),
+        Err(message) => message,
+    };
+    let report = crate::seo::pagespeed::list(db, 20)
+        .await?
+        .iter()
+        .map(|r| {
+            format!(
+                "{} ({}): {} performance, LCP {} ms, CLS {:.3}, TBT {} ms ({})",
+                r.url,
+                r.strategy,
+                r.performance,
+                r.lcp_ms,
+                r.cls_milli as f64 / 1000.0,
+                r.tbt_ms,
+                r.checked_at
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    row.insert("api_key".into(), json!(""));
+    row.insert("endpoint".into(), json!(settings.endpoint));
+    row.insert("url".into(), json!(""));
+    row.insert("strategy".into(), json!("mobile"));
+    row.insert("run".into(), json!(false));
+    row.insert("report".into(), json!(format!("{key_line}\n{report}")));
+    Ok(())
+}
+
+/// Saves the PageSpeed record. A key is sealed with the site secret; a ticked "run" box tests the
+/// page.
+pub async fn pagespeed_save(
+    db: &Database,
+    site_secret: &str,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    if let Some(key) = text(input, "api_key").filter(|k| !k.is_empty())
+        && let Err(message) = crate::seo::pagespeed::save_key(db, &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+    }
+    let mut settings = crate::seo::pagespeed::Settings::load(db).await?;
+    if let Some(endpoint) = text(input, "endpoint").filter(|e| !e.is_empty()) {
+        if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+            return Ok(Err(ValidationError::with_messages([(
+                "endpoint",
+                "The endpoint is an http or https address.",
+            )])));
+        }
+        settings.endpoint = endpoint;
+        settings.save(db).await?;
+    }
+    if flag(input, "run").unwrap_or(false) {
+        let Some(page) = text(input, "url").filter(|u| !u.is_empty()) else {
+            return Ok(Err(ValidationError::with_messages([(
+                "url",
+                "Enter the page to test.",
+            )])));
+        };
+        let strategy = text(input, "strategy")
+            .and_then(|s| crate::seo::pagespeed::Strategy::parse(&s))
+            .unwrap_or(crate::seo::pagespeed::Strategy::Mobile);
+        let key = match crate::seo::pagespeed::read_key(db, site_secret).await {
+            Ok(key) => key,
+            Err(message) => {
+                return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+            }
+        };
+        if let Err(message) =
+            crate::seo::pagespeed::run_report(db, &settings.endpoint, key, &page, strategy).await
+        {
+            return Ok(Err(ValidationError::with_messages([("url", message)])));
+        }
+    }
     Ok(Ok(()))
 }
 
