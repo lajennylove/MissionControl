@@ -399,6 +399,37 @@ fn the_delete_form_posts_to_the_plugins_own_route_and_resolves() {
 }
 
 #[test]
+fn the_wordpress_row_actions_sit_inside_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugins_wp_rows",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            sign_in(&client, &email).await;
+            install(&client, "acme-mail", "Acme Mail", "").await;
+            choose_theme(&client, WORDPRESS).await;
+            let (_, html) = get(&client, "/mc-admin/plugins").await;
+            // The row actions (Activate, Deactivate, Delete) are in the page's flow, not parked off
+            // the left edge until a hover: a position of -9999em put them at x = -129754 in a browser.
+            assert!(
+                !html.contains("-9999em"),
+                "no row action is parked off the page"
+            );
+            assert!(
+            html.contains(
+                ".row-actions { color: #a7aaad; font-size: 13px; font-weight: 400; padding: 2px 0 0; position: static; }"
+            ),
+            "the row actions are in the flow of the row"
+        );
+            // The script moves them under the plugin's name, where they are shown.
+            assert!(html.contains("primary.appendChild(actions);"));
+        },
+    );
+}
+
+#[test]
 fn only_users_with_the_capabilities_see_and_use_the_screen() {
     let dir = tempfile::tempdir().unwrap();
     let plugins = dir.path().join("plugins");

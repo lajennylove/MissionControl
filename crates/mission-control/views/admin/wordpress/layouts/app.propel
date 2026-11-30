@@ -123,8 +123,8 @@ body.wp-admin form > div:has(> label > input[type="checkbox"]) + div:has(> label
 .wp-list-table.mc-row-actions-moved .column-actions { display: none; }
 body.wp-admin .mc-wp-list .ig-badge { background: none; border: 0; color: #50575e; display: inline; font-size: inherit; font-weight: 600; margin: 0; padding: 0; }
 .mc-wp-list .ig-badge::before { content: "\2014\00a0"; }
-.row-actions { color: #a7aaad; font-size: 13px; font-weight: 400; left: -9999em; padding: 2px 0 0; position: relative; }
-.wp-list-table tr:hover .row-actions, .row-actions:focus-within, .wp-list-table .column-actions .row-actions { position: static; }
+/* In the row's flow wherever the script puts them (under the plugin's name, or in the actions column without it): never parked off the page, so Activate, Deactivate and Delete can be clicked. */
+.row-actions { color: #a7aaad; font-size: 13px; font-weight: 400; padding: 2px 0 0; position: static; }
 .row-actions > span + span::before { content: " | "; }
 .row-actions form { display: inline; margin: 0; }
 body.wp-admin .row-actions a, body.wp-admin .row-actions button { background: none; border: 0; border-radius: 0; box-shadow: none; color: #2271b1; cursor: pointer; display: inline; font: inherit; line-height: inherit; margin: 0; min-height: 0; padding: 0; text-decoration: none; }
