@@ -21,6 +21,7 @@ pub mod avatar;
 pub mod capabilities;
 pub mod ignite_roles;
 pub mod meta_cap;
+pub mod new_user_notice;
 pub mod profile;
 pub mod user_roles;
 
