@@ -1893,3 +1893,96 @@ pub async fn feeds_save(db: &Database, input: &Row) -> Result<Result<(), Validat
     settings.save(db).await?;
     Ok(Ok(()))
 }
+
+// ---------------------------------------------------------------------------------------------
+// PRO licence
+
+/// The fields of the PRO licence screen: the key (entered, never shown: the screen shows its last
+/// four characters), the licence endpoint, a check of the key now, and the status and notices.
+pub fn licence_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "api_key",
+            "Licence key (leave blank to keep the saved one; sealed in the database)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "endpoint",
+            "Licence endpoint (the server that checks the key)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "check",
+            "Check the key now (saving with this box ticked checks it)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "notices",
+            "Status and notices (the Insights features are locked unless the licence is valid)",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The licence record: the endpoint, the key's status, and the notices.
+pub async fn licence_read(db: &Database, site_secret: &str, row: &mut Row) -> Result<(), Error> {
+    let settings = crate::seo::licence::load_settings(db).await?;
+    let key = crate::seo::licence::read_key(db, site_secret).await;
+    let has_key = matches!(key, Ok(Some(_)));
+    let key_line = match key {
+        Ok(Some(key)) => format!("Saved key: {}", crate::mail_settings::masked(&key)),
+        Ok(None) => "No key saved.".to_owned(),
+        Err(message) => message,
+    };
+    let today = chrono::Utc::now().date_naive();
+    let checked = match &settings.checked_at {
+        Some(when) => format!("Last checked: {when} (UTC)."),
+        None => "Never checked.".to_owned(),
+    };
+    let notices = crate::seo::licence::notices(&settings, has_key, today);
+    row.insert("api_key".into(), json!(""));
+    row.insert("endpoint".into(), json!(settings.endpoint));
+    row.insert("check".into(), json!(false));
+    row.insert(
+        "notices".into(),
+        json!(format!("{key_line}\n{checked}\n{}", notices.join("\n"))),
+    );
+    Ok(())
+}
+
+/// Saves the licence record: a key is sealed with the site secret, the endpoint is stored, and a
+/// ticked "check" box checks the key now.
+pub async fn licence_save(
+    db: &Database,
+    site_secret: &str,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    if let Some(key) = text(input, "api_key").filter(|k| !k.is_empty())
+        && let Err(message) = crate::seo::licence::save_key(db, &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+    }
+    let mut settings = crate::seo::licence::load_settings(db).await?;
+    if let Some(endpoint) = text(input, "endpoint")
+        && endpoint != settings.endpoint
+    {
+        if !endpoint.is_empty()
+            && !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "endpoint",
+                "The licence endpoint is an http or https address.",
+            )])));
+        }
+        settings.endpoint = endpoint;
+        crate::seo::licence::save_settings(db, &settings).await?;
+    }
+    if flag(input, "check").unwrap_or(false) {
+        let site = crate::seo::licence::site_address(db).await;
+        let today = chrono::Utc::now().date_naive();
+        if let Err(message) = crate::seo::licence::check(db, site_secret, &site, today).await {
+            return Ok(Err(ValidationError::with_messages([("check", message)])));
+        }
+    }
+    Ok(Ok(()))
+}

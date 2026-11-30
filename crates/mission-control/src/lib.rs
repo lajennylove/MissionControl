@@ -536,6 +536,14 @@ async fn ignite(
     if let Err(e) = mission_control_core::seo::broken_links::schedule(&scheduler).await {
         log::error!("The broken link check was not scheduled: {e}");
     }
+    // The daily PRO licence check (SEO > PRO licence), while a key and an endpoint are saved.
+    mission_control_core::seo::licence::register(
+        &scheduler,
+        std::env::var("IGNITE_SECRET_KEY").unwrap_or_default(),
+    );
+    if let Err(e) = mission_control_core::seo::licence::schedule(&scheduler).await {
+        log::error!("The PRO licence check was not scheduled: {e}");
+    }
 
     let frontend =
         Frontend::new(Arc::clone(&db), hooks, theme).with_registry(Arc::clone(&types.registry));
