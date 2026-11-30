@@ -132,3 +132,48 @@ fn the_screen_shows_the_settings_and_the_report_in_both_themes() {
         }
     });
 }
+
+#[rocket::async_test]
+async fn a_background_run_checks_every_post_and_reports_its_progress() {
+    let site = Site::new().await;
+    write(
+        &site,
+        "Run A",
+        "run-a",
+        "<a href=\"https://ok.test/a\">ok</a><img src=\"https://bad.test/i.png\">",
+        PostStatus::Publish,
+    )
+    .await;
+    write(
+        &site,
+        "Run B",
+        "run-b",
+        "<a href=\"https://bad.test/b\">b</a>",
+        PostStatus::Publish,
+    )
+    .await;
+    write(&site, "Run C", "run-c", "<p>None.</p>", PostStatus::Publish).await;
+    let db = site.shared_db();
+    assert!(broken_links::progress(&db).await.unwrap().is_none());
+    assert!(
+        broken_links::start_background(std::sync::Arc::clone(&db), std::sync::Arc::new(Fixed), 1)
+            .await
+            .unwrap()
+    );
+    let mut finished = None;
+    for _ in 0..500 {
+        let p = broken_links::progress(&db)
+            .await
+            .unwrap()
+            .expect("a run is recorded");
+        if !p.running {
+            finished = Some(p);
+            break;
+        }
+        rocket::tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let p = finished.expect("the background run finishes");
+    assert_eq!(p.posts, 3);
+    assert_eq!(p.broken, 2);
+    assert_eq!(broken_links::list(&db).await.unwrap().len(), 2);
+}

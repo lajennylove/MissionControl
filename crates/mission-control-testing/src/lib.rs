@@ -83,6 +83,11 @@ impl TestDatabase {
         &self.db
     }
 
+    /// The database, shared: for a background task that outlives the borrow.
+    pub fn shared_db(&self) -> Arc<Database> {
+        Arc::clone(&self.db)
+    }
+
     /// The connection, shared: for code that keeps it, such as the scheduler.
     pub fn shared(&self) -> Arc<Database> {
         Arc::clone(&self.db)

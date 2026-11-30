@@ -710,6 +710,8 @@ pub struct SeoServices {
     pub admin_path: String,
     /// The site secret that seals the saved keys (`IGNITE_SECRET_KEY`; empty when unset).
     pub site_secret: String,
+    /// The database, shared with the background runs the screens start (none in tests).
+    pub db: Option<std::sync::Arc<Database>>,
 }
 
 /// The fields of the robots.txt and .htaccess screen.
@@ -995,9 +997,10 @@ pub fn broken_links_fields() -> Vec<FieldDef> {
         batch,
         field(
             "run_now",
-            "Run one batch now (the checks wait for each address, so keep the batch small)",
+            "Check every post now, in the background (saving with this box ticked starts it)",
             FieldKindDef::Checkbox,
         ),
+        field("run_progress", "Last full check", FieldKindDef::Text),
         field(
             "report",
             "Broken links: post, address, status and reason",
@@ -1024,7 +1027,19 @@ pub async fn broken_links_read(db: &Database, row: &mut Row) -> Result<(), Error
         .join("\n");
     row.insert("enabled".into(), json!(settings.enabled));
     row.insert("batch".into(), json!(settings.batch.to_string()));
+    let progress = match crate::seo::broken_links::progress(db).await? {
+        Some(p) if p.running => format!(
+            "Running: {} posts, {} addresses checked, {} broken so far.",
+            p.posts, p.links, p.broken
+        ),
+        Some(p) => format!(
+            "Done: {} posts, {} addresses checked, {} broken.",
+            p.posts, p.links, p.broken
+        ),
+        None => "No full check has run.".to_owned(),
+    };
     row.insert("run_now".into(), json!(false));
+    row.insert("run_progress".into(), json!(progress));
     row.insert("report".into(), json!(report));
     Ok(())
 }
@@ -1032,6 +1047,7 @@ pub async fn broken_links_read(db: &Database, row: &mut Row) -> Result<(), Error
 /// Saves the Broken links record; a ticked "run now" box runs one batch.
 pub async fn broken_links_save(
     db: &Database,
+    shared: Option<&std::sync::Arc<Database>>,
     input: &Row,
 ) -> Result<Result<(), ValidationError>, Error> {
     let mut settings = crate::seo::broken_links::Settings::load(db).await?;
@@ -1048,7 +1064,23 @@ pub async fn broken_links_save(
     settings.enabled = flag(input, "enabled").unwrap_or(false);
     settings.save(db).await?;
     if flag(input, "run_now").unwrap_or(false) {
-        crate::seo::broken_links::run_now(db, settings.batch).await?;
+        match shared {
+            Some(shared) => {
+                let checker = std::sync::Arc::new(crate::seo::broken_links::HttpCheck::new());
+                crate::seo::broken_links::start_background(
+                    std::sync::Arc::clone(shared),
+                    checker,
+                    settings.batch,
+                )
+                .await?;
+            }
+            None => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "run_now",
+                    "Background checks are not available here.",
+                )])));
+            }
+        }
     }
     Ok(Ok(()))
 }

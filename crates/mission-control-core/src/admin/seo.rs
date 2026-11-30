@@ -484,7 +484,7 @@ fn layout(screen: SeoScreen) -> FormLayout {
         ],
         SeoScreen::BrokenLinks => vec![
             Section::make("Scheduled check").schema(["enabled", "batch"]),
-            Section::make("Run now").schema(["run_now"]),
+            Section::make("Run now").schema(["run_now", "run_progress"]),
             Section::make("Broken links").schema(["report"]),
         ],
         SeoScreen::SiteAudit => vec![
@@ -793,7 +793,10 @@ impl SeoData {
                 }
             }
             SeoScreen::BrokenLinks => {
-                if let Err(refusal) = super::seo_more::broken_links_save(db, &input).await? {
+                let shared = self.services.db.clone();
+                if let Err(refusal) =
+                    super::seo_more::broken_links_save(db, shared.as_ref(), &input).await?
+                {
                     return Ok(Err(refusal));
                 }
             }

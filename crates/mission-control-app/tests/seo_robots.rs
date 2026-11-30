@@ -224,6 +224,7 @@ async fn save_and_read(
         files,
         admin_path: "/mc-admin".to_owned(),
         site_secret: String::new(),
+        db: None,
     };
     let input = json!({"htaccess": rules}).as_object().unwrap().clone();
     let saved = robots_save(site.db(), &services, &input)

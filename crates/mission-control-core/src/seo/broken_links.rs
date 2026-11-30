@@ -310,6 +310,96 @@ pub async fn list(db: &Database) -> Result<Vec<Broken>, Error> {
         .collect())
 }
 
+/// The option that holds the last background run's progress.
+pub const RUN: &str = "mc_seo_broken_links_run";
+
+/// The progress of a background run: whether it is still going, and what it has checked so far.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Progress {
+    /// Whether the run is still going.
+    pub running: bool,
+    /// Posts read so far.
+    pub posts: usize,
+    /// Addresses checked so far.
+    pub links: usize,
+    /// Broken links found so far.
+    pub broken: usize,
+}
+
+/// The last background run's progress, `None` when no run was ever started.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn progress(db: &Database) -> Result<Option<Progress>, Error> {
+    match get_option(db, RUN).await {
+        Ok(Some(value)) => Ok(serde_json::from_value(value).ok()),
+        Ok(None) | Err(MetaError::InvalidJson(_)) => Ok(None),
+        Err(MetaError::Database(e)) => Err(e),
+    }
+}
+
+async fn save_progress(db: &Database, progress: &Progress) -> Result<(), Error> {
+    match set_option(db, RUN, &json!(progress)).await {
+        Ok(()) => Ok(()),
+        Err(MetaError::Database(e)) => Err(e),
+        Err(MetaError::InvalidJson(e)) => Err(Error::Database(orbit_orm::__sqlx::Error::Protocol(
+            e.to_string(),
+        ))),
+    }
+}
+
+/// Starts a full check in the background, from the first post to the last, in batches of `size`:
+/// the screen does not wait for the addresses (each waits up to ten seconds). Returns `false` and
+/// starts nothing when a run is still going. The progress is saved after each batch.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn start_background(
+    db: Arc<Database>,
+    checker: Arc<dyn LinkCheck>,
+    size: usize,
+) -> Result<bool, Error> {
+    if progress(&db).await?.is_some_and(|p| p.running) {
+        return Ok(false);
+    }
+    let mut settings = Settings::load(&db).await?;
+    settings.cursor = 0;
+    settings.save(&db).await?;
+    let mut sofar = Progress {
+        running: true,
+        posts: 0,
+        links: 0,
+        broken: 0,
+    };
+    save_progress(&db, &sofar).await?;
+    // The checks block their thread, so the run gets a thread of its own.
+    tokio::task::spawn_blocking(move || {
+        let handle = Handle::current();
+        loop {
+            match handle.block_on(run_batch(&db, checker.as_ref(), size)) {
+                Ok(batch) => {
+                    sofar.posts += batch.posts_checked;
+                    sofar.links += batch.links_checked;
+                    sofar.broken += batch.broken;
+                    if batch.finished {
+                        break;
+                    }
+                    let _ = handle.block_on(save_progress(&db, &sofar));
+                }
+                Err(e) => {
+                    log::error!("the broken link run stopped: {e}");
+                    break;
+                }
+            }
+        }
+        sofar.running = false;
+        let _ = handle.block_on(save_progress(&db, &sofar));
+    });
+    Ok(true)
+}
+
 /// Registers the scheduled batch: while the setting is on, it runs [`run_batch`] with the network
 /// checker, on the scheduler's blocking thread.
 pub fn register(scheduler: &Scheduler) {
