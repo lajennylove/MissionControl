@@ -25,7 +25,7 @@ use mission_control_core::plugins::{
 use orbit_orm::Database;
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::{ContentType, Method, Status};
-use rocket::request::Request;
+use rocket::request::{FromRequest, Request};
 use rocket::response::Redirect;
 use rocket::response::content::RawHtml;
 use rocket::{Response, Route, State};
@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use super::media::{escape, token_matches};
 use super::wordpress_theme::NAME as WORDPRESS;
-use super::{ADMIN_PATH, error_page};
+use super::{ADMIN_PATH, ADMIN_SEGMENT, error_page};
 
 /// The Mail screen's path (the Ignite resource's slug under the admin path).
 const MAIL_PATH: &str = "/mail";
@@ -328,7 +328,11 @@ impl Look {
         let (class, heading, text) = if self.wordpress {
             ("mc-mail-section mc-mail-card", "", "description")
         } else {
-            ("ig-card mb-6", " class=\"text-lg font-semibold\"", "text-sm")
+            (
+                "ig-card mb-6",
+                " class=\"text-lg font-semibold\"",
+                "text-sm",
+            )
         };
         format!(
             "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
@@ -615,7 +619,11 @@ fn emailit_body(
     states: &[(String, mail_settings::SecretStatus)],
 ) -> String {
     let name = "EMAILIT_API_KEY";
-    let saved = match states.iter().find(|(n, _)| n.as_str() == name).map(|(_, s)| s) {
+    let saved = match states
+        .iter()
+        .find(|(n, _)| n.as_str() == name)
+        .map(|(_, s)| s)
+    {
         Some(mail_settings::SecretStatus::Set(masked)) => {
             look.tone(Tone::Good, &format!("<code>{}</code>", escape(masked)))
         }
@@ -629,7 +637,11 @@ fn emailit_body(
         "<input type=\"password\" id=\"{name}\" name=\"{name}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\" class=\"{}\"> <label><input type=\"checkbox\" name=\"clear_{name}\"> remove</label>",
         look.input_class()
     );
-    let class = if look.wordpress { "description" } else { "text-xs" };
+    let class = if look.wordpress {
+        "description"
+    } else {
+        "text-xs"
+    };
     let note = format!(
         "<p class=\"{class}\">Saved: {saved}. A saved value is shown only by its last four characters. It is sealed with the site secret.</p>"
     );
@@ -818,7 +830,12 @@ fn settings_form(
             "outlook",
             "Outlook",
             "Sends through your Microsoft account: the client id and secret, then connect.",
-            &oauth("outlook", "Outlook", "OUTLOOK_CLIENT_ID", "OUTLOOK_CLIENT_SECRET"),
+            &oauth(
+                "outlook",
+                "Outlook",
+                "OUTLOOK_CLIENT_ID",
+                "OUTLOOK_CLIENT_SECRET",
+            ),
         ),
         provider_card(
             look,
@@ -836,7 +853,7 @@ fn settings_form(
                 look,
                 states,
                 &others,
-                "Choose a mailer that needs a key to enter it here."
+                "Choose a mailer that needs a key to enter it here.",
             ),
         ),
     ]
@@ -1041,41 +1058,64 @@ fn tab_items(view: &str) -> Vec<(String, String, bool)> {
     .collect()
 }
 
-/// The Mail page for `view`, with the notice (if any) and the form token: a note, the tabs,
-/// then the view's section. The page heading is the admin's (one h1 on the page).
-/// Whether the Mail plugin (slug `mail`) is installed and active: `None` when it is not
-/// installed, `Some(false)` when installed but inactive, `Some(true)` when active.
-async fn mail_plugin_state(request: &Request<'_>) -> Option<bool> {
-    let plugins = request.rocket().state::<Arc<Plugins>>()?;
-    let installed = plugins.installed().await.ok()?;
+/// Whether the Mail plugin (slug `mail`) is active. WordPress shows a plugin's admin menu and
+/// pages only while the plugin is active, so the Mail screens exist only then.
+async fn mail_plugin_active(request: &Request<'_>) -> bool {
+    let Some(plugins) = request.rocket().state::<Arc<Plugins>>() else {
+        return false;
+    };
+    let Ok(installed) = plugins.installed().await else {
+        return false;
+    };
     installed
         .iter()
-        .find(|p| p.manifest.slug == "mail")
-        .map(|p| p.active)
+        .any(|p| p.manifest.slug == "mail" && p.active)
 }
 
-/// The Mail page's notice about its transport: when the Mail plugin is inactive, the notice and
-/// an Activate button, which posts to the plugin's own activate action (the same as the Plugins
-/// screen's). Nothing once it is active.
-fn plugin_notice(look: Look, token: &str, plugin: Option<bool>) -> String {
-    match plugin {
-        Some(true) => String::new(),
-        None => look.notice(
-            false,
-            "The Mail plugin is not installed, so mail cannot be sent. Install it on the Plugins screen.",
-        ),
-        Some(false) => format!(
-            "{}<form method=\"post\" action=\"{ADMIN_PATH}/plugins/mail/actions/activate\">{}<input type=\"hidden\" name=\"_back\" value=\"{ADMIN_PATH}{MAIL_PATH}\">{}</form>",
-            look.notice(
-                false,
-                "The Mail plugin is installed but not active, so mail cannot be sent. Activate it to send through the mailer chosen below.",
-            ),
-            hidden_token(token),
-            look.button("Activate the Mail plugin", true),
-        ),
+/// Shows the Mail screen in the admin menu, and serves it, only while the Mail plugin is active
+/// (WordPress registers a plugin's menu and pages only while it is active). Before each admin
+/// request, the screen is registered or taken away to match the plugin.
+pub(crate) struct MailScreenShown;
+
+#[rocket::async_trait]
+impl Fairing for MailScreenShown {
+    fn info(&self) -> Info {
+        Info {
+            name: "Mission Control Mail screen visibility",
+            kind: Kind::Request,
+        }
+    }
+
+    async fn on_request(&self, request: &mut Request<'_>, _: &mut rocket::Data<'_>) {
+        if request.uri().path().segments().next() != Some(ADMIN_SEGMENT) {
+            return;
+        }
+        let active = mail_plugin_active(request).await;
+        if let Err(e) = mission_control_core::admin::mail::show_mail_resource(active) {
+            log::error!("The Mail screen could not be shown or hidden: {e}");
+        }
     }
 }
 
+/// Lets a Mail route through only while the Mail plugin is active. Otherwise the request is
+/// forwarded, so it answers as an unknown admin page does.
+pub(crate) struct MailPluginActive;
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for MailPluginActive {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> rocket::request::Outcome<Self, Self::Error> {
+        if mail_plugin_active(request).await {
+            rocket::request::Outcome::Success(MailPluginActive)
+        } else {
+            rocket::request::Outcome::Forward(Status::NotFound)
+        }
+    }
+}
+
+/// The Mail page for `view`, with the notice (if any) and the form token: a note, the tabs,
+/// then the view's section. The page heading is the admin's (one h1 on the page).
 pub(crate) async fn fragment(
     db: &Database,
     view: &str,
@@ -1083,9 +1123,7 @@ pub(crate) async fn fragment(
     notice: Option<&str>,
     token: &str,
     look: Look,
-    plugin: Option<bool>,
 ) -> String {
-    let mail_plugin = plugin_notice(look, token, plugin);
     let values = settings_map(db).await;
     let body = match view {
         "setup" => setup_section(look, db, &values, step, token).await,
@@ -1105,7 +1143,7 @@ pub(crate) async fn fragment(
         MAIL_STYLE.to_owned()
     };
     format!(
-        "<div class=\"mc-mail\">{style}{}{}{mail_plugin}{notice}{body}</div>",
+        "<div class=\"mc-mail\">{style}{}{}{notice}{body}</div>",
         look.note("Choose how mail is sent, check the transport, and read the log."),
         look.tabs(&tab_items(view)),
     )
@@ -1641,7 +1679,6 @@ impl Fairing for MailViews {
             .into_iter()
             .find(|(k, _)| k == "step")
             .and_then(|(_, v)| v.parse::<usize>().ok());
-        let plugin = mail_plugin_state(request).await;
         let block = fragment(
             db,
             &view,
@@ -1649,7 +1686,6 @@ impl Fairing for MailViews {
             Some(&query),
             token.value(),
             Look::of(&user),
-            plugin,
         )
         .await;
         let Ok(html) = response.body_mut().to_string().await else {
@@ -1666,6 +1702,7 @@ impl Fairing for MailViews {
 /// `POST /mc-admin/mail/wizard`: saves one step's settings, then goes to the next step.
 #[rocket::post("/mail/wizard", data = "<body>")]
 async fn wizard_step(
+    _active: MailPluginActive,
     user: AdminUser,
     token: CsrfToken,
     db: &State<Arc<Database>>,
@@ -1708,6 +1745,7 @@ async fn wizard_step(
 /// `POST /mc-admin/mail/settings`: saves the non-secret settings (each one checked).
 #[rocket::post("/mail/settings", data = "<body>")]
 async fn save_settings(
+    _active: MailPluginActive,
     user: AdminUser,
     token: CsrfToken,
     db: &State<Arc<Database>>,
@@ -1754,6 +1792,7 @@ async fn save_settings(
 /// `POST /mc-admin/mail/test`: sends a test email through the transport (logged either way).
 #[rocket::post("/mail/test", data = "<body>")]
 async fn send_test(
+    _active: MailPluginActive,
     user: AdminUser,
     token: CsrfToken,
     db: &State<Arc<Database>>,
@@ -1786,6 +1825,7 @@ async fn send_test(
 /// from the local checks, and keeps the result for the tester view.
 #[rocket::post("/mail/tester", data = "<body>")]
 async fn score_test(
+    _active: MailPluginActive,
     user: AdminUser,
     token: CsrfToken,
     db: &State<Arc<Database>>,
@@ -1840,6 +1880,7 @@ async fn score_test(
 /// `GET /mc-admin/mail/oauth/<provider>/redirect`: sends the admin to the provider.
 #[rocket::get("/mail/oauth/<provider>/redirect")]
 async fn redirect(
+    _active: MailPluginActive,
     user: AdminUser,
     db: &State<Arc<Database>>,
     provider: &str,
@@ -1876,6 +1917,7 @@ async fn redirect(
 /// code, and keeps the refresh token sealed with the site secret.
 #[rocket::get("/mail/oauth/<provider>/callback?<code>&<state>&<error>")]
 async fn callback(
+    _active: MailPluginActive,
     user: AdminUser,
     db: &State<Arc<Database>>,
     provider: &str,

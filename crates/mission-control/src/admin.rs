@@ -576,6 +576,7 @@ pub(crate) async fn mount_panel(
         .attach(theme_browser::ThemeBrowserViews)
         .attach(plugins_screen::PluginsViews)
         .attach(mail_screen::MailViews)
+        .attach(mail_screen::MailScreenShown)
         .attach(forms::FormViews)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
