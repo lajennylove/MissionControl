@@ -29,7 +29,6 @@
 //! the result. An empty-string `default_value`, which ACF writes for a field without one, counts as
 //! none (Ruling R96), where ACF would return `""`.
 
-
 use std::any::type_name;
 use std::fmt;
 
@@ -38,6 +37,7 @@ use serde::de::DeserializeOwned;
 
 use serde_json::Value;
 
+use super::clones::resolve_clones;
 use super::definition::{FieldDef, FieldKindDef};
 use super::field_format::{escape_value, format_value, home_url};
 use super::field_storage::load_field;
@@ -169,8 +169,7 @@ pub async fn get_field<T: DeserializeOwned>(
     post: impl FieldOwner,
     name: &str,
 ) -> Result<Option<T>, FieldError> {
-    let Some(value) =
-        get_field_with(db, registry, post, name, FieldOptions::default()).await?
+    let Some(value) = get_field_with(db, registry, post, name, FieldOptions::default()).await?
     else {
         return Ok(None);
     };
@@ -253,12 +252,9 @@ fn find_field(registry: &Registry, matches: impl Fn(&FieldDef) -> bool) -> Optio
 /// Every top-level field of the groups in use, in ACF's order of groups (`menu_order`, title,
 /// key).
 pub(crate) fn top_level_fields(registry: &Registry) -> Vec<FieldDef> {
-    let mut groups = registry.all_field_groups();
+    let mut groups = resolve_clones(&registry.all_field_groups());
     groups.sort_by(|a, b| (a.menu_order, &a.title, &a.key).cmp(&(b.menu_order, &b.title, &b.key)));
-    groups
-        .into_iter()
-        .flat_map(|group| group.fields)
-        .collect()
+    groups.into_iter().flat_map(|group| group.fields).collect()
 }
 
 /// The field `name` of `post` resolves to, as ACF's `acf_maybe_get_field` does: the field whose

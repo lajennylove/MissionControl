@@ -6,17 +6,19 @@
 //! Rust, as Poet and ACF Composer do, and [`get_field`] reads a field's value, typed.
 //! [`resource`] makes each post type's admin screens: an Ignite runtime resource.
 
+pub mod clones;
 pub mod code;
 pub mod definition;
-pub mod field_value;
 pub(crate) mod field_format;
 pub mod field_methods;
 pub(crate) mod field_storage;
+pub mod field_value;
 pub mod location;
 pub mod registry;
 pub mod resource;
 pub mod status_tabs;
 
+pub use clones::resolve_clones;
 pub use definition::{
     CapabilityType, DefinitionError, FieldDef, FieldGroupDef, FieldKindDef, HasArchive,
     HideOnScreen, LayoutDef, LocationOperator, LocationParam, LocationRule, MAX_CHOICES,
@@ -25,11 +27,11 @@ pub use definition::{
     PostTypeDef, PostTypeLabels, Rewrite, RewriteRules, ShowInMenu, Support, TaxonomyCapabilities,
     TaxonomyDef, TaxonomyLabels,
 };
-pub use field_value::{FieldError, FieldOptions, FieldOwner, get_field, get_field_with};
 pub use field_methods::{
     FieldObject, FieldRow, FieldRows, add_row, delete_row, get_field_object, get_fields, get_rows,
     update_field, update_row,
 };
+pub use field_value::{FieldError, FieldOptions, FieldOwner, get_field, get_field_with};
 pub use location::{Rule, ScreenContext, matches};
 pub use registry::{Definition, DefinitionKind, Registry, RegistryError};
 pub use resource::{

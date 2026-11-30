@@ -765,10 +765,6 @@ pub fn post_type_resource_with_access(
                 continue;
             }
             match def.kind {
-                FieldKindDef::Clone(_) => {
-                    skip("a clone field's values are stored as its cloned fields, not yet mapped");
-                    continue;
-                }
                 FieldKindDef::Password => {
                     skip(
                         "ACF stores a password field as text and Ignite's password kind stores \
@@ -1421,6 +1417,7 @@ pub(crate) fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
         | FieldKindDef::Gallery
         | FieldKindDef::Repeater(_)
         | FieldKindDef::Group(_)
+        | FieldKindDef::Clone(_)
         | FieldKindDef::FlexibleContent(_) => {
             serde_json::from_str(text).unwrap_or_else(|_| value.clone())
         }
@@ -1460,6 +1457,7 @@ fn form_value(kind: &FieldKindDef, stored: Value) -> Value {
             | FieldKindDef::Gallery
             | FieldKindDef::Repeater(_)
             | FieldKindDef::Group(_)
+            | FieldKindDef::Clone(_)
             | FieldKindDef::FlexibleContent(_),
             value,
         ) => match value {
