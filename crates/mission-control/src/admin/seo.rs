@@ -238,6 +238,11 @@ impl<'r> FromRequest<'r> for CheckAction {
 struct CheckForm {
     post_type: Option<String>,
     post: Option<i64>,
+    title: Option<String>,
+    #[field(name = "field_mc_seo_title")]
+    seo_title: Option<String>,
+    #[field(name = "field_mc_seo_description")]
+    description: Option<String>,
     content: Option<String>,
     #[field(name = "_token")]
     token: Option<String>,
@@ -300,8 +305,25 @@ async fn seo_check(
         .iter()
         .map(|s| json!({"title": s.title, "url": s.url, "mentions": s.mentions}))
         .collect();
+    // SEO alerts, reading (a): the problems this form adds since the post's last save.
+    let problems = mission_control_core::seo::editor_check::new_problems(
+        db,
+        form.post,
+        &mission_control_core::seo::editor_check::Draft {
+            title: form.title.as_deref().unwrap_or_default(),
+            seo_title: form.seo_title.as_deref().unwrap_or_default(),
+            description: form.description.as_deref().unwrap_or_default(),
+            content: form.content.as_deref().unwrap_or_default(),
+        },
+    )
+    .await
+    .map_err(|e| {
+        log::error!("Could not check the post's new problems: {e}");
+        failed()
+    })?;
     Ok(RawJson(
-        json!({"redirect": check.redirect, "suggestions": suggestions}).to_string(),
+        json!({"redirect": check.redirect, "suggestions": suggestions, "problems": problems})
+            .to_string(),
     ))
 }
 

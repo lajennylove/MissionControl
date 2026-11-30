@@ -2,7 +2,8 @@
  * Mission Control's SEO check in the post editor. GPL-2.0-or-later.
  *
  * Under the SEO fields of a post, a box shows a warning when the post's address is redirected,
- * and the posts the text mentions by title that it does not link to yet. Each edit of the title
+ * the posts the text mentions by title that it does not link to yet, and the SEO problems the
+ * form adds since the post's last save (SEO alerts, reading (a)). Each edit of the title
  * or the content (TinyMCE's content when it is loaded) posts the text to
  * `POST /mc-admin/admin-ajax?action=mc-seo-check` with the form's CSRF token, and shows the answer.
  */
@@ -25,6 +26,12 @@
     return area ? area.value : '';
   }
 
+  function fieldValue(name) {
+    var wrapper = field(name);
+    var input = wrapper && wrapper.querySelector('input, textarea');
+    return input ? input.value : '';
+  }
+
   function box(anchor) {
     var existing = document.querySelector('.mc-seo-check');
     if (existing) {
@@ -39,6 +46,19 @@
 
   function render(element, answer) {
     element.textContent = '';
+    if (answer.problems && answer.problems.length) {
+      var heading = document.createElement('p');
+      heading.className = 'mc-seo-check-problems';
+      heading.textContent = 'New since the last save:';
+      element.appendChild(heading);
+      var problems = document.createElement('ul');
+      answer.problems.forEach(function (message) {
+        var item = document.createElement('li');
+        item.textContent = message;
+        problems.appendChild(item);
+      });
+      element.appendChild(problems);
+    }
     if (answer.redirect) {
       var warning = document.createElement('p');
       warning.className = 'mc-seo-check-warning';
@@ -77,6 +97,8 @@
     }
     var title = form.querySelector('input[name="title"]');
     body.set('title', title ? title.value : '');
+    body.set('field_mc_seo_title', fieldValue('field_mc_seo_title'));
+    body.set('field_mc_seo_description', fieldValue('field_mc_seo_description'));
     body.set('content', contentText(form));
     latest += 1;
     var mine = latest;

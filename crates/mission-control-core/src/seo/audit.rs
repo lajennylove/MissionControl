@@ -51,7 +51,7 @@ pub struct Finding {
     pub message: String,
 }
 
-async fn meta_text(db: &Database, post_id: i64, key: &str) -> Result<String, Error> {
+pub(crate) async fn meta_text(db: &Database, post_id: i64, key: &str) -> Result<String, Error> {
     match get_post_meta(db, post_id, key).await {
         Ok(value) => Ok(value
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -62,7 +62,7 @@ async fn meta_text(db: &Database, post_id: i64, key: &str) -> Result<String, Err
 }
 
 /// The title a page is known by: its SEO title, else its title.
-fn effective_title(page: &Page) -> String {
+pub(crate) fn effective_title(page: &Page) -> String {
     if page.seo_title.trim().is_empty() {
         page.title.trim().to_lowercase()
     } else {
