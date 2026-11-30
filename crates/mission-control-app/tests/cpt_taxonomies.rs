@@ -175,6 +175,74 @@ fn an_administrator_creates_a_taxonomy_and_its_terms() {
     });
 }
 
+#[test]
+fn a_taxonomy_saved_from_the_form_has_its_term_screen_at_its_admin_url() {
+    run("cpt_taxonomy_screen", |client, db| async move {
+        let (_, admin) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &admin).await;
+        let (status, _, body) = send(
+            &client,
+            "/mc-admin/post-types",
+            &[
+                ("plural_label", "Books"),
+                ("singular_label", "Book"),
+                ("key", "book"),
+                ("public", "on"),
+            ],
+        )
+        .await;
+        assert_eq!(status, Status::SeeOther, "{body}");
+
+        // The new form starts with Public ticked, as WordPress's taxonomies are public
+        // (Filament's default), so a browser sends `public=on` for a form left as it opens.
+        let (status, html) = get(&client, "/mc-admin/taxonomies/new").await;
+        assert_eq!(status, Status::Ok, "{html}");
+        assert!(
+            checked_input(&html, "public"),
+            "Public starts ticked: {html}"
+        );
+        let (status, _, body) = send(
+            &client,
+            "/mc-admin/taxonomies",
+            &[
+                ("plural_label", "Genres"),
+                ("singular_label", "Genre"),
+                ("key", "genre"),
+                ("post_types[]", "book"),
+                ("public", "on"),
+                ("hierarchical", "on"),
+            ],
+        )
+        .await;
+        assert_eq!(status, Status::SeeOther, "{body}");
+
+        // Its term screen opens at `/mc-admin/<key>` and lists the terms.
+        let (status, html) = get(&client, "/mc-admin/genre").await;
+        assert_eq!(status, Status::Ok, "{html}");
+        let (status, _, body) = send(
+            &client,
+            "/mc-admin/genre",
+            &[("name", "Mystery"), ("slug", ""), ("description", "")],
+        )
+        .await;
+        assert_eq!(status, Status::SeeOther, "{body}");
+        let (status, list) = get(&client, "/mc-admin/genre").await;
+        assert_eq!(status, Status::Ok, "{list}");
+        assert!(list.contains("Mystery"), "{list}");
+        sign_out(&client).await;
+    });
+}
+
+/// Whether the checkbox `name` in `html` is ticked.
+fn checked_input(html: &str, name: &str) -> bool {
+    let at = html
+        .find(&format!("name=\"{name}\""))
+        .unwrap_or_else(|| panic!("the field {name} in: {html}"));
+    let start = html[..at].rfind("<input").unwrap_or(0);
+    let end = html[at..].find('>').map_or(html.len(), |e| at + e);
+    html[start..end].contains(" checked")
+}
+
 /// How many `genre` terms the post `id` has.
 async fn assigned(db: &Database, id: i64) -> i64 {
     raw::fetch_scalar(

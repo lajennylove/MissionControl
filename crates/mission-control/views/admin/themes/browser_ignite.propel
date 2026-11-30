@@ -1,7 +1,8 @@
 {{-- The Themes screen's theme browser in Ignite's admin theme: a responsive grid of Ignite cards (`ig-card`, `ig-btn`, `ig-badge`), a details panel per theme (opened by its link with the CSS `:target`, so it needs no script) and the Live Preview, a full-screen frame with the theme's name, Activate and Cancel. Rendered by `admin::theme_browser`, which puts it in place of the list's table. --}}<style>{!! $css !!}</style>
 <div class="mc-tb" id="mc-theme-browser">
 <h2 class="sr-only">Installed themes</h2>
-<div class="mc-tb-grid">
+<form class="flex flex-wrap items-center gap-3 pb-5" method="get" action="{{ $search_url }}"><input class="ig-input max-w-sm flex-[1_1_14rem]" type="search" name="q" value="{{ $search }}" placeholder="Search installed themes" aria-label="Search Installed Themes"><button type="submit" class="ig-btn ig-btn-outline">Search Installed Themes</button></form>
+@if (has_cards)<div class="mc-tb-grid">
 @foreach (card in cards)<article class="ig-card mc-tb-card@if (card.active) mc-tb-active@endif" id="theme-{{ $card.slug }}" data-slug="{{ $card.slug }}">
 <a class="mc-tb-shot" href="#theme-details-{{ $card.slug }}" aria-label="View Theme Details for {{ $card.name }}">@if (card.has_screenshot)<img src="{{ $card.screenshot_url }}" alt="">@else<span class="mc-tb-blank">No screenshot</span>@endif</a>
 <div class="mc-tb-body">
@@ -10,7 +11,7 @@
 <div class="mc-tb-actions">@if (card.show_activate)<form method="post" action="{{ $card.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="ig-btn ig-btn-primary px-3 py-1.5" aria-label="Activate {{ $card.name }}">Activate</button></form>@endif@if (card.show_preview)<a class="ig-btn ig-btn-outline px-3 py-1.5" href="{{ $card.preview_url }}" aria-label="Live Preview {{ $card.name }}">Live Preview</a>@endif<a class="ig-btn ig-btn-ghost px-3 py-1.5" href="#theme-details-{{ $card.slug }}" aria-label="View Theme Details for {{ $card.name }}">Details</a></div>
 </div>
 </article>
-@endforeach</div>
+@endforeach</div>@else<p class="mc-tb-meta">No themes match your search.</p>@endif
 @foreach (card in cards)<div class="mc-tb-overlay" id="theme-details-{{ $card.slug }}" role="dialog" aria-label="Theme Details">
 <a class="mc-tb-backdrop" href="#mc-theme-browser" tabindex="-1" aria-hidden="true"></a>
 <div class="ig-card mc-tb-panel">

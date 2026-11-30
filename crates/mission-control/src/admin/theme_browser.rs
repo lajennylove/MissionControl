@@ -32,6 +32,7 @@ use mission_control_core::admin::{
 use orbit_orm::Database;
 use propel_runtime::Loader;
 use rocket::fairing::{Fairing, Info, Kind};
+use rocket::http::RawStr;
 use rocket::http::{ContentType, Header, Method, Status};
 use rocket::{Request, Response, Route, State};
 use serde_json::{Value, json};
@@ -46,6 +47,9 @@ const EDIT_THEME_OPTIONS: &str = "edit_theme_options";
 
 /// The admin's query argument of a Live Preview.
 const PREVIEW_QUERY: &str = "preview";
+
+/// The search box's query argument: the same `q` as Ignite's list search.
+const SEARCH_QUERY: &str = "q";
 
 /// The rank of the screenshot route: before Ignite's `/<slug>/<id>/...`.
 const SCREENSHOT_RANK: isize = -20;
@@ -92,14 +96,26 @@ fn or_unknown(text: &str) -> &str {
     if text.is_empty() { "Unknown" } else { text }
 }
 
-/// What the views read: the cards (prepared with every flag a view tests), the form token, and
-/// the Live Preview of `preview` when the user may and the theme is installed.
+/// The screen's address with the search `query` (the list's `q`), so that the Activate form's
+/// `_back` returns to the same results: the plain address when there is no query.
+fn themes_url_for(query: &str) -> String {
+    if query.is_empty() {
+        themes_url()
+    } else {
+        format!("{}?q={}", themes_url(), RawStr::new(query).percent_encode())
+    }
+}
+
+/// What the views read: the cards (prepared with every flag a view tests), the form token, the
+/// search box's `search` and the Live Preview of `preview` when the user may and the theme is
+/// installed.
 fn context(
     cards: &[ThemeCard],
     can_switch: bool,
     token: &str,
     preview: Option<&str>,
     css: &str,
+    search: &str,
 ) -> Value {
     let list: Vec<Value> = cards
         .iter()
@@ -161,22 +177,39 @@ fn context(
     );
     json!({
         "cards": list,
+        "has_cards": !cards.is_empty(),
         "csrf": token,
-        "back": themes_url(),
+        "back": themes_url_for(search),
+        "search": search,
+        "search_url": themes_url(),
         "css": css,
         "has_preview": previewed.is_some(),
         "preview": preview_value,
     })
 }
 
-/// The grid for `cards` as the page's admin theme draws it, or `None` (logged) when the view
-/// cannot render.
+/// The cards whose name contains `query`, ignoring case; every card for an empty query. Themes
+/// are searched by name, as WordPress's Search Installed Themes finds them by name first.
+fn search_cards(cards: Vec<ThemeCard>, query: &str) -> Vec<ThemeCard> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return cards;
+    }
+    cards
+        .into_iter()
+        .filter(|card| card.name.to_lowercase().contains(&query))
+        .collect()
+}
+
+/// The grid for `cards` (the ones the search `search` keeps, see [`search_cards`]) as the page's
+/// admin theme draws it, or `None` (logged) when the view cannot render.
 fn render(
     cards: &[ThemeCard],
     wordpress: bool,
     can_switch: bool,
     token: &str,
     preview: Option<&str>,
+    search: &str,
 ) -> Option<String> {
     let (view, css) = if wordpress {
         (WORDPRESS_VIEW, WORDPRESS_CSS)
@@ -186,7 +219,7 @@ fn render(
     match propel_runtime::render(
         &Views,
         view,
-        &context(cards, can_switch, token, preview, css),
+        &context(cards, can_switch, token, preview, css, search),
     ) {
         Ok(html) => Some(html),
         Err(e) => {
@@ -281,7 +314,7 @@ impl Fairing for ThemeBrowserViews {
         ) else {
             return;
         };
-        let cards = match theme_cards(db, &themes.0).await {
+        let all = match theme_cards(db, &themes.0).await {
             Ok(cards) => cards,
             Err(e) => {
                 log::error!("The theme browser could not list the themes: {e}");
@@ -291,6 +324,11 @@ impl Fairing for ThemeBrowserViews {
         let preview = request
             .query_value::<&str>(PREVIEW_QUERY)
             .and_then(Result::ok);
+        let search = request
+            .query_value::<&str>(SEARCH_QUERY)
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let cards = search_cards(all, search);
         let wordpress = user.admin_theme() == WORDPRESS;
         let Some(grid) = render(
             &cards,
@@ -298,6 +336,7 @@ impl Fairing for ThemeBrowserViews {
             user.can(PREVIEW_CAPABILITY),
             token.value(),
             preview,
+            search,
         ) else {
             return;
         };
@@ -451,12 +490,12 @@ mod tests {
     fn both_views_render_the_cards_and_the_preview() {
         let cards = [card("one", true), card("two", false)];
         for wordpress in [true, false] {
-            let html = render(&cards, wordpress, true, "tok", Some("two")).expect("renders");
+            let html = render(&cards, wordpress, true, "tok", Some("two"), "").expect("renders");
             assert!(html.contains("id=\"theme-one\""), "{html}");
             assert!(html.contains("/mc-admin/themes/two/actions/activate"));
             assert!(!html.contains("/mc-admin/themes/one/actions/activate"));
             assert!(html.contains("/?customize_theme=two"));
-            let plain = render(&cards, wordpress, false, "tok", Some("two")).expect("renders");
+            let plain = render(&cards, wordpress, false, "tok", Some("two"), "").expect("renders");
             assert!(!plain.contains("actions/activate"));
             assert!(!plain.contains("customize_theme"));
         }
@@ -469,5 +508,19 @@ mod tests {
         assert!(html.contains("<GRID>") && !html.contains("<table>") && !html.contains("Page 1"));
         assert!(html.contains("<footer></footer>") && html.contains(">2</span>"));
         assert_eq!(with_grid("<p>x</p>", "<GRID>", 2), "<p>x</p>");
+    }
+
+    #[test]
+    fn the_search_keeps_the_themes_whose_name_contains_the_query() {
+        let cards = vec![card("one", true), card("two", false)];
+        assert_eq!(search_cards(cards.clone(), "  ").len(), 2);
+        let found = search_cards(cards.clone(), "ON");
+        assert_eq!(
+            found.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(),
+            ["one"]
+        );
+        assert!(search_cards(cards, "three").is_empty());
+        assert_eq!(themes_url_for(""), "/mc-admin/themes");
+        assert!(themes_url_for("two").ends_with("?q=two"));
     }
 }

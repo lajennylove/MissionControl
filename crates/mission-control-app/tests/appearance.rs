@@ -889,6 +889,59 @@ fn themes_screen_lists_themes_and_activate_changes_only_the_front_theme() {
 }
 
 #[test]
+fn the_themes_search_filters_the_installed_themes_by_name() {
+    run("appearance_theme_search", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for admin_theme in [IGNITE, WORDPRESS] {
+            choose_theme(&client, admin_theme).await;
+            activate_theme(&db, &shipped_themes(), "twentytwentysix")
+                .await
+                .unwrap();
+
+            // The search box, above the grid, in both admin themes.
+            let (status, html) = get(&client, "/mc-admin/themes").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {html}");
+            assert!(html.contains("name=\"q\""), "{admin_theme}: {html}");
+            assert!(
+                html.contains("Search Installed Themes"),
+                "{admin_theme}: {html}"
+            );
+            assert!(
+                html.contains("data-slug=\"default\""),
+                "{admin_theme}: {html}"
+            );
+            assert!(
+                html.contains("data-slug=\"twentytwentysix\""),
+                "{admin_theme}: {html}"
+            );
+
+            // A query keeps the themes whose name contains it, whatever the case.
+            let (status, html) = get(&client, "/mc-admin/themes?q=TWENTY").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {html}");
+            assert!(
+                html.contains("data-slug=\"twentytwentysix\""),
+                "{admin_theme}: {html}"
+            );
+            assert!(
+                !html.contains("data-slug=\"default\""),
+                "{admin_theme}: {html}"
+            );
+            assert!(html.contains("value=\"TWENTY\""), "{admin_theme}: {html}");
+
+            // No match: no card, and a message.
+            let (status, html) = get(&client, "/mc-admin/themes?q=nosuchtheme").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {html}");
+            assert!(!html.contains("data-slug="), "{admin_theme}: {html}");
+            assert!(
+                html.contains("No themes match your search"),
+                "{admin_theme}: {html}"
+            );
+        }
+    });
+}
+
+#[test]
 fn a_user_without_switch_themes_sees_the_themes_but_cannot_activate() {
     run("appearance_caps", |client, db| async move {
         // Editors have `edit_theme_options` in WordPress's defaults only when granted; a

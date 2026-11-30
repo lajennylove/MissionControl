@@ -76,12 +76,16 @@ pub fn taxonomies_resource(managers: Managers) -> RuntimeResource {
         sortable,
         searchable,
     };
+    // A new taxonomy is public, as WordPress's `register_taxonomy` and `TaxonomyDef::new` make
+    // it: the create form starts with Public ticked (Filament's `->default(true)`), so a
+    // taxonomy saved without touching it has its term screen.
     let mut resource = super::super::stay_on_edit(RuntimeResource::new(
         TAXONOMIES,
         "Taxonomies",
         "Taxonomy",
         TaxonomiesData { managers },
-    ));
+    ))
+    .default_value(PUBLIC, true);
     resource.fields = vec![
         field(PLURAL, "Plural Label", FieldKindDef::Text, true),
         field(SINGULAR, "Singular Label", FieldKindDef::Text, true),
