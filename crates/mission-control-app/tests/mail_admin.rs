@@ -789,8 +789,11 @@ fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
                 html.contains("<option value=\"emailit\""),
                 "{theme}: Emailit in the Mailer choice"
             );
-            // The key is in the Emailit card only, and in no other card.
-            assert_eq!(html.matches("name=\"EMAILIT_API_KEY\"").count(), 0, "{theme}: no key box until Emailit is chosen");
+            // The Emailit card always has its own key box, labelled, whichever mailer is chosen
+            // (here none is): one password input, named for the key, in that card.
+            assert_eq!(html.matches("name=\"EMAILIT_API_KEY\"").count(), 1, "{theme}: one key box");
+            assert!(body.contains("type=\"password\" id=\"EMAILIT_API_KEY\""), "{theme}: the key input");
+            assert!(body.contains("Emailit API key"), "{theme}: the key label");
         }
         // Choose Emailit and save a key: it is stored sealed and shown by its last four only.
         let csrf = token(&client).await;

@@ -604,6 +604,44 @@ fn card_secrets(
     }
 }
 
+/// Emailit's card body: its key, always in its own labelled box (whichever mailer is chosen). The
+/// saved key is shown only by its last four characters; an empty box keeps it, and the key is
+/// sealed with the site secret on save. A line says to choose Emailit when it is not the mailer.
+fn emailit_body(
+    look: Look,
+    values: &[(String, String)],
+    states: &[(String, mail_settings::SecretStatus)],
+) -> String {
+    let name = "EMAILIT_API_KEY";
+    let saved = match states.iter().find(|(n, _)| n.as_str() == name).map(|(_, s)| s) {
+        Some(mail_settings::SecretStatus::Set(masked)) => {
+            look.tone(Tone::Good, &format!("<code>{}</code>", escape(masked)))
+        }
+        Some(mail_settings::SecretStatus::Unreadable) => look.tone(
+            Tone::Bad,
+            "cannot be opened with the site secret: enter it again",
+        ),
+        _ => look.tone(Tone::Bad, "not set"),
+    };
+    let control = format!(
+        "<input type=\"password\" id=\"{name}\" name=\"{name}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\" class=\"{}\"> <label><input type=\"checkbox\" name=\"clear_{name}\"> remove</label>",
+        look.input_class()
+    );
+    let class = if look.wordpress { "description" } else { "text-xs" };
+    let note = format!(
+        "<p class=\"{class}\">Saved: {saved}. A saved value is shown only by its last four characters. It is sealed with the site secret.</p>"
+    );
+    let hint = if setting(values, "MAIL_MAILER") == Some("emailit") {
+        String::new()
+    } else {
+        look.note("Choose Emailit as the mailer to enter its key.")
+    };
+    format!(
+        "{}{note}{hint}",
+        look.fields(&look.field(name, "Emailit API key", &control, ""))
+    )
+}
+
 /// The settings form: one card per provider (General, SMTP, Mailgun, SendGrid, SparkPost, Gmail,
 /// Outlook), each with its own fields and secrets, then Save. Every setting is in the form, so
 /// the save is the same as with one flat form.
@@ -785,12 +823,7 @@ fn settings_form(
             "emailit",
             "Emailit",
             "Sends through Emailit with its API key, sealed with the site secret.",
-            &card_secrets(
-                look,
-                states,
-                &["EMAILIT_API_KEY"],
-                "Choose Emailit as the mailer to enter its key."
-            ),
+            &emailit_body(look, values, states),
         ),
         provider_card(
             look,
@@ -1051,7 +1084,12 @@ async fn main_section(
     let mailer = setting(values, "MAIL_MAILER");
     let rows = mail_log::recent(db, 100).await.unwrap_or_default();
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
-    let states = secret_states(db, offered_secrets(mailer)).await;
+    // The offered secrets, and Emailit's key, which its card always shows.
+    let mut names: Vec<&str> = offered_secrets(mailer).to_vec();
+    if !names.contains(&"EMAILIT_API_KEY") {
+        names.push("EMAILIT_API_KEY");
+    }
+    let states = secret_states(db, &names).await;
     let connections: Vec<String> = [
         ("gmail", "Gmail", "GMAIL_REFRESH_TOKEN"),
         ("outlook", "Outlook", "OUTLOOK_REFRESH_TOKEN"),
