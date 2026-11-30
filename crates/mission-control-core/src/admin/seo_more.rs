@@ -811,6 +811,87 @@ pub async fn robots_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Internal links
+
+/// The option that holds the ID of the post whose suggestions the screen lists (0: none).
+pub const INTERNAL_LINKS_OPTION: &str = "mc_seo_internal_links_post";
+
+/// The suggestions the screen lists at most.
+const SHOWN_SUGGESTIONS: usize = 20;
+
+/// The fields of the Internal links screen: the post to check, and its suggestions.
+pub fn internal_links_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "post_id",
+            "Post to check (its ID; blank for none)",
+            FieldKindDef::Number,
+        ),
+        field(
+            "suggestions",
+            "Posts it mentions by title and does not link to yet",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Internal links record: the saved post and its suggestions, one line each.
+pub async fn internal_links_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let post_id = match get_option(db, INTERNAL_LINKS_OPTION).await {
+        Ok(value) => value.and_then(|v| v.as_i64()).unwrap_or(0),
+        Err(MetaError::InvalidJson(_)) => 0,
+        Err(MetaError::Database(e)) => return Err(e),
+    };
+    let lines = if post_id > 0 {
+        crate::seo::internal_links::suggestions(db, post_id, SHOWN_SUGGESTIONS)
+            .await?
+            .iter()
+            .map(|s| format!("{} ({} mentions): {}", s.title, s.mentions, s.url))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
+    row.insert(
+        "post_id".into(),
+        json!(if post_id > 0 {
+            post_id.to_string()
+        } else {
+            String::new()
+        }),
+    );
+    row.insert("suggestions".into(), json!(lines));
+    Ok(())
+}
+
+/// Saves the post the Internal links screen checks. A blank field saves none.
+pub async fn internal_links_save(
+    db: &Database,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let Some(value) = text(input, "post_id") else {
+        return Ok(Ok(()));
+    };
+    let id = if value.is_empty() {
+        0
+    } else {
+        match value.parse::<i64>() {
+            Ok(id) if id >= 0 => id,
+            _ => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "post_id",
+                    "Enter the ID of a post, or leave it blank.",
+                )])));
+            }
+        }
+    };
+    set_option(db, INTERNAL_LINKS_OPTION, &json!(id))
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Feeds
 
 /// The fields of the RSS feeds screen. `posts_per_rss` and `rss_use_excerpt` are WordPress's

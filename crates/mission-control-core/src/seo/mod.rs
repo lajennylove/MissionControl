@@ -32,6 +32,7 @@ pub mod breadcrumbs;
 pub mod context;
 pub mod feeds;
 pub mod front;
+pub mod internal_links;
 pub mod local;
 pub mod meta;
 pub mod not_found;

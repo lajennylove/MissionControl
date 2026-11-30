@@ -61,11 +61,13 @@ pub enum SeoScreen {
     Robots,
     /// The feed options and the feed link tags.
     Feeds,
+    /// The internal linking suggestions of a post.
+    InternalLinks,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -76,6 +78,7 @@ impl SeoScreen {
         Self::Redirects,
         Self::NotFound,
         Self::RedirectTools,
+        Self::InternalLinks,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -97,6 +100,7 @@ impl SeoScreen {
             Self::Sitemaps => "seo-sitemaps",
             Self::Robots => "seo-robots",
             Self::Feeds => "seo-feeds",
+            Self::InternalLinks => "seo-internal-links",
         }
     }
 
@@ -118,6 +122,7 @@ impl SeoScreen {
             Self::Sitemaps => "XML sitemaps",
             Self::Robots => "robots.txt and .htaccess",
             Self::Feeds => "RSS feeds",
+            Self::InternalLinks => "Internal links",
         }
     }
 
@@ -129,6 +134,7 @@ impl SeoScreen {
             Self::Sitemaps => crate::seo::sitemaps::OPTION,
             Self::Robots => crate::seo::robots::OPTION,
             Self::Feeds => crate::seo::feeds::OPTION,
+            Self::InternalLinks => super::seo_more::INTERNAL_LINKS_OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -240,6 +246,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::NotFound => super::seo_more::not_found_fields(),
         SeoScreen::Robots => super::seo_more::robots_fields(),
         SeoScreen::Feeds => super::seo_more::feeds_fields(),
+        SeoScreen::InternalLinks => super::seo_more::internal_links_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -447,6 +454,10 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::InternalLinks => vec![
+            Section::make("Post").schema(["post_id"]),
+            Section::make("Suggestions").schema(["suggestions"]),
+        ],
         SeoScreen::Feeds => vec![
             Section::make("Feed items").schema(["posts_per_rss", "rss_use_excerpt"]),
             Section::make("Feed links").schema(["links"]),
@@ -646,6 +657,9 @@ impl SeoData {
         match self.screen {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
             SeoScreen::RedirectTools => super::seo_more::tools_read(db, &mut row).await?,
+            SeoScreen::InternalLinks => {
+                super::seo_more::internal_links_read(db, &mut row).await?;
+            }
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -721,6 +735,11 @@ impl SeoData {
             }
             SeoScreen::RedirectTools => {
                 if let Err(refusal) = super::seo_more::tools_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::InternalLinks => {
+                if let Err(refusal) = super::seo_more::internal_links_save(db, &input).await? {
                     return Ok(Err(refusal));
                 }
             }
