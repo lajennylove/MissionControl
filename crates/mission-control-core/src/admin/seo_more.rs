@@ -815,6 +815,179 @@ pub async fn robots_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// AI SEO
+
+/// The option of the AI SEO screen: the provider, its model and address, and the last bulk run.
+pub const AI_OPTION: &str = "mc_seo_ai";
+
+fn ai_setting(stored: &Value, key: &str) -> String {
+    stored
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The fields of the AI SEO screen.
+pub fn ai_fields() -> Vec<FieldDef> {
+    let providers: Vec<(String, String)> = crate::seo::ai::Provider::ALL
+        .iter()
+        .map(|p| (p.slug().to_owned(), p.label().to_owned()))
+        .collect();
+    vec![
+        field("provider", "Provider", FieldKindDef::Select(providers)),
+        field(
+            "model",
+            "Model (blank: the provider's default)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "endpoint",
+            "Address of the API (blank: the provider's own)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "api_key",
+            "API key for the chosen provider (entered here; sealed in the database, shown only by its last four)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "keys",
+            "Keys saved for each provider",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "post_ids",
+            "Posts to fill in (their IDs, separated by spaces or commas; only the empty SEO title and description are written)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "run",
+            "Fill them in now (saving with this box ticked runs it)",
+            FieldKindDef::Checkbox,
+        ),
+        field("result", "Last bulk fill", FieldKindDef::Text),
+    ]
+}
+
+/// The AI SEO record: the provider's settings, the key status of each provider, and the last run.
+pub async fn ai_read(db: &Database, site_secret: &str, row: &mut Row) -> Result<(), Error> {
+    use crate::seo::ai::Provider;
+    let stored = match get_option(db, AI_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    let provider = Provider::parse(&ai_setting(&stored, "provider")).unwrap_or(Provider::OpenAi);
+    let mut keys = Vec::new();
+    for p in Provider::ALL {
+        let state = match crate::seo::ai::read_key(db, p, site_secret).await {
+            Ok(Some(key)) => format!("saved ({})", crate::mail_settings::masked(&key)),
+            Ok(None) => "not set".to_owned(),
+            Err(message) => message,
+        };
+        keys.push(format!("{}: {state}", p.label()));
+    }
+    row.insert("provider".into(), json!(provider.slug()));
+    row.insert("model".into(), json!(ai_setting(&stored, "model")));
+    row.insert("endpoint".into(), json!(ai_setting(&stored, "endpoint")));
+    row.insert("api_key".into(), json!(""));
+    row.insert("keys".into(), json!(keys.join("\n")));
+    row.insert("post_ids".into(), json!(""));
+    row.insert("run".into(), json!(false));
+    row.insert("result".into(), json!(ai_setting(&stored, "result")));
+    Ok(())
+}
+
+/// Saves the AI SEO record: the provider's settings, a new key, and a bulk fill when asked.
+pub async fn ai_save(
+    db: &Database,
+    site_secret: &str,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    use crate::seo::ai::Provider;
+    let stored = match get_option(db, AI_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    let Some(provider) = text(input, "provider").as_deref().and_then(Provider::parse) else {
+        return Ok(Err(ValidationError::with_messages([(
+            "provider",
+            "Choose a provider.",
+        )])));
+    };
+    let model = text(input, "model").unwrap_or_else(|| ai_setting(&stored, "model"));
+    let endpoint = text(input, "endpoint").unwrap_or_else(|| ai_setting(&stored, "endpoint"));
+    if !endpoint.is_empty()
+        && !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "endpoint",
+            "The address is http or https.",
+        )])));
+    }
+    if let Some(key) = text(input, "api_key").filter(|k| !k.is_empty())
+        && let Err(message) = crate::seo::ai::save_key(db, provider, &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+    }
+    let mut result = ai_setting(&stored, "result");
+    if flag(input, "run").unwrap_or(false) {
+        let ids: Vec<i64> = text(input, "post_ids")
+            .unwrap_or_default()
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter_map(|t| t.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .collect();
+        if ids.is_empty() {
+            return Ok(Err(ValidationError::with_messages([(
+                "post_ids",
+                "Enter the IDs of the posts to fill in.",
+            )])));
+        }
+        let key = match crate::seo::ai::read_key(db, provider, site_secret).await {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "api_key",
+                    format!("Save a key for {} first.", provider.label()),
+                )])));
+            }
+            Err(message) => {
+                return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+            }
+        };
+        let base = if endpoint.is_empty() {
+            provider.default_endpoint().to_owned()
+        } else {
+            endpoint.clone()
+        };
+        let model_used = if model.is_empty() {
+            provider.default_model().to_owned()
+        } else {
+            model.clone()
+        };
+        result = match crate::seo::ai::bulk_fill(db, provider, &base, &model_used, &key, &ids).await
+        {
+            Ok(r) => format!(
+                "{} filled, {} skipped (both fields set), {} not written (see the log).",
+                r.filled, r.skipped, r.failed
+            ),
+            Err(message) => format!("The fill did not run: {message}"),
+        };
+    }
+    let saved = json!({
+        "provider": provider.slug(),
+        "model": model,
+        "endpoint": endpoint,
+        "result": result,
+    });
+    set_option(db, AI_OPTION, &saved)
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // PageSpeed
 
 /// The fields of the PageSpeed screen: the API key (entered, never shown: the screen shows the
