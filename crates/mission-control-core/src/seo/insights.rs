@@ -116,6 +116,8 @@ pub struct Settings {
     pub competitors: Vec<String>,
     /// The backlink provider's endpoint.
     pub backlinks_endpoint: String,
+    /// The Google Trends provider's endpoint.
+    pub trends_endpoint: String,
 }
 
 impl Default for Settings {
@@ -127,6 +129,7 @@ impl Default for Settings {
             rank_endpoint: String::new(),
             competitors: Vec::new(),
             backlinks_endpoint: String::new(),
+            trends_endpoint: String::new(),
         }
     }
 }
@@ -215,6 +218,7 @@ pub async fn load_settings(db: &Database) -> Result<Settings, Error> {
     Ok(Settings {
         competitors: list("competitors"),
         backlinks_endpoint: text("backlinks_endpoint"),
+        trends_endpoint: text("trends_endpoint"),
         domain: text("domain"),
         location: if location.is_empty() {
             Settings::default().location
@@ -248,6 +252,7 @@ pub async fn save_settings(db: &Database, settings: &Settings) -> Result<(), Err
         "rank_endpoint": settings.rank_endpoint,
         "competitors": settings.competitors,
         "backlinks_endpoint": settings.backlinks_endpoint,
+        "trends_endpoint": settings.trends_endpoint,
     });
     match set_option(db, OPTION, &value).await {
         Ok(()) => Ok(()),
@@ -535,6 +540,122 @@ pub async fn history(
     .await
 }
 
+/// The most points of a trend series kept (a year, weekly).
+pub const MAX_TREND_POINTS: usize = 52;
+
+/// Reads a trends provider's answer: `{"points": [{"date": "YYYY-MM-DD", "value": N}, ...]}`, in
+/// time order.
+///
+/// # Errors
+///
+/// The body is not JSON, or a point has no date or no whole-number value.
+pub fn parse_trends(body: &str) -> Result<Vec<(String, i64)>, String> {
+    let json: Json = serde_json::from_str(body)
+        .map_err(|_| "the trends provider did not return a series".to_owned())?;
+    let points = json
+        .get("points")
+        .and_then(Json::as_array)
+        .ok_or_else(|| "the trends provider did not return a series".to_owned())?;
+    points
+        .iter()
+        .map(|p| {
+            let date = p.get("date").and_then(Json::as_str);
+            let value = p.get("value").and_then(Json::as_i64);
+            match (date, value) {
+                (Some(date), Some(value)) => Ok((date.to_owned(), value)),
+                _ => {
+                    Err("the trends provider returned a point without a date or a value".to_owned())
+                }
+            }
+        })
+        .collect()
+}
+
+/// Reads each keyword's trend series now and stores the latest value and the last
+/// [`MAX_TREND_POINTS`] points. Returns `None` when the licence is not valid or the trends are not
+/// set up (the endpoint, the keywords and the key); otherwise how many series were stored.
+///
+/// # Errors
+///
+/// A request failed (the series before it are stored), or an answer is not a series.
+pub async fn run_trends_daily(
+    db: &Database,
+    site_secret: &str,
+    today: NaiveDate,
+) -> Result<Option<usize>, String> {
+    let settings = load_settings(db)
+        .await
+        .map_err(|_| "the settings could not be read".to_owned())?;
+    let unlocked = licence::unlocked(db, today)
+        .await
+        .map_err(|_| "the licence could not be read".to_owned())?;
+    if !unlocked
+        || settings.keywords.is_empty()
+        || settings.trends_endpoint.is_empty()
+        || read_key(db, "trends", site_secret).await?.is_none()
+    {
+        return Ok(None);
+    }
+    let key = read_key(db, "trends", site_secret)
+        .await?
+        .unwrap_or_default();
+    let checked_at = now();
+    let mut stored = 0;
+    for keyword in &settings.keywords {
+        let endpoint = settings.trends_endpoint.clone();
+        let key = key.clone();
+        let query = vec![("q", keyword.clone()), ("geo", settings.location.clone())];
+        let body = tokio::task::spawn_blocking(move || request(&endpoint, &key, &query))
+            .await
+            .map_err(|e| e.to_string())??;
+        let series = parse_trends(&body)?;
+        let latest = series.last().map_or(0, |(_, value)| *value);
+        let tail: Vec<serde_json::Value> = series
+            .iter()
+            .rev()
+            .take(MAX_TREND_POINTS)
+            .rev()
+            .map(|(date, value)| json!({"date": date, "value": value}))
+            .collect();
+        raw::execute(
+            db,
+            "INSERT INTO insights_trends (keyword, location, latest_value, points, checked_at) \
+             VALUES (?, ?, ?, ?, ?)",
+            &[
+                keyword.clone().into(),
+                settings.location.clone().into(),
+                latest.into(),
+                Json::Array(tail).to_string().into(),
+                checked_at.clone().into(),
+            ],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        stored += 1;
+    }
+    Ok(Some(stored))
+}
+
+/// The latest trend value of `keyword` in `location`, or `None` when no series was stored.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn latest_trend(
+    db: &Database,
+    keyword: &str,
+    location: &str,
+) -> Result<Option<i64>, Error> {
+    let rows: Vec<(i64,)> = raw::fetch_all(
+        db,
+        "SELECT latest_value FROM insights_trends WHERE keyword = ? AND location = ? \
+         ORDER BY id DESC LIMIT 1",
+        &[keyword.into(), location.into()],
+    )
+    .await?;
+    Ok(rows.first().map(|(value,)| *value))
+}
+
 /// The latest position of `domain` for `keyword` in `location` (0 when it was not in the top
 /// results), or `None` when it has not been checked.
 ///
@@ -774,6 +895,16 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
                 ),
                 Ok(None) => {}
                 Err(e) => log::error!("The scheduled SEO rank check failed: {e}"),
+            }
+            let trends = tokio::runtime::Handle::current().block_on(run_trends_daily(
+                &db,
+                &site_secret,
+                today,
+            ));
+            match trends {
+                Ok(Some(n)) => log::info!("The scheduled Google Trends check stored {n} series"),
+                Ok(None) => {}
+                Err(e) => log::error!("The scheduled Google Trends check failed: {e}"),
             }
         },
     );

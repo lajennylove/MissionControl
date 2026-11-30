@@ -295,6 +295,9 @@ fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
                 "backlinks_key",
                 "backlinks_run",
                 "backlinks_report",
+                "trends_endpoint",
+                "trends_key",
+                "trends_report",
             ] {
                 assert!(
                     html.contains(&format!("data-ignite-field=\"{name}\"")),
@@ -438,4 +441,68 @@ fn competitors_are_domains_and_at_most_ten() {
     assert!(insights::parse_domains("https://other.test/").is_err());
     let eleven: String = (0..11).map(|i| format!("site{i}.test\n")).collect();
     assert!(insights::parse_domains(&eleven).is_err());
+}
+
+#[rocket::async_test]
+async fn google_trends_are_read_per_keyword_with_their_key() {
+    let site = Site::new().await;
+    let db = site.db();
+    unlock(&site).await;
+    let (base, seen) = fake_server(|_| {
+        (
+            200,
+            r#"{"points":[{"date":"2026-11-01","value":40},{"date":"2026-11-08","value":55}]}"#
+                .to_owned(),
+        )
+    });
+    let mut settings = settings_for(String::new());
+    settings.trends_endpoint = format!("{base}/trends");
+    insights::save_settings(db, &settings).await.unwrap();
+    insights::save_key(db, "trends", "tr-key-9999", SECRET)
+        .await
+        .unwrap();
+    let stored = insights::run_trends_daily(db, SECRET, day(2026, 11, 29))
+        .await
+        .unwrap()
+        .expect("configured and unlocked");
+    assert_eq!(stored, 2, "one series per keyword");
+    assert_eq!(
+        insights::latest_trend(db, "alpha", "us").await.unwrap(),
+        Some(55)
+    );
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0].contains("q=alpha") && requests[0].contains("geo=us"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[0]
+            .to_lowercase()
+            .contains("authorization: bearer tr-key-9999"),
+        "{}",
+        requests[0]
+    );
+}
+
+#[rocket::async_test]
+async fn trends_are_not_read_while_the_licence_is_not_valid() {
+    let site = Site::new().await;
+    let db = site.db();
+    let (base, seen) = fake_server(|_| (200, r#"{"points":[]}"#.to_owned()));
+    let mut settings = settings_for(String::new());
+    settings.trends_endpoint = format!("{base}/trends");
+    insights::save_settings(db, &settings).await.unwrap();
+    insights::save_key(db, "trends", "tr-key-9999", SECRET)
+        .await
+        .unwrap();
+    assert!(
+        insights::run_trends_daily(db, SECRET, day(2026, 11, 29))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(insights::parse_trends(r#"{"points":[{"date":"2026-11-01"}]}"#).is_err());
 }

@@ -2055,6 +2055,21 @@ pub fn insights_fields() -> Vec<FieldDef> {
             FieldKindDef::Textarea,
         ),
         field(
+            "trends_endpoint",
+            "Google Trends provider endpoint (a series per keyword, checked daily)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "trends_key",
+            "Google Trends provider key (leave blank to keep the saved one; sealed in the database)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "trends_report",
+            "Google Trends: the latest value per keyword (0 to 100)",
+            FieldKindDef::Textarea,
+        ),
+        field(
             "report",
             "Positions: each keyword's last two checks",
             FieldKindDef::Textarea,
@@ -2148,6 +2163,18 @@ pub async fn insights_read(db: &Database, site_secret: &str, row: &mut Row) -> R
     row.insert("backlinks_key".into(), json!(""));
     row.insert("backlinks_run".into(), json!(false));
     row.insert("backlinks_report".into(), json!(backlink_lines.join("\n")));
+    let mut trend_lines = Vec::new();
+    for keyword in &settings.keywords {
+        trend_lines.push(
+            match insights::latest_trend(db, keyword, &settings.location).await? {
+                Some(value) => format!("{keyword}: {value}"),
+                None => format!("{keyword}: not checked yet"),
+            },
+        );
+    }
+    row.insert("trends_endpoint".into(), json!(settings.trends_endpoint));
+    row.insert("trends_key".into(), json!(""));
+    row.insert("trends_report".into(), json!(trend_lines.join("\n")));
     Ok(())
 }
 
@@ -2214,6 +2241,26 @@ pub async fn insights_save(
             "The rank provider endpoint is an http or https address.",
         )])));
     }
+    if let Some(key) = text(input, "trends_key").filter(|k| !k.is_empty())
+        && let Err(message) = insights::save_key(db, "trends", &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "trends_key",
+            message,
+        )])));
+    }
+    let trends_endpoint = text(input, "trends_endpoint")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !trends_endpoint.is_empty()
+        && !(trends_endpoint.starts_with("http://") || trends_endpoint.starts_with("https://"))
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "trends_endpoint",
+            "The Google Trends provider endpoint is an http or https address.",
+        )])));
+    }
     if let Some(key) = text(input, "backlinks_key").filter(|k| !k.is_empty())
         && let Err(message) = insights::save_key(db, "backlinks", &key, site_secret).await
     {
@@ -2252,6 +2299,7 @@ pub async fn insights_save(
         rank_endpoint,
         competitors,
         backlinks_endpoint,
+        trends_endpoint,
     };
     insights::save_settings(db, &settings).await?;
     if flag(input, "run").unwrap_or(false)

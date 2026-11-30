@@ -532,6 +532,11 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Rank provider").schema(["rank_endpoint", "rank_key"]),
             Section::make("Positions").schema(["report", "export"]),
             Section::make("Competitors").schema(["competitors", "competitors_report"]),
+            Section::make("Google Trends").schema([
+                "trends_endpoint",
+                "trends_key",
+                "trends_report",
+            ]),
             Section::make("Backlinks").schema([
                 "backlinks_endpoint",
                 "backlinks_key",
