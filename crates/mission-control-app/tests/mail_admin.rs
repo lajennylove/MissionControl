@@ -153,6 +153,54 @@ fn the_smtp_password_is_entered_on_the_screen_and_shown_only_by_its_last_four() 
 }
 
 #[test]
+fn the_mail_tables_scroll_in_their_own_box_so_the_page_never_does() {
+    run("mail_tables_scroll", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            for path in [
+                "/mc-admin/mail",
+                "/mc-admin/mail?view=setup",
+                "/mc-admin/mail?view=connectivity",
+                "/mc-admin/mail?view=diagnostics",
+                "/mc-admin/mail?view=tester",
+                "/mc-admin/mail?view=health",
+            ] {
+                let (status, html) = get(&client, path).await;
+                assert_eq!(status, Status::Ok, "{theme}: {path}");
+                // The Mail sections only: the admin chrome is not measured here.
+                let mail = &html[html.find("<div class=\"mc-mail\"").expect("the Mail page")..];
+                assert!(
+                    mail.contains(
+                        ".mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }"
+                    ),
+                    "{theme}: {path}: the scroll rule is on the page"
+                );
+                // Each table sits in a box that scrolls: the Mail sections' own box, or Ignite's
+                // `overflow-x-auto` around the list it draws. WordPress's list table is stacked
+                // on a phone by the layout's own rule (`.wp-list-table` becomes a block).
+                let loose: Vec<&str> = mail
+                    .match_indices("<table")
+                    .filter(|(at, _)| !mail[*at..].starts_with("<table class=\"wp-list-table"))
+                    .map(|(at, _)| &mail[..at])
+                    .filter(|before| {
+                        let before = before.trim_end();
+                        !(before.ends_with("mc-mail-scroll\">")
+                            || before.ends_with("overflow-x-auto\">"))
+                    })
+                    .map(|before| &before[before.len().saturating_sub(80)..])
+                    .collect();
+                assert!(
+                    loose.is_empty(),
+                    "{theme}: {path}: a table outside a scroll box at a phone width: {loose:#?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn a_test_email_with_no_transport_is_refused_and_logged() {
     run("mail_test", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;

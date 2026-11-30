@@ -264,6 +264,11 @@ enum Tone {
     Muted,
 }
 
+/// Both themes: a table wider than the page scrolls in its own box, so a phone's page never
+/// scrolls sideways.
+const MAIL_STYLE: &str =
+    "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }</style>";
+
 /// The WordPress theme's status colours and spacing, which its layout does not name. Scoped to
 /// the Mail page.
 const WP_STYLE: &str = "<style>\
@@ -445,7 +450,9 @@ impl Look {
     /// The fields of a form, from the rows [`Look::field`] made.
     fn fields(self, rows: &str) -> String {
         if self.wordpress {
-            format!("<table class=\"form-table\" role=\"presentation\">{rows}</table>")
+            format!(
+                "<div class=\"mc-mail-scroll\"><table class=\"form-table\" role=\"presentation\">{rows}</table></div>"
+            )
         } else {
             format!("<div class=\"flex flex-col gap-4\">{rows}</div>")
         }
@@ -462,8 +469,9 @@ impl Look {
             .iter()
             .map(|h| format!("<th>{}</th>", escape(h)))
             .collect();
+        // A table wider than a phone scrolls in its own box, never the page (see `MAIL_STYLE`).
         format!(
-            "<table class=\"{class}\"><thead><tr>{heads}</tr></thead><tbody>{}</tbody></table>",
+            "<div class=\"mc-mail-scroll\"><table class=\"{class}\"><thead><tr>{heads}</tr></thead><tbody>{}</tbody></table></div>",
             rows.concat()
         )
     }
@@ -755,7 +763,11 @@ pub(crate) async fn fragment(
         .and_then(notice_text)
         .map(|(ok, text)| look.notice(ok, &text))
         .unwrap_or_default();
-    let style = if look.wordpress { WP_STYLE } else { "" };
+    let style = if look.wordpress {
+        format!("{MAIL_STYLE}{WP_STYLE}")
+    } else {
+        MAIL_STYLE.to_owned()
+    };
     format!(
         "<div class=\"mc-mail\">{style}<h1>Mail</h1>{}{}{notice}{body}</div>",
         look.note("Choose how mail is sent, check the transport, and read the log."),
