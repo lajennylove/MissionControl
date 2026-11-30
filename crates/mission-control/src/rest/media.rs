@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use mission_control_core::hooks::Hooks;
 use mission_control_core::media::{ImageSizes, Storage};
-use mission_control_core::rest::auth::not_logged_in;
 use mission_control_core::rest::media::{
     MediaController, MediaUpload, UploadedFile, upload_too_big,
 };
@@ -34,7 +33,7 @@ use rocket::{Data, Request, Route};
 use serde_json::Value;
 
 use super::auth::RestAuth;
-use super::request::{Id, Reply, query_of, write_params};
+use super::request::{Id, Reply, query_of, visitor_refused, write_params};
 
 /// What a multipart body may hold beside the file: its other fields and the part headers.
 pub(crate) const MULTIPART_OVERHEAD: u64 = 1024 * 1024;
@@ -182,7 +181,7 @@ async fn create(
     data: Data<'_>,
 ) -> Reply {
     if auth.user().is_none() {
-        return Reply(Err(not_logged_in()));
+        return Reply(Err(visitor_refused()));
     }
     let caps = auth.caps();
     let controller = app.controller(&caps);

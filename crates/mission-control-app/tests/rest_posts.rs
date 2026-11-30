@@ -777,14 +777,14 @@ async fn roles_decide_who_creates_publishes_and_edits() {
         site.post("/mc-json/mc/v2/posts", None, json!({"title": "Nope"}))
             .await,
         Status::Unauthorized,
-        "rest_not_logged_in",
+        "rest_cannot_create",
     )
     .await;
     // The auth check runs before the parameters are checked, so an empty body is refused the same.
     assert_error(
         site.post("/mc-json/mc/v2/posts", None, json!({})).await,
         Status::Unauthorized,
-        "rest_not_logged_in",
+        "rest_cannot_create",
     )
     .await;
 
