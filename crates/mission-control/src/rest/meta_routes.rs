@@ -13,6 +13,7 @@ use std::sync::Arc;
 use mission_control_core::rest::KsesLimiter;
 use mission_control_core::rest::meta_routes::MetaRoutesController;
 use mission_control_core::rest::posts::PostTypes;
+use mission_control_core::rest::seo_redirects::SeoRedirectsController;
 use mission_control_core::rest::seo_texts::SeoTextsController;
 use mission_control_core::rest::settings::{Settings, SettingsController};
 use mission_control_core::rest::terms::Taxonomies;
@@ -108,6 +109,14 @@ impl App<'_> {
         }
     }
 
+    /// The redirect rules controller, run as the user with `caps`.
+    fn seo_redirects<'a>(&'a self, caps: &'a UserCaps) -> SeoRedirectsController<'a> {
+        SeoRedirectsController {
+            db: self.db,
+            user: caps,
+        }
+    }
+
     /// The settings controller, run as the user with `caps`.
     fn settings<'a>(&'a self, caps: &'a UserCaps) -> SettingsController<'a> {
         SettingsController {
@@ -137,7 +146,10 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
         seo_llms_put,
         seo_robots_get,
         seo_robots_post,
-        seo_robots_put
+        seo_robots_put,
+        seo_redirects_index,
+        seo_redirects_store,
+        seo_redirects_destroy
     ];
     for route in &mut routes {
         route.rank = rank;
@@ -316,6 +328,35 @@ async fn seo_robots_put(
     data: Data<'_>,
 ) -> Reply {
     seo_robots_update(origin, content_type, limits, auth, app, data).await
+}
+
+#[rocket::get("/mc-json/mc/v2/seo/redirects")]
+async fn seo_redirects_index(auth: RestAuth, app: App<'_>) -> Reply {
+    let caps = auth.caps();
+    Reply(app.seo_redirects(&caps).list().await)
+}
+
+#[rocket::post("/mc-json/mc/v2/seo/redirects", data = "<data>")]
+async fn seo_redirects_store(
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    let params = match params(origin, content_type, limits, data).await {
+        Ok(params) => params,
+        Err(e) => return Reply(Err(e)),
+    };
+    let caps = auth.caps();
+    Reply(app.seo_redirects(&caps).create(&params).await)
+}
+
+#[rocket::delete("/mc-json/mc/v2/seo/redirects/<id>")]
+async fn seo_redirects_destroy(id: i64, auth: RestAuth, app: App<'_>) -> Reply {
+    let caps = auth.caps();
+    Reply(app.seo_redirects(&caps).delete(id).await)
 }
 
 #[rocket::put("/mc-json/mc/v2/settings", data = "<data>")]

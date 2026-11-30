@@ -33,6 +33,7 @@ pub mod meta_routes;
 pub mod params;
 pub mod posts;
 pub mod search;
+pub mod seo_redirects;
 pub mod seo_texts;
 pub mod settings;
 mod shared;

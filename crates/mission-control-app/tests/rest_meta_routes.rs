@@ -194,6 +194,7 @@ impl Site {
             "POST" => self.client.post(uri.to_owned()),
             "PUT" => self.client.put(uri.to_owned()),
             "PATCH" => self.client.patch(uri.to_owned()),
+            "DELETE" => self.client.delete(uri.to_owned()),
             other => panic!("unexpected method {other}"),
         };
         request
@@ -1114,4 +1115,91 @@ async fn the_robots_text_is_read_and_written_by_administrators_only() {
         .await)
     .await;
     assert_eq!(reset["saved"], false);
+}
+
+/// The redirect rules over REST (`/mc-json/mc/v2/seo/redirects`): administrators list them, add
+/// one (refused with the rule's problems when it is not valid), and delete one. The rules are the
+/// ones SEO > Redirections keeps and the front end applies.
+#[rocket::async_test]
+async fn redirect_rules_are_listed_added_and_deleted_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/redirects", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.send(
+            "POST",
+            "/mc-json/mc/v2/seo/redirects",
+            "editor",
+            json!({"source": "/a/", "target": "/b/", "status": 301}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    let created = site
+        .send(
+            "POST",
+            "/mc-json/mc/v2/seo/redirects",
+            "admin",
+            json!({"source": "/old-page/", "target": "/new-page/", "status": 301}),
+        )
+        .await;
+    assert_eq!(created.status(), Status::Created);
+    let created: Value = serde_json::from_str(&created.into_string().await.unwrap()).unwrap();
+    assert_eq!(created["source"], "/old-page/");
+    assert_eq!(created["target"], "/new-page/");
+    assert_eq!(created["status"], 301);
+    assert_eq!(created["match_type"], "exact");
+    assert_eq!(created["enabled"], true);
+    let id = created["id"].as_i64().unwrap();
+
+    let listed = ok(site
+        .get("/mc-json/mc/v2/seo/redirects", Some("admin"))
+        .await)
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], id);
+
+    // A rule with no source is refused, and nothing is added.
+    let refused = site
+        .send(
+            "POST",
+            "/mc-json/mc/v2/seo/redirects",
+            "admin",
+            json!({"source": "", "target": "/b/", "status": 301}),
+        )
+        .await;
+    assert_eq!(refused.status(), Status::BadRequest);
+    let refused: Value = serde_json::from_str(&refused.into_string().await.unwrap()).unwrap();
+    assert_eq!(refused["code"], "rest_invalid_param", "{refused}");
+    assert_eq!(
+        mission_control_core::seo::redirects::all(site.db())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let deleted = ok(site
+        .send(
+            "DELETE",
+            &format!("/mc-json/mc/v2/seo/redirects/{id}"),
+            "admin",
+            json!({}),
+        )
+        .await)
+    .await;
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        mission_control_core::seo::redirects::all(site.db())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
