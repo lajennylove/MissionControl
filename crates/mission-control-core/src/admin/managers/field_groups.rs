@@ -1201,6 +1201,22 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_only_row_is_a_field_that_stores_nothing_and_reads_back_as_its_type() {
+        for name in ["tab", "accordion", "message", "separator"] {
+            let row = json!({"label": "Section", "name": "section", "type": name});
+            let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+            assert!(field.is_layout_only(), "{name}");
+            assert_eq!(acf_type(&field), name);
+            assert_eq!(field_row_of(&field)["type"], name);
+        }
+        let text = json!({"label": "Name", "name": "name", "type": "text"});
+        let field = field_of(text.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert!(!field.is_layout_only());
+        assert!(PHASE_ONE_TYPES.contains(&("tab", "Tab")));
+        assert!(PHASE_ONE_TYPES.contains(&("separator", "Separator")));
+    }
+
+    #[test]
     fn the_types_offered_include_the_repeater() {
         assert!(PHASE_ONE_TYPES.contains(&("repeater", "Repeater")));
     }
