@@ -38,9 +38,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::clones::resolve_clones;
-use super::definition::{FieldDef, FieldKindDef};
+use super::definition::FieldDef;
 use super::field_format::{Formatting, escape_value, format_value, home_url};
-use super::field_storage::load_field;
+use super::field_storage::{is_structured, load_field};
 use super::registry::Registry;
 use crate::content::{MetaError, Post, get_post_meta};
 
@@ -204,9 +204,7 @@ pub async fn get_field_with(
     let def = field_for(db, registry, post_id, name).await?;
     let stored = match &def {
         // A repeater's rows are read from its sub-field values (see `field_storage`).
-        Some(def) if matches!(def.kind, FieldKindDef::Repeater(_)) => {
-            load_field(db, post_id, def, "").await?
-        }
+        Some(def) if is_structured(def) => load_field(db, post_id, def, "").await?,
         _ => get_post_meta(db, post_id, name).await?,
     };
     let value = match stored {

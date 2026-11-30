@@ -46,9 +46,12 @@ pub(crate) struct FieldView {
     pub(crate) rows: Vec<RowView>,
 }
 
-/// One row of a repeater: its sub-fields that have a value.
+/// One row of a repeater, a flexible content field or a group: its sub-fields that have a value.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RowView {
+    /// A flexible content row's layout name (ACF's `acf_fc_layout`); `None` for a repeater's row
+    /// and for a group, which has one row.
+    pub(crate) layout: Option<String>,
     /// The row's sub-fields, in the order of the field.
     pub(crate) cells: Vec<CellView>,
 }
@@ -116,6 +119,41 @@ fn field_view(def: &FieldDef, mut value: Value) -> Option<FieldView> {
     safe_urls(&mut value);
     let label = def.label.clone();
     let name = def.name.clone();
+    if let FieldKindDef::Group(_) = def.kind {
+        // A group is one row of its sub-fields.
+        let cells = row_cells(&def.sub_fields, &value);
+        return (!cells.is_empty()).then_some(FieldView {
+            name,
+            label,
+            html: String::new(),
+            rows: vec![RowView {
+                layout: None,
+                cells,
+            }],
+        });
+    }
+    if let FieldKindDef::FlexibleContent(_) = def.kind {
+        // Each row is the sub-fields of its layout, with the layout's name.
+        let rows: Vec<RowView> = value
+            .as_array()?
+            .iter()
+            .filter_map(|row| {
+                let layout_name = row.get("acf_fc_layout").and_then(Value::as_str)?;
+                let layout = def.layouts.iter().find(|l| l.name == layout_name)?;
+                let cells = row_cells(&layout.sub_fields, row);
+                (!cells.is_empty()).then(|| RowView {
+                    layout: Some(layout_name.to_owned()),
+                    cells,
+                })
+            })
+            .collect();
+        return (!rows.is_empty()).then_some(FieldView {
+            name,
+            label,
+            html: String::new(),
+            rows,
+        });
+    }
     if let FieldKindDef::Repeater(_) = def.kind {
         let rows: Vec<RowView> = value
             .as_array()?
@@ -140,9 +178,20 @@ fn field_view(def: &FieldDef, mut value: Value) -> Option<FieldView> {
 
 /// The row of repeater `def` with the sub-fields of `row` that have a value.
 fn row_view(def: &FieldDef, row: &Value) -> Option<RowView> {
-    let object = row.as_object()?;
-    let cells: Vec<CellView> = def
-        .sub_fields
+    let cells = row_cells(&def.sub_fields, row);
+    (!cells.is_empty()).then_some(RowView {
+        layout: None,
+        cells,
+    })
+}
+
+/// The cells of `row` for `fields` (a repeater's, a group's or a layout's sub-fields) that have a
+/// value, in the order of `fields`.
+fn row_cells(fields: &[FieldDef], row: &Value) -> Vec<CellView> {
+    let Some(object) = row.as_object() else {
+        return Vec::new();
+    };
+    fields
         .iter()
         .filter_map(|sub| {
             let value = object.get(&sub.name)?;
@@ -151,8 +200,7 @@ fn row_view(def: &FieldDef, row: &Value) -> Option<RowView> {
                 html: html_of(sub, value)?,
             })
         })
-        .collect();
-    (!cells.is_empty()).then_some(RowView { cells })
+        .collect()
 }
 
 /// The escaped HTML of `value` for `def`, or `None` when there is nothing to print. An array of
@@ -262,6 +310,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::types::LayoutDef;
 
     fn def(kind: FieldKindDef) -> FieldDef {
         FieldDef::new("field_x", "x", "X", kind)
@@ -310,6 +359,43 @@ mod tests {
                 "<img src=\"https://x.test/a.jpg\" alt=\"A\">, <img src=\"https://x.test/b.png\" alt=\"B\">"
             )
         );
+    }
+
+    #[test]
+    fn a_group_is_one_row_and_a_flexible_content_field_a_row_per_layout() {
+        let mut group = def(FieldKindDef::Group(Vec::new()));
+        group.sub_fields = vec![FieldDef::new(
+            "field_city",
+            "city",
+            "City",
+            FieldKindDef::Text,
+        )];
+        let view = field_view(&group, json!({"city": "Paris"})).unwrap();
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].layout, None);
+        assert_eq!(view.rows[0].cells[0].html, "Paris");
+
+        let mut flexible = def(FieldKindDef::FlexibleContent(Vec::new()));
+        flexible.layouts = vec![LayoutDef {
+            key: "layout_image".into(),
+            name: "image".into(),
+            label: "Image".into(),
+            sub_fields: vec![FieldDef::new(
+                "field_caption",
+                "caption",
+                "Caption",
+                FieldKindDef::Text,
+            )],
+            settings: serde_json::Map::new(),
+        }];
+        let view = field_view(
+            &flexible,
+            json!([{"acf_fc_layout": "image", "caption": "Rocket"}, {"acf_fc_layout": "gone"}]),
+        )
+        .unwrap();
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].layout.as_deref(), Some("image"));
+        assert_eq!(view.rows[0].cells[0].label, "Caption");
     }
 
     #[test]

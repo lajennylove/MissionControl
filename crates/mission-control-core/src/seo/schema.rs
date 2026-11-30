@@ -509,15 +509,22 @@ pub fn schema_fields() -> Vec<FieldDef> {
             settings: Map::new(),
         })
         .collect();
-    vec![
-        FieldDef::new(
+    vec![{
+        // SEO's rows are its own JSON list (`{type, data}`, dates as written), read by the SEO
+        // front end and the sitemaps, so the value keeps that storage (see `field_storage`).
+        let mut field = FieldDef::new(
             SCHEMAS_FIELD_KEY,
             SCHEMAS_META,
             "Schemas",
             FieldKindDef::FlexibleContent(Vec::new()),
         )
-        .with_layouts(layouts),
-    ]
+        .with_layouts(layouts);
+        field.settings.insert(
+            crate::types::field_storage::JSON_STORAGE_SETTING.to_owned(),
+            Value::from("json"),
+        );
+        field
+    }]
 }
 
 /// The key of the post's breadcrumb title field.

@@ -1687,9 +1687,10 @@ impl PostTypeData {
                 values.entry(key).or_insert(value);
             }
         }
-        // A repeater's count row is read back as its rows, one object per row.
+        // A repeater's count row is read back as its rows, one object per row; a group and a
+        // flexible content field as their values (see `field_storage`).
         for custom in &self.custom {
-            if matches!(custom.def.kind, FieldKindDef::Repeater(_)) {
+            if super::field_storage::is_structured(&custom.def) {
                 let rows = super::field_storage::load_field(db, id, &custom.def, "")
                     .await
                     .map_err(meta_error)?;

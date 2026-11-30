@@ -422,6 +422,39 @@ pub(crate) async fn format_value(
             None => value,
         },
         FieldKindDef::User => users_value(cx, &value, &return_format(def, "array")).await?,
+        FieldKindDef::Group(_) => match value {
+            Value::Object(mut object) => {
+                for sub in &def.sub_fields {
+                    if let Some(sub_value) = object.remove(&sub.name) {
+                        let formatted = Box::pin(format_value(cx, sub, sub_value)).await?;
+                        object.insert(sub.name.clone(), formatted);
+                    }
+                }
+                Value::Object(object)
+            }
+            other => other,
+        },
+        FieldKindDef::FlexibleContent(_) => {
+            let mut rows = match value {
+                Value::Array(rows) => rows,
+                other => return Ok(other),
+            };
+            for row in &mut rows {
+                let Value::Object(object) = row else { continue };
+                let layout = object
+                    .get("acf_fc_layout")
+                    .and_then(Value::as_str)
+                    .and_then(|name| def.layouts.iter().find(|l| l.name == name));
+                let Some(layout) = layout else { continue };
+                for sub in &layout.sub_fields {
+                    if let Some(sub_value) = object.remove(&sub.name) {
+                        let formatted = Box::pin(format_value(cx, sub, sub_value)).await?;
+                        object.insert(sub.name.clone(), formatted);
+                    }
+                }
+            }
+            Value::Array(rows)
+        }
         FieldKindDef::Repeater(_) => {
             let mut rows = match value {
                 Value::Array(rows) => rows,

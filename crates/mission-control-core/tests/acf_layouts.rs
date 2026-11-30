@@ -38,16 +38,31 @@ fn text(key: &str, name: &str) -> FieldDef {
 /// each with a group of a tag, and a flexible content field with a paragraph and an image layout,
 /// where the paragraph has a date.
 fn register_fields(registry: &Registry, slug: &str) {
-    let address = FieldDef::new("field_address", "address", "Address", FieldKindDef::Group(Vec::new()))
-        .with_sub_fields(vec![
-            text("field_city", "city"),
-            FieldDef::new("field_opened", "opened", "Opened", FieldKindDef::Date),
-        ]);
-    let rows = FieldDef::new("field_rows", "rows", "Rows", FieldKindDef::Repeater(Vec::new()))
-        .with_sub_fields(vec![
-            FieldDef::new("field_extra", "extra", "Extra", FieldKindDef::Group(Vec::new()))
-                .with_sub_fields(vec![text("field_tag", "tag")]),
-        ]);
+    let address = FieldDef::new(
+        "field_address",
+        "address",
+        "Address",
+        FieldKindDef::Group(Vec::new()),
+    )
+    .with_sub_fields(vec![
+        text("field_city", "city"),
+        FieldDef::new("field_opened", "opened", "Opened", FieldKindDef::Date),
+    ]);
+    let rows = FieldDef::new(
+        "field_rows",
+        "rows",
+        "Rows",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![
+        FieldDef::new(
+            "field_extra",
+            "extra",
+            "Extra",
+            FieldKindDef::Group(Vec::new()),
+        )
+        .with_sub_fields(vec![text("field_tag", "tag")]),
+    ]);
     let content = FieldDef::new(
         "field_content",
         "content",
@@ -104,21 +119,36 @@ async fn a_group_is_stored_as_its_sub_fields_with_no_value_of_its_own() {
         .await
         .unwrap()
     );
-    assert_eq!(raw(db, draft.id, "address_city").await, Some(json!("Paris")));
-    assert_eq!(raw(db, draft.id, "_address_city").await, Some(json!("field_city")));
+    assert_eq!(
+        raw(db, draft.id, "address_city").await,
+        Some(json!("Paris"))
+    );
+    assert_eq!(
+        raw(db, draft.id, "_address_city").await,
+        Some(json!("field_city"))
+    );
     // The date is stored as a date, as its own field stores it.
-    assert_eq!(raw(db, draft.id, "address_opened").await, Some(json!("20261115")));
+    assert_eq!(
+        raw(db, draft.id, "address_opened").await,
+        Some(json!("20261115"))
+    );
     assert_eq!(raw(db, draft.id, "address").await, None);
 
     // The read gives the object, its sub-fields formatted (a date as d/m/Y).
-    let address = get_field::<Value>(db, &registry, draft.id, "address").await.unwrap().unwrap();
+    let address = get_field::<Value>(db, &registry, draft.id, "address")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(address, json!({"city": "Paris", "opened": "15/11/2026"}));
     let stored = get_field_with(
         db,
         &registry,
         draft.id,
         "address",
-        FieldOptions { format: false, escape: false },
+        FieldOptions {
+            format: false,
+            escape: false,
+        },
     )
     .await
     .unwrap()
@@ -135,12 +165,19 @@ async fn a_group_saved_as_one_object_before_is_read_and_converted_on_its_next_sa
     registry.register(post_type("rs_lay")).unwrap();
     register_fields(&registry, "rs_lay");
     let draft = create_auto_draft(db, "rs_lay", author).await.unwrap();
-    set_post_meta(db, draft.id, "address", &json!({"city": "Lyon"})).await.unwrap();
+    set_post_meta(db, draft.id, "address", &json!({"city": "Lyon"}))
+        .await
+        .unwrap();
 
-    let old = get_field::<Value>(db, &registry, draft.id, "address").await.unwrap().unwrap();
+    let old = get_field::<Value>(db, &registry, draft.id, "address")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(old, json!({"city": "Lyon"}));
 
-    update_field(db, &registry, draft.id, "address", json!({"city": "Nice"})).await.unwrap();
+    update_field(db, &registry, draft.id, "address", json!({"city": "Nice"}))
+        .await
+        .unwrap();
     assert_eq!(raw(db, draft.id, "address").await, None);
     assert_eq!(raw(db, draft.id, "address_city").await, Some(json!("Nice")));
 }
@@ -172,14 +209,32 @@ async fn a_flexible_content_field_stores_its_layout_names_and_each_rows_values()
         raw(db, draft.id, "content").await,
         Some(json!(["paragraph", "image"]))
     );
-    assert_eq!(raw(db, draft.id, "_content").await, Some(json!("field_content")));
-    assert_eq!(raw(db, draft.id, "content_0_body").await, Some(json!("Hello")));
-    assert_eq!(raw(db, draft.id, "_content_0_body").await, Some(json!("field_body")));
-    assert_eq!(raw(db, draft.id, "content_0_when").await, Some(json!("20261115")));
-    assert_eq!(raw(db, draft.id, "content_1_caption").await, Some(json!("Rocket")));
+    assert_eq!(
+        raw(db, draft.id, "_content").await,
+        Some(json!("field_content"))
+    );
+    assert_eq!(
+        raw(db, draft.id, "content_0_body").await,
+        Some(json!("Hello"))
+    );
+    assert_eq!(
+        raw(db, draft.id, "_content_0_body").await,
+        Some(json!("field_body"))
+    );
+    assert_eq!(
+        raw(db, draft.id, "content_0_when").await,
+        Some(json!("20261115"))
+    );
+    assert_eq!(
+        raw(db, draft.id, "content_1_caption").await,
+        Some(json!("Rocket"))
+    );
 
     // The read gives the rows in order, each with its layout and its values (dates formatted).
-    let rows = get_field::<Value>(db, &registry, draft.id, "content").await.unwrap().unwrap();
+    let rows = get_field::<Value>(db, &registry, draft.id, "content")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         rows,
         json!([
@@ -220,10 +275,16 @@ async fn a_saved_flexible_content_field_drops_the_rows_it_no_longer_has() {
     )
     .await
     .unwrap();
-    assert_eq!(raw(db, draft.id, "content").await, Some(json!(["paragraph"])));
+    assert_eq!(
+        raw(db, draft.id, "content").await,
+        Some(json!(["paragraph"]))
+    );
     assert_eq!(raw(db, draft.id, "content_1_caption").await, None);
     assert_eq!(raw(db, draft.id, "_content_1_caption").await, None);
-    assert_eq!(raw(db, draft.id, "content_0_body").await, Some(json!("Only")));
+    assert_eq!(
+        raw(db, draft.id, "content_0_body").await,
+        Some(json!("Only"))
+    );
 }
 
 #[tokio::test]
@@ -235,9 +296,14 @@ async fn a_row_of_an_unknown_layout_reads_with_its_layout_name_only() {
     registry.register(post_type("rs_lay")).unwrap();
     register_fields(&registry, "rs_lay");
     let draft = create_auto_draft(db, "rs_lay", author).await.unwrap();
-    set_post_meta(db, draft.id, "content", &json!(["gone"])).await.unwrap();
+    set_post_meta(db, draft.id, "content", &json!(["gone"]))
+        .await
+        .unwrap();
 
-    let rows = get_field::<Value>(db, &registry, draft.id, "content").await.unwrap().unwrap();
+    let rows = get_field::<Value>(db, &registry, draft.id, "content")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(rows, json!([{"acf_fc_layout": "gone"}]));
 }
 
@@ -261,9 +327,21 @@ async fn a_group_inside_a_repeater_row_is_stored_with_the_nested_names() {
     .await
     .unwrap();
     assert_eq!(raw(db, draft.id, "rows").await, Some(json!(2)));
-    assert_eq!(raw(db, draft.id, "rows_1_extra_tag").await, Some(json!("second")));
-    assert_eq!(raw(db, draft.id, "_rows_1_extra_tag").await, Some(json!("field_tag")));
+    assert_eq!(
+        raw(db, draft.id, "rows_1_extra_tag").await,
+        Some(json!("second"))
+    );
+    assert_eq!(
+        raw(db, draft.id, "_rows_1_extra_tag").await,
+        Some(json!("field_tag"))
+    );
 
-    let rows = get_field::<Value>(db, &registry, draft.id, "rows").await.unwrap().unwrap();
-    assert_eq!(rows, json!([{"extra": {"tag": "first"}}, {"extra": {"tag": "second"}}]));
+    let rows = get_field::<Value>(db, &registry, draft.id, "rows")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rows,
+        json!([{"extra": {"tag": "first"}}, {"extra": {"tag": "second"}}])
+    );
 }
