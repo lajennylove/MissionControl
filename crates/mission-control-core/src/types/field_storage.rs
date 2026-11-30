@@ -115,26 +115,13 @@ impl FieldLocation {
     }
 }
 
-/// The setting that keeps a flexible content field's value as the one JSON list it was before
-/// (Mission Control's own fields, such as SEO's schemas, set it; ACF has no such setting).
-pub(crate) const JSON_STORAGE_SETTING: &str = "mc_storage";
-
-/// Whether a flexible content field keeps its value as one JSON list, not as ACF's layout.
-fn stored_as_json(def: &FieldDef) -> bool {
-    def.settings
-        .get(JSON_STORAGE_SETTING)
-        .and_then(Value::as_str)
-        == Some("json")
-}
-
 /// Whether a field is stored as rows or as sub-fields, so it is read and removed through its
 /// sub-fields: a repeater, a group, or a flexible content field stored as ACF's layout.
 pub(crate) fn is_structured(def: &FieldDef) -> bool {
-    match def.kind {
-        FieldKindDef::Repeater(_) | FieldKindDef::Group(_) => true,
-        FieldKindDef::FlexibleContent(_) => !stored_as_json(def),
-        _ => false,
-    }
+    matches!(
+        def.kind,
+        FieldKindDef::Repeater(_) | FieldKindDef::Group(_) | FieldKindDef::FlexibleContent(_)
+    )
 }
 
 /// The object a group value is: an object, or the JSON text of one as the form sends it. Anything
@@ -150,9 +137,42 @@ fn object_of(value: &Value) -> Map<String, Value> {
     }
 }
 
-/// Whether `def` is a flexible content field stored as ACF's layout (not as one JSON list).
+/// Whether `def` is a flexible content field, stored as ACF's layout.
 fn is_structured_flexible(def: &FieldDef) -> bool {
-    matches!(def.kind, FieldKindDef::FlexibleContent(_)) && !stored_as_json(def)
+    matches!(def.kind, FieldKindDef::FlexibleContent(_))
+}
+
+/// The rows a flexible content value holds as the admin form sends them (Ignite's shape,
+/// `{"type": layout, "data": {...}}`, as JSON text or a list), in ACF's row shape: the layout's
+/// name as `acf_fc_layout`, and the data's values beside it. Rows already in ACF's shape are kept.
+pub(crate) fn storage_rows(value: &Value) -> Value {
+    let rows = match value {
+        Value::String(text) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
+        other => other.clone(),
+    };
+    let Value::Array(items) = rows else {
+        return rows;
+    };
+    Value::Array(
+        items
+            .into_iter()
+            .map(|row| match row {
+                Value::Object(mut object)
+                    if !object.contains_key("acf_fc_layout") && object.contains_key("type") =>
+                {
+                    let layout = object.remove("type").unwrap_or(Value::Null);
+                    let data = object.remove("data").unwrap_or(Value::Null);
+                    let mut out = Map::new();
+                    out.insert("acf_fc_layout".to_owned(), layout);
+                    if let Value::Object(values) = data {
+                        out.extend(values);
+                    }
+                    Value::Object(out)
+                }
+                other => other,
+            })
+            .collect(),
+    )
 }
 
 /// The layout names a flexible content value holds, in row order (the list ACF stores).

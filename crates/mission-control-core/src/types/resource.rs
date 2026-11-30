@@ -1451,6 +1451,43 @@ pub(crate) fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
     }
 }
 
+/// A flexible content field's stored rows (ACF's layout) as the admin form shows them: Ignite's
+/// `{"type": layout, "data": {...}}`, with a date sub-field in the form's text. A row of a layout
+/// the field no longer has keeps its name and no data.
+fn flexible_form_rows(def: &FieldDef, rows: Value) -> Value {
+    let Value::Array(items) = rows else {
+        return rows;
+    };
+    Value::Array(
+        items
+            .into_iter()
+            .map(|row| {
+                let Value::Object(mut object) = row else {
+                    return row;
+                };
+                let layout = object
+                    .remove("acf_fc_layout")
+                    .and_then(|name| name.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let mut data = serde_json::Map::new();
+                if let Some(layout_def) = def.layouts.iter().find(|l| l.name == layout) {
+                    for sub in &layout_def.sub_fields {
+                        if let Some(stored) = object.remove(&sub.name) {
+                            let shown = if matches!(sub.kind, FieldKindDef::Date) {
+                                form_value(&sub.kind, stored)
+                            } else {
+                                stored
+                            };
+                            data.insert(sub.name.clone(), shown);
+                        }
+                    }
+                }
+                json!({"type": layout, "data": data})
+            })
+            .collect(),
+    )
+}
+
 /// A stored field group value as the form shows it: the shape Ignite's
 /// `validate_update` gives the field (text for most kinds, a number, a boolean, the structured
 /// kinds' JSON as text).
@@ -1699,7 +1736,13 @@ impl PostTypeData {
                 )
                 .await
                 .map_err(meta_error)?;
-                values.insert(custom.def.name.clone(), rows.unwrap_or(Value::Null));
+                let rows = rows.unwrap_or(Value::Null);
+                let rows = if matches!(custom.def.kind, FieldKindDef::FlexibleContent(_)) {
+                    flexible_form_rows(&custom.def, rows)
+                } else {
+                    rows
+                };
+                values.insert(custom.def.name.clone(), rows);
             }
         }
         Ok(values)
@@ -2566,6 +2609,14 @@ impl PostTypeData {
         for custom in &self.custom {
             let Some(value) = input.get(&custom.field) else {
                 continue;
+            };
+            // The form's flexible rows are Ignite's `{type, data}`; they are stored as ACF's layout.
+            let converted;
+            let value = if matches!(custom.def.kind, FieldKindDef::FlexibleContent(_)) {
+                converted = super::field_storage::storage_rows(value);
+                &converted
+            } else {
+                value
             };
             super::field_storage::save_field(
                 db,

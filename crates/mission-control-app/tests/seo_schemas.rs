@@ -16,8 +16,8 @@ use admin_support::{
 use mission_control_core::content::{
     NewTerm, Taxonomy, Term, get_post_meta, get_term_meta, set_option, set_post_meta, set_term_meta,
 };
-use mission_control_core::seo::{SCHEMAS_META, schema_group, schema_types};
-use mission_control_core::types::{Registry, get_field};
+use mission_control_core::seo::{SCHEMAS_META, schema_fields, schema_types};
+use mission_control_core::types::{FieldGroupDef, Origin, Registry, get_field};
 use rocket::http::Status;
 use seo_support::{Site, get, head_of, json_ld};
 use serde_json::{Value, json};
@@ -369,7 +369,13 @@ fn the_schema_editor_and_its_preview_in_the_admin() {
             Some(json!(["faq"]))
         );
         let registry = Registry::default();
-        registry.register(schema_group()).unwrap();
+        registry
+            .register(FieldGroupDef {
+                origin: Origin::Code,
+                fields: schema_fields(),
+                ..FieldGroupDef::new("group_seo_schemas_read", "SEO schemas")
+            })
+            .unwrap();
         let rows = get_field::<Value>(&db, &registry, id, SCHEMAS_META)
             .await
             .unwrap()
