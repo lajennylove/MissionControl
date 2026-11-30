@@ -98,6 +98,9 @@ pub struct Managers {
     pub term_screens: Arc<TaxonomyScreens>,
     /// Who grants a new post type's capabilities.
     pub grants: Arc<dyn CapabilityGrants>,
+    /// Registers the screens this value does not own again, such as the Users screen, whose
+    /// fields follow the field groups. [`sync`](Self::sync) runs them after the others.
+    pub screen_syncs: Vec<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Managers {
@@ -115,6 +118,9 @@ impl Managers {
         }
         for refused in self.term_screens.sync() {
             log::warn!("A taxonomy has no term screen: {refused}");
+        }
+        for screen_sync in &self.screen_syncs {
+            screen_sync();
         }
     }
 

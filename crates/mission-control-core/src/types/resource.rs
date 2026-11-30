@@ -157,12 +157,14 @@ use ignite_core::{
 use orbit_orm::{Database, Error, Model, Value as Sql, raw};
 use serde_json::{Value, json};
 
+use super::conditions;
 use super::definition::{
     CapabilityType, FieldDef, FieldKindDef, Origin, Position, PostTypeDef, Support,
 };
 use super::location::ScreenContext;
 use super::registry::Registry;
 use super::status_tabs;
+use crate::admin::location_fields::{self, LocationField};
 use crate::admin::navigation::{PostTypePositions, place_post_type};
 use crate::admin::posts::{PostTypePolicy, Refusal};
 use crate::content::{
@@ -337,6 +339,16 @@ pub fn custom_field_name(key: &str) -> Option<String> {
     valid.then_some(name)
 }
 
+/// A submitted form value as the text a conditional rule compares: the form sends a true/false
+/// field as `true` or `false`, which ACF writes as `1` and `0`.
+fn form_text(value: &str) -> String {
+    match value {
+        "true" => "1".to_owned(),
+        "false" => "0".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// The Ignite field name of the taxonomy named `taxonomy`: `tax_` and the name, `-` written `_`.
 fn taxonomy_field_name(taxonomy: &str) -> String {
     format!("tax_{}", taxonomy.replace('-', "_"))
@@ -395,15 +407,6 @@ struct TaxonomyField {
     create_terms: String,
 }
 
-/// One field group field of a resource.
-#[derive(Debug, Clone)]
-struct CustomField {
-    /// The Ignite field name, from the field's key.
-    field: String,
-    /// The field as its group defines it: its `name` is the meta key.
-    def: FieldDef,
-}
-
 /// The rows of one post type: its posts in `posts`, their meta and terms. The
 /// [`RuntimeData`] of the resource [`post_type_resource`] builds; see the
 /// [module](self) for what it reads and writes, and why it must only be served behind the
@@ -425,7 +428,7 @@ pub struct PostTypeData {
     /// The page templates the Template select offers; empty for no select.
     templates: Vec<PageTemplate>,
     taxonomies: Vec<TaxonomyField>,
-    custom: Vec<CustomField>,
+    custom: Vec<LocationField>,
     /// The type's capabilities.
     caps: PostTypeCaps,
     /// The users' capabilities and the kses limiter, for the user-aware queries.
@@ -750,47 +753,15 @@ pub fn post_type_resource_with_access(
         .chain(seo_groups.into_iter().flatten())
     {
         let mut section = Section::make(group.title.clone());
-        for def in group.fields {
-            let skip = |reason: &str| {
-                log::warn!(
-                    "The field `{}` ({}) of the field group `{}` is left out of the `{slug}` \
-                     screens: {reason}.",
-                    def.name,
-                    def.key,
-                    group.key
-                );
-            };
-            match def.kind {
-                FieldKindDef::Clone(_) => {
-                    skip("a clone field's values are stored as its cloned fields, not yet mapped");
-                    continue;
-                }
-                FieldKindDef::Password => {
-                    skip(
-                        "ACF stores a password field as text and Ignite's password kind stores \
-                         a hash",
-                    );
-                    continue;
-                }
-                FieldKindDef::Lookup => {
-                    skip("ACF has no lookup field");
-                    continue;
-                }
-                _ => {}
-            }
-            let Some(name) = custom_field_name(&def.key) else {
-                skip("its key is not a name Ignite accepts");
+        for def in &group.fields {
+            let Some((ignite, custom)) =
+                location_fields::screen_field(slug, &group, def.clone(), &mut names)
+            else {
                 continue;
             };
-            if !names.insert(name.clone()) {
-                skip(&format!("another field's key also maps to `{name}`"));
-                continue;
-            }
-            let mut ignite = def.to_ignite();
-            ignite.name = name.clone();
+            section = section.schema([custom.field.clone()]);
             fields.push(ignite);
-            section = section.schema([name.clone()]);
-            data.custom.push(CustomField { field: name, def });
+            data.custom.push(custom);
         }
         group_sections.push((group.position, section));
     }
@@ -843,6 +814,19 @@ pub fn post_type_resource_with_access(
         update: &caps.edit_posts,
         delete: &caps.delete_posts,
     };
+    // The fields whose conditional logic decides their display and save (see below).
+    let conditional: Vec<LocationField> = data
+        .custom
+        .iter()
+        .filter(|custom| {
+            custom
+                .def
+                .settings
+                .get(conditions::CONDITIONAL_LOGIC)
+                .is_some()
+        })
+        .cloned()
+        .collect();
     let mut resource = screen_caps
         .apply(RuntimeResource::new(
             def.slug.clone(),
@@ -855,6 +839,28 @@ pub fn post_type_resource_with_access(
         .navigation_create_label(crate::admin::navigation::CREATE_LABEL);
     resource = crate::admin::stay_on_edit(resource);
     status_tabs::add_status_tabs(&mut resource);
+    // A field whose conditional logic does not hold is shown on the form only when it does (as
+    // ACF's conditional logic shows and hides it); the save leaves it out the same way.
+    for custom in &conditional {
+        if custom
+            .def
+            .settings
+            .get(conditions::CONDITIONAL_LOGIC)
+            .is_none()
+        {
+            continue;
+        }
+        let def = custom.def.clone();
+        resource.conditions = resource
+            .conditions
+            .visible(custom.field.clone(), move |form| {
+                conditions::holds(&def, |key| {
+                    let name = custom_field_name(key)?;
+                    form.get(&name).map(form_text)
+                })
+            });
+    }
+
     resource.fields = fields;
     resource.columns = columns;
     resource.form_layout = layout;
@@ -1393,7 +1399,33 @@ fn row_ids(value: &Value) -> Vec<i64> {
 /// true/false as a boolean, a date as `Ymd` (ACF's `date_picker` format), a media, post, user
 /// or term id as a number, and the structured kinds (link, relationship, gallery, repeater,
 /// group, flexible content) as their JSON. A cleared value is `null`.
-fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
+pub(crate) fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
+    // A list of ids (a multiple select, relationship or gallery) is stored as numbers, whatever
+    // text the form sent them as.
+    if let Value::Array(items) = value
+        && matches!(
+            kind,
+            FieldKindDef::Image
+                | FieldKindDef::File
+                | FieldKindDef::PostObject
+                | FieldKindDef::Relationship
+                | FieldKindDef::Gallery
+                | FieldKindDef::Taxonomy
+                | FieldKindDef::User
+        )
+    {
+        return Value::Array(
+            items
+                .iter()
+                .map(
+                    |item| match item.as_str().map(|t| t.trim().parse::<i64>()) {
+                        Some(Ok(id)) => Value::from(id),
+                        _ => item.clone(),
+                    },
+                )
+                .collect(),
+        );
+    }
     let Value::String(text) = value else {
         // Null, a number (number, decimal) or a boolean (checkbox): stored as it is.
         return value.clone();
@@ -1417,11 +1449,49 @@ fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
         | FieldKindDef::Gallery
         | FieldKindDef::Repeater(_)
         | FieldKindDef::Group(_)
+        | FieldKindDef::Clone(_)
         | FieldKindDef::FlexibleContent(_) => {
             serde_json::from_str(text).unwrap_or_else(|_| value.clone())
         }
         _ => value.clone(),
     }
+}
+
+/// A flexible content field's stored rows (ACF's layout) as the admin form shows them: Ignite's
+/// `{"type": layout, "data": {...}}`, with a date sub-field in the form's text. A row of a layout
+/// the field no longer has keeps its name and no data.
+pub(crate) fn flexible_form_rows(def: &FieldDef, rows: Value) -> Value {
+    let Value::Array(items) = rows else {
+        return rows;
+    };
+    Value::Array(
+        items
+            .into_iter()
+            .map(|row| {
+                let Value::Object(mut object) = row else {
+                    return row;
+                };
+                let layout = object
+                    .remove("acf_fc_layout")
+                    .and_then(|name| name.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let mut data = serde_json::Map::new();
+                if let Some(layout_def) = def.layouts.iter().find(|l| l.name == layout) {
+                    for sub in &layout_def.sub_fields {
+                        if let Some(stored) = object.remove(&sub.name) {
+                            let shown = if matches!(sub.kind, FieldKindDef::Date) {
+                                form_value(&sub.kind, stored)
+                            } else {
+                                stored
+                            };
+                            data.insert(sub.name.clone(), shown);
+                        }
+                    }
+                }
+                json!({"type": layout, "data": data})
+            })
+            .collect(),
+    )
 }
 
 /// A stored field group value as the form shows it: the shape Ignite's
@@ -1456,6 +1526,7 @@ fn form_value(kind: &FieldKindDef, stored: Value) -> Value {
             | FieldKindDef::Gallery
             | FieldKindDef::Repeater(_)
             | FieldKindDef::Group(_)
+            | FieldKindDef::Clone(_)
             | FieldKindDef::FlexibleContent(_),
             value,
         ) => match value {
@@ -1657,6 +1728,27 @@ impl PostTypeData {
                 // none.
                 let value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 values.entry(key).or_insert(value);
+            }
+        }
+        // A repeater's count row is read back as its rows, one object per row; a group and a
+        // flexible content field as their values (see `field_storage`).
+        for custom in &self.custom {
+            if super::field_storage::is_structured(&custom.def) {
+                let rows = super::field_storage::load_field(
+                    db,
+                    &super::field_storage::FieldLocation::Post(id),
+                    &custom.def,
+                    "",
+                )
+                .await
+                .map_err(meta_error)?;
+                let rows = rows.unwrap_or(Value::Null);
+                let rows = if matches!(custom.def.kind, FieldKindDef::FlexibleContent(_)) {
+                    flexible_form_rows(&custom.def, rows)
+                } else {
+                    rows
+                };
+                values.insert(custom.def.name.clone(), rows);
             }
         }
         Ok(values)
@@ -2356,7 +2448,7 @@ impl PostTypeData {
                 }
             }
         }
-        let referring: Vec<&CustomField> = self
+        let referring: Vec<&LocationField> = self
             .custom
             .iter()
             .filter(|c| c.def.kind.loads_options() && input.contains_key(&c.field))
@@ -2524,12 +2616,33 @@ impl PostTypeData {
             let Some(value) = input.get(&custom.field) else {
                 continue;
             };
-            let name = &custom.def.name;
-            let stored = crate::seo::meta::stored_value(name, meta_value(&custom.def.kind, value));
-            set_post_meta(db, post.id, name, &stored)
-                .await
-                .map_err(meta_error)?;
-            set_post_meta(db, post.id, &format!("_{name}"), &json!(custom.def.key))
+            // A field whose conditional logic does not hold is not saved: its stored value stays.
+            if !conditions::holds(&custom.def, |key| {
+                custom_field_name(key)
+                    .and_then(|name| input.get(&name))
+                    .map(conditions::text_of)
+            }) {
+                continue;
+            }
+            // The form's flexible rows are Ignite's `{type, data}`; they are stored as ACF's layout.
+            let converted;
+            let value = if matches!(custom.def.kind, FieldKindDef::FlexibleContent(_)) {
+                converted = super::field_storage::storage_rows(value);
+                &converted
+            } else {
+                value
+            };
+            // `mc_acf_update_value` runs on each field the post screens save (ACF's
+            // `acf/update_value`), before the value is stored.
+            let location = super::field_storage::FieldLocation::Post(post.id);
+            let value = super::field_methods::update_filter(
+                self.access.hooks.as_deref(),
+                &custom.def,
+                &location,
+                value.clone(),
+            )
+            .await;
+            super::field_storage::save_field(db, &location, &custom.def, "", &value)
                 .await
                 .map_err(meta_error)?;
         }

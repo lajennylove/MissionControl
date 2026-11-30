@@ -34,9 +34,7 @@ use orbit_orm::{Database, Error, Model, Value, raw};
 use regex::Regex;
 use serde_json::{Value as Json, json};
 
-use crate::content::{
-    MetaError, PermalinkStructure, Post, Taxonomy, Term, get_option, get_post_meta, set_option,
-};
+use crate::content::{MetaError, PermalinkStructure, Post, Taxonomy, Term, get_option, set_option};
 use crate::front::{ArchiveRules, Query, local, post_links, term_links_with};
 use crate::text::{escape_html, strip_all_tags};
 use crate::types::Registry;
@@ -556,7 +554,16 @@ impl Site<'_> {
         let links = post_links(self.db, self.structure, &posts).await?;
         let mut out = Vec::new();
         for (post, link) in posts.iter().zip(links) {
-            let manual = match get_post_meta(self.db, post.id, VIDEOS_META).await {
+            // The rows of the videos repeater, read as ACF stores them (a count and one row per
+            // video), not as the raw count row.
+            let manual = match crate::types::field_storage::load_field(
+                self.db,
+                &crate::types::FieldLocation::Post(post.id),
+                &super::schema::videos_field(),
+                "",
+            )
+            .await
+            {
                 Ok(value) => value,
                 Err(MetaError::InvalidJson(_)) => None,
                 Err(MetaError::Database(e)) => return Err(e),

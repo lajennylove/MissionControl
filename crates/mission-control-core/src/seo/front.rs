@@ -8,8 +8,10 @@ use serde_json::Value;
 use super::auto;
 use super::context::SchemaContext;
 use super::local::Local;
-use super::schema::{SCHEMAS_META, SchemaRow, build_schemas, script_tags};
-use crate::content::{MetaError, get_post_meta, get_term_meta};
+use super::schema::{
+    SCHEMAS_META, SchemaRow, build_schemas, rows_from_field, schema_fields, script_tags,
+};
+use crate::content::{MetaError, get_term_meta};
 use crate::front::HeadArgs;
 use crate::hooks::names::MC_HEAD;
 use crate::hooks::{Hooks, Owner};
@@ -46,14 +48,25 @@ pub(crate) fn readable<T>(read: Result<Option<T>, MetaError>) -> Result<Option<T
     }
 }
 
-/// The schemas the post or term itself stores.
+/// The schemas the post or term itself stores. A post's are read through the field storage, as
+/// its flexible content rows; a term's are its own meta, as before.
 pub async fn stored_rows(db: &Database, subject: &Subject) -> Result<Vec<SchemaRow>, Error> {
-    let value = match subject {
-        Subject::Post { id, .. } => readable(get_post_meta(db, *id, SCHEMAS_META).await)?,
-        Subject::Term { term_id, .. } => readable(get_term_meta(db, *term_id, SCHEMAS_META).await)?,
-        Subject::Other => None,
-    };
-    Ok(value.map(|v| SchemaRow::from_value(&v)).unwrap_or_default())
+    Ok(match subject {
+        Subject::Post { id, .. } => {
+            let Some(def) = schema_fields().into_iter().next() else {
+                return Ok(Vec::new());
+            };
+            let location = crate::types::FieldLocation::Post(*id);
+            let value =
+                readable(crate::types::field_storage::load_field(db, &location, &def, "").await)?;
+            value.map(|v| rows_from_field(&v)).unwrap_or_default()
+        }
+        Subject::Term { term_id, .. } => {
+            let value = readable(get_term_meta(db, *term_id, SCHEMAS_META).await)?;
+            value.map(|v| SchemaRow::from_value(&v)).unwrap_or_default()
+        }
+        Subject::Other => Vec::new(),
+    })
 }
 
 /// The JSON-LD of the page: the schemas of `subject` and the automatic ones ([`auto`]), built

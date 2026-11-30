@@ -15,14 +15,18 @@ use chrono::NaiveDate;
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
 use mission_control_core::content::{
-    NewPost, NewTerm, Post, PostStatus, Taxonomy, set_option, set_post_meta, set_user_meta,
+    NewPost, NewTerm, Post, PostStatus, Taxonomy, get_post_meta, set_option, set_post_meta,
+    set_user_meta,
 };
 use mission_control_core::front::{Frontend, Response};
 use mission_control_core::hooks::Hooks;
 use mission_control_core::migrations::migrator;
 use mission_control_core::theme::load_theme;
 use mission_control_core::types::code::{PostType, Taxonomy as CodeTaxonomy};
-use mission_control_core::types::{Definition, Rewrite, RewriteRules};
+use mission_control_core::types::{
+    Definition, FieldDef, FieldGroupDef, FieldKindDef, LocationOperator, LocationParam,
+    LocationRule, Origin, Registry, Rewrite, RewriteRules, update_field,
+};
 use mission_control_core::users::nicename::nicenames;
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
 use orbit_orm::{Database, raw};
@@ -1011,4 +1015,152 @@ async fn a_page_shows_its_featured_image_between_the_title_and_the_content() {
     // A page without one shows no figure.
     let (_, body) = get(&client, "/plain-page/").await;
     assert!(!main_of(&body).contains("<figure"), "{body}");
+}
+
+// MC-T09: the ACF fields of a single post, as the theme prints them. Each field is built here at
+// run time through the public field API; the code names none of them.
+
+/// A group on `book`: a text, a date, a repeater of a title and pages, an image and a link.
+fn details_group() -> FieldGroupDef {
+    let chapters = FieldDef::new(
+        "field_chapters",
+        "chapters",
+        "Chapters",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![
+        FieldDef::new("field_chapter_title", "title", "Title", FieldKindDef::Text),
+        FieldDef::new("field_chapter_pages", "pages", "Pages", FieldKindDef::Number),
+    ]);
+    FieldGroupDef {
+        origin: Origin::Code,
+        fields: vec![
+            FieldDef::new("field_subtitle", "subtitle", "Subtitle", FieldKindDef::Text),
+            FieldDef::new("field_published", "published", "Published", FieldKindDef::Date),
+            chapters,
+            FieldDef::new("field_cover", "cover", "Cover", FieldKindDef::Image),
+            FieldDef::new("field_website", "website", "Website", FieldKindDef::Link),
+        ],
+        location: vec![vec![LocationRule {
+            param: LocationParam::PostType,
+            operator: LocationOperator::Is,
+            value: "book".into(),
+        }]],
+        ..FieldGroupDef::new("group_details", "Details")
+    }
+}
+
+/// The Book definitions with the details group.
+fn details_definitions() -> Vec<Definition> {
+    let mut definitions = book_definitions();
+    definitions.push(details_group().into());
+    definitions
+}
+
+#[rocket::async_test]
+async fn a_single_prints_each_field_of_its_groups_that_has_a_value() {
+    let site = Site::new().await;
+    let book = site.post("book", "Dune", "dune", 3).await;
+    let registry = Registry::default();
+    registry.register(details_group()).unwrap();
+    update_field(site.db(), &registry, book.id, "subtitle", json!("Messiah"))
+        .await
+        .unwrap();
+    update_field(site.db(), &registry, book.id, "published", json!("20261115"))
+        .await
+        .unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        book.id,
+        "chapters",
+        json!([{"title": "Arrakis", "pages": 40}, {"title": "Spice", "pages": 52}]),
+    )
+    .await
+    .unwrap();
+    let client = site.client(details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/dune/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    // The content, then the group's title, then its fields in the order of the group.
+    let content = main.find("Body of Dune.").expect(main);
+    let group = main.find("<h2>Details</h2>").expect(main);
+    let subtitle = main.find("<dt>Subtitle</dt>").expect(main);
+    let published = main.find("15/11/2026").expect(main);
+    let arrakis = main.find("Arrakis").expect(main);
+    let spice = main.find("Spice").expect(main);
+    assert!(
+        content < group && group < subtitle && subtitle < published && published < arrakis,
+        "{main}"
+    );
+    assert!(arrakis < spice, "{main}");
+    assert!(main.contains("Messiah"), "{main}");
+    assert!(main.contains("52"), "the second row's pages: {main}");
+    // A field with no value prints nothing.
+    assert!(!main.contains("<dt>Cover</dt>"), "{main}");
+    assert!(!main.contains("<dt>Website</dt>"), "{main}");
+}
+
+#[rocket::async_test]
+async fn a_single_with_no_field_values_prints_no_group() {
+    let site = Site::new().await;
+    site.post("book", "Quiet", "quiet-book", 4).await;
+    let client = site.client(details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/quiet-book/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    assert!(main.contains("Body of Quiet."), "{main}");
+    assert!(!main.contains("post-fields"), "{main}");
+    assert!(!main.contains("<h2>Details</h2>"), "{main}");
+}
+
+#[rocket::async_test]
+async fn an_image_field_prints_its_image_from_the_media_library() {
+    let site = Site::new().await;
+    let book = site.post("book", "Cover", "cover-book", 5).await;
+    site.feature(&book).await;
+    let image = get_post_meta(site.db(), book.id, "_thumbnail_id")
+        .await
+        .unwrap()
+        .and_then(|value| value.as_i64())
+        .expect("the image the feature helper attached");
+    let registry = Registry::default();
+    registry.register(details_group()).unwrap();
+    update_field(site.db(), &registry, book.id, "cover", json!(image))
+        .await
+        .unwrap();
+    let client = site.client(details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/cover-book/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(
+        main_of(&body).contains("src=\"/mc-content/uploads/2026/03/rocket.jpg\""),
+        "the image's url, as the image format gives it: {body}"
+    );
+}
+
+#[rocket::async_test]
+async fn a_link_field_prints_its_text_and_never_an_unsafe_address() {
+    let site = Site::new().await;
+    let book = site.post("book", "Linked", "linked-book", 6).await;
+    let registry = Registry::default();
+    registry.register(details_group()).unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        book.id,
+        "website",
+        json!({"title": "The publisher", "url": "javascript:alert(1)", "target": ""}),
+    )
+    .await
+    .unwrap();
+    let client = site.client(details_definitions()).await;
+
+    let (status, body) = get(&client, "/book/linked-book/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    assert!(main.contains("The publisher"), "{main}");
+    assert!(!main.contains("javascript:"), "{main}");
 }

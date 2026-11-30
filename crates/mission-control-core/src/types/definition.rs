@@ -2258,6 +2258,15 @@ pub struct FieldDef {
 }
 
 impl FieldDef {
+    /// Whether the field is one of ACF's layout-only types (tab, accordion, message, separator):
+    /// a place in the group that stores nothing, so the post screen and the save leave it out.
+    pub fn is_layout_only(&self) -> bool {
+        matches!(
+            self.settings.get("acf_type").and_then(Value::as_str),
+            Some("tab" | "accordion" | "message" | "separator")
+        )
+    }
+
     /// A field with the given key, name, label and kind, and no other settings.
     pub fn new(key: &str, name: &str, label: &str, kind: FieldKindDef) -> Self {
         Self {
@@ -2910,5 +2919,46 @@ impl FieldGroupDef {
     /// See [`Origin::ensure_editable`].
     pub fn ensure_editable(&self) -> Result<(), DefinitionError> {
         self.origin.ensure_editable()
+    }
+}
+
+/// An options page, as ACF's `acf_add_options_page` defines one (MC-T09, gap 2). A page is defined
+/// in code only ([`Origin::Code`], registered at start, as the Registry's `register` requires),
+/// and shows as a screen of its own at `/mc-admin/<slug>`. Its fields are those of the field
+/// groups whose location is `options_page` equal to the slug, and their values are options, as
+/// ACF stores them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionsPageDef {
+    /// The page's slug, as ACF's `menu_slug`: the screen's address and the value the location
+    /// rule `options_page` compares with.
+    pub slug: String,
+    /// The page's title, as ACF's `page_title`.
+    pub title: String,
+    /// The label in the menu, as ACF's `menu_title`.
+    pub menu_title: String,
+    /// The capability that may edit the page, as ACF's `capability`.
+    pub capability: String,
+    /// Who made the page. Only code may: see `Registry::register`.
+    #[serde(skip)]
+    pub origin: Origin,
+}
+
+impl OptionsPageDef {
+    /// A page with `slug` and `title`, its menu label the title and the capability
+    /// `manage_options`, as ACF's defaults are. Its origin is the admin's until set to code.
+    pub fn new(slug: impl Into<String>, title: impl Into<String>) -> Self {
+        let title = title.into();
+        Self {
+            slug: slug.into(),
+            menu_title: title.clone(),
+            title,
+            capability: "manage_options".to_owned(),
+            origin: Origin::Admin,
+        }
+    }
+
+    /// The page's slug, its key.
+    pub fn key(&self) -> &str {
+        &self.slug
     }
 }

@@ -11,12 +11,14 @@ use ignite_core::{RedirectAfter, ResourceAction, RuntimeResource};
 
 pub mod appearance;
 pub mod dashboard;
+pub mod location_fields;
 pub mod locks;
 pub mod mail;
 pub mod managers;
 pub mod media;
 pub mod menus;
 pub mod navigation;
+pub mod options_pages;
 pub mod plugins;
 pub mod post_tools;
 pub mod posts;

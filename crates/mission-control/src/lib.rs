@@ -237,10 +237,10 @@ pub fn rocket_with_options(config: Config, options: AppOptions) -> Rocket<Build>
     mission_control_core::rest::media::register_routes(&rest_routes);
     mission_control_core::rest::meta_routes::register_routes(&rest_routes);
     mission_control_core::rest::search::register_routes(&rest_routes, &post_types, &taxonomies);
-    let registry = Arc::new(Registry::new(
-        Arc::clone(&post_types),
-        Arc::clone(&taxonomies),
-    ));
+    let registry = Arc::new(
+        Registry::new(Arc::clone(&post_types), Arc::clone(&taxonomies))
+            .with_hooks(Arc::clone(&hooks)),
+    );
     let settings = Arc::new(Settings::new());
     settings.register_routes(&rest_routes);
     let storage: Arc<dyn Storage> = Arc::new(LocalStorage::new(config.uploads_dir.clone()));

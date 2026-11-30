@@ -378,7 +378,6 @@ pub(crate) async fn mount_panel(
         .profile_fields(profile::profile_fields(user_hooks.clone()))
         .profile_picture(avatars::profile_picture())
         // WordPress's Users screens and the Roles screen, in Site.
-        .runtime_resource(users::users_screen(user_hooks))
         .runtime_resource(users::profile_entry())
         .runtime_resource(users::roles_screen())
         // WordPress's capabilities as abilities, and its five roles with their capabilities.
@@ -431,7 +430,7 @@ pub(crate) async fn mount_panel(
     }
     // The Categories and Tags screens, before the post types, so a post type cannot take their
     // slugs.
-    let (terms, refused_terms) = register_term_resources(&access);
+    let (terms, refused_terms) = register_term_resources(&access, &registry);
     for e in refused_terms {
         log::error!("A term screen is not served by this app: {e}");
     }
@@ -443,11 +442,39 @@ pub(crate) async fn mount_panel(
     // The managers of post types, taxonomies and field groups (Task 5.7), before the post
     // types, so a post type cannot take their slugs. A save there registers the screens again.
     let term_screens = Arc::new(TaxonomyScreens::new(Arc::clone(&registry), access.clone()));
+    // The Users screen's fields follow the field groups of user roles, so it is registered here
+    // and again after each save of a group (Ignite's panel reads the registered screens per
+    // request, as it does the post types').
+    let users_screen: Arc<dyn Fn() + Send + Sync> = Arc::new({
+        let users_registry = Arc::clone(&registry);
+        let users_hooks = user_hooks.clone();
+        move || {
+            let _ =
+                ignite_panel::ignite_core::unregister_runtime(ignite_panel::screens::USERS_SLUG);
+            let screen = users::users_screen(users_hooks.clone(), Arc::clone(&users_registry));
+            if let Err(e) = ignite_panel::ignite_core::register_runtime(screen) {
+                log::error!("The Users screen is not served by this app: {e}");
+            }
+        }
+    });
+    users_screen();
+    // The options pages (code only, as ACF's `acf_add_options_page`), each with its own screen,
+    // registered again after each save of a field group.
+    let options_registry = Arc::clone(&registry);
+    let options_sync: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        for e in
+            mission_control_core::admin::options_pages::register_options_pages(&options_registry)
+        {
+            log::error!("An options page screen is not served by this app: {e}");
+        }
+    });
+    options_sync();
     let managers = Managers {
         registry: Arc::clone(&registry),
         resources: Arc::clone(&resources),
         term_screens: Arc::clone(&term_screens),
         grants: Arc::new(IgniteGrants),
+        screen_syncs: vec![users_screen, options_sync],
     };
     let (manager_screens, refused_managers) = managers.register();
     for e in refused_managers {

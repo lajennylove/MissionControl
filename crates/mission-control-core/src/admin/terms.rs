@@ -43,7 +43,7 @@
 //!
 //! Not served yet, because Ignite 0.6.3 has no list bulk actions: WordPress's bulk Delete.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ignite_core::{
@@ -53,6 +53,7 @@ use ignite_core::{
 use orbit_orm::{Database, Error, Value as Sql, raw};
 use serde_json::{Value, json};
 
+use super::location_fields::{self, LocationField};
 use super::navigation;
 use super::posts::{PostScreen, Refusal};
 use super::settings::refused_save;
@@ -61,8 +62,9 @@ use crate::content::{
     default_term_ids, kses_data, sanitize_text_field, terms_by_term_id,
 };
 use crate::front::escape_like;
+use crate::hooks::Hooks;
 use crate::rest::{KsesLimiter, id_of};
-use crate::types::{Access, Registry, ShowInMenu, TaxonomyDef};
+use crate::types::{Access, FieldLocation, Registry, ShowInMenu, TaxonomyDef};
 use crate::users::{Object, TaxonomyCaps, TermContext, UserCaps, can, map_meta_cap};
 
 /// The slug of the Categories screen: the taxonomy's name, as `edit-tags?taxonomy=category`.
@@ -152,7 +154,11 @@ pub async fn authorize_term_screen(
 
 /// The screen of `taxonomy` (categories or tags) as an Ignite runtime resource, its
 /// description filtered under `kses`.
-pub fn terms_resource(taxonomy: &Taxonomy, kses: KsesLimiter) -> RuntimeResource {
+pub fn terms_resource(
+    taxonomy: &Taxonomy,
+    kses: KsesLimiter,
+    registry: &Registry,
+) -> RuntimeResource {
     let category = taxonomy.name == Taxonomy::CATEGORY.name;
     let screen = if category {
         TermScreen {
@@ -173,7 +179,7 @@ pub fn terms_resource(taxonomy: &Taxonomy, kses: KsesLimiter) -> RuntimeResource
             caps: TaxonomyCaps::for_taxonomy(&taxonomy.name),
         }
     };
-    screen_resource(taxonomy, screen, kses)
+    screen_resource(taxonomy, screen, kses, registry)
 }
 
 /// What a term screen shows besides its taxonomy: its slug, its names, its place in the
@@ -199,6 +205,7 @@ pub fn custom_terms_resource(
     kses: KsesLimiter,
     sort: i32,
     parent: Option<&str>,
+    registry: &Registry,
 ) -> RuntimeResource {
     let title = if def.labels.name.is_empty() {
         def.slug.clone()
@@ -227,7 +234,7 @@ pub fn custom_terms_resource(
         },
         caps: def.caps(),
     };
-    let mut resource = screen_resource(&def.to_taxonomy(), screen, kses);
+    let mut resource = screen_resource(&def.to_taxonomy(), screen, kses, registry);
     // In the Content group whatever its sort, as the post types it is listed under are.
     resource.navigation_group = Some(navigation::CONTENT.to_owned());
     resource.navigation_parent_item = parent.map(str::to_owned);
@@ -254,7 +261,12 @@ pub fn term_screen_parent(def: &TaxonomyDef, menu_types: &[String]) -> Option<St
 }
 
 /// The term screen `screen` of `taxonomy`.
-fn screen_resource(taxonomy: &Taxonomy, screen: TermScreen, kses: KsesLimiter) -> RuntimeResource {
+fn screen_resource(
+    taxonomy: &Taxonomy,
+    screen: TermScreen,
+    kses: KsesLimiter,
+    registry: &Registry,
+) -> RuntimeResource {
     let field = |name: &str, label: &str, kind: FieldKindDef, required: bool| FieldDef {
         name: name.to_owned(),
         label: label.to_owned(),
@@ -287,6 +299,13 @@ fn screen_resource(taxonomy: &Taxonomy, screen: TermScreen, kses: KsesLimiter) -
     ));
     // The SEO fields of the term (`crate::seo`): its schemas.
     fields.extend(crate::seo::terms::fields());
+    // The fields of the groups whose location is this taxonomy's terms: ACF's `taxonomy` rule.
+    let mut names: HashSet<String> = fields.iter().map(|f| f.name.clone()).collect();
+    let (group_fields, custom): (Vec<_>, Vec<LocationField>) =
+        location_fields::term_fields(registry, &taxonomy.name, &mut names)
+            .into_iter()
+            .unzip();
+    fields.extend(group_fields);
     let mut resource = super::stay_on_edit(RuntimeResource::new(
         screen.slug.clone(),
         screen.title.clone(),
@@ -295,6 +314,8 @@ fn screen_resource(taxonomy: &Taxonomy, screen: TermScreen, kses: KsesLimiter) -
             taxonomy: taxonomy.clone(),
             screen: screen.slug.clone(),
             kses,
+            custom,
+            hooks: registry.hooks_handle(),
         },
     ));
     resource.fields = fields;
@@ -341,14 +362,21 @@ fn screen_resource(taxonomy: &Taxonomy, screen: TermScreen, kses: KsesLimiter) -
 /// users' capabilities through `access`. Returns the slugs registered, and Ignite's refusal of
 /// each other one (such as its slug taken by another registration, whose policy is then left
 /// alone).
-pub fn register_term_resources(access: &Access) -> (Vec<&'static str>, Vec<RuntimeError>) {
+pub fn register_term_resources(
+    access: &Access,
+    registry: &Registry,
+) -> (Vec<&'static str>, Vec<RuntimeError>) {
     let mut registered = Vec::new();
     let mut refused = Vec::new();
     for (slug, taxonomy) in [
         (CATEGORY_SCREEN, Taxonomy::CATEGORY),
         (POST_TAG_SCREEN, Taxonomy::POST_TAG),
     ] {
-        match ignite_core::register_runtime(terms_resource(&taxonomy, access.kses.clone())) {
+        match ignite_core::register_runtime(terms_resource(
+            &taxonomy,
+            access.kses.clone(),
+            registry,
+        )) {
             Ok(()) => {
                 ignite_core::register_policy(slug, TermsPolicy::new(taxonomy, access.clone()));
                 registered.push(slug);
@@ -408,7 +436,15 @@ impl TaxonomyScreens {
             ignite_core::unregister_policy(slug);
         }
         registered.clear();
+        // The Categories and Tags screens again, with the field groups in use now: their terms'
+        // fields are the groups whose location is the taxonomy.
         let mut refused = Vec::new();
+        for slug in TERM_SCREENS {
+            let _ = ignite_core::unregister_runtime(slug);
+            ignite_core::unregister_policy(slug);
+        }
+        let (_, refused_builtin) = register_term_resources(&self.access, &self.registry);
+        refused.extend(refused_builtin);
         let taxonomies = self
             .registry
             .all_taxonomies()
@@ -432,6 +468,7 @@ impl TaxonomyScreens {
                 self.access.kses.clone(),
                 sort,
                 parent.as_deref(),
+                &self.registry,
             )) {
                 Ok(()) => registered.push(def.slug.clone()),
                 Err(e) => {
@@ -482,6 +519,10 @@ pub struct TermsData {
     /// The screen's slug: the taxonomy's name.
     screen: String,
     kses: KsesLimiter,
+    /// The field group fields the term's form shows, saved on the term as its meta.
+    custom: Vec<LocationField>,
+    /// Where `mc_acf_update_value` runs on those fields; none runs no filter.
+    hooks: Option<Arc<Hooks>>,
 }
 
 /// The error Ignite shows on the form as "<label> is already taken.": a violation of the index
@@ -707,6 +748,12 @@ impl TermsData {
         for (name, value) in crate::seo::terms::form_values(db, term.term_id).await? {
             row.insert(name, value);
         }
+        let values =
+            location_fields::load_values(db, &FieldLocation::Term(term.term_id), &self.custom)
+                .await?;
+        for (name, value) in values {
+            row.insert(name, value);
+        }
         Ok(Some(row))
     }
 
@@ -786,6 +833,14 @@ impl RuntimeData for TermsData {
                 .await
                 .map_err(|e| self.term_error(e))?;
             crate::seo::terms::save(db, term.term_id, &input).await?;
+            location_fields::save_values(
+                db,
+                self.hooks.as_deref(),
+                &FieldLocation::Term(term.term_id),
+                &self.custom,
+                &input,
+            )
+            .await?;
             Ok(Self::row_of(&term, 0, &[]))
         })
     }
@@ -810,6 +865,14 @@ impl RuntimeData for TermsData {
                 .await
                 .map_err(|e| self.term_error(e))?;
             crate::seo::terms::save(db, term.term_id, &input).await?;
+            location_fields::save_values(
+                db,
+                self.hooks.as_deref(),
+                &FieldLocation::Term(term.term_id),
+                &self.custom,
+                &input,
+            )
+            .await?;
             Ok(Self::row_of(&term, 0, &[]))
         })
     }

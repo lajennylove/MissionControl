@@ -505,7 +505,13 @@ pub fn schema_fields() -> Vec<FieldDef> {
             key: format!("layout_{}", t.slug),
             name: t.slug.to_owned(),
             label: t.label.to_owned(),
-            sub_fields: t.props.iter().map(prop_field).collect(),
+            // ACF keys are `field_…` and unique in the group, so each property's key is its type's
+            // and its name's; the name stays the meta key of the value.
+            sub_fields: t
+                .props
+                .iter()
+                .map(|prop| keyed(prop_field(prop), &format!("field_mc_seo_{}", t.slug)))
+                .collect(),
             settings: Map::new(),
         })
         .collect();
@@ -518,6 +524,59 @@ pub fn schema_fields() -> Vec<FieldDef> {
         )
         .with_layouts(layouts),
     ]
+}
+
+/// The schemas of a post, read from its stored flexible content rows (ACF's layout: each row's
+/// `acf_fc_layout` is the schema's type, and its values are the schema's data). A date is stored
+/// as ACF stores a date, and is read back in the form it was written (`YYYY-MM-DD`). A row in the
+/// older `{type, data}` shape is read as it was.
+pub(crate) fn rows_from_field(value: &Value) -> Vec<SchemaRow> {
+    let Value::Array(items) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let Some(kind) = item.get("acf_fc_layout").and_then(Value::as_str) else {
+                return SchemaRow::from_value(&Value::Array(vec![item.clone()]))
+                    .into_iter()
+                    .next();
+            };
+            let props = schema_types()
+                .iter()
+                .find(|t| t.slug == kind)
+                .map_or(&[][..], |t| t.props);
+            let mut data = Map::new();
+            for (key, stored) in item.as_object()? {
+                if key == "acf_fc_layout" || stored.is_null() {
+                    continue;
+                }
+                let stored = match (props.iter().find(|p| p.name == key), stored.as_str()) {
+                    (Some(prop), Some(text))
+                        if matches!(prop.kind, PropKind::Date)
+                            && text.len() == 8
+                            && text.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        Value::from(format!("{}-{}-{}", &text[..4], &text[4..6], &text[6..]))
+                    }
+                    _ => stored.clone(),
+                };
+                data.insert(key.clone(), stored);
+            }
+            Some(SchemaRow::new(kind, Value::Object(data)))
+        })
+        .collect()
+}
+
+/// `field` with its key under `parent` (`parent_name`), its sub-fields keyed under it in turn.
+fn keyed(mut field: FieldDef, parent: &str) -> FieldDef {
+    let key = format!("{parent}_{}", field.name);
+    field.sub_fields = std::mem::take(&mut field.sub_fields)
+        .into_iter()
+        .map(|child| keyed(child, &key))
+        .collect();
+    field.key = key;
+    field
 }
 
 /// The key of the post's breadcrumb title field.
@@ -552,7 +611,7 @@ pub const VIDEOS_FIELD_KEY: &str = "field_mc_seo_videos";
 /// The videos of a post, for the video sitemap: an address, and a title, description, thumbnail
 /// and length (in seconds) when the post's own are not right. YouTube addresses and `<video>`
 /// elements in the content are found without a row.
-fn videos_field() -> FieldDef {
+pub(crate) fn videos_field() -> FieldDef {
     let sub = |name: &str, label: &str, kind: FieldKindDef| FieldDef::new(name, name, label, kind);
     FieldDef::new(
         VIDEOS_FIELD_KEY,
@@ -1467,6 +1526,23 @@ fn custom(d: &Data<'_>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_date_is_read_back_in_the_form_it_was_written() {
+        let slug = schema_types()
+            .iter()
+            .find(|t| t.props.iter().any(|p| p.name == "date_posted"))
+            .unwrap()
+            .slug;
+        let rows = rows_from_field(&json!([
+            {"acf_fc_layout": slug, "date_posted": "20261115"},
+            {"type": "faq", "data": {"questions": []}},
+        ]));
+        assert_eq!(rows[0].kind, slug);
+        assert_eq!(rows[0].data["date_posted"], json!("2026-11-15"));
+        // A row in the older shape is read as it was.
+        assert_eq!(rows[1].kind, "faq");
+    }
 
     fn ctx() -> SchemaContext {
         SchemaContext {

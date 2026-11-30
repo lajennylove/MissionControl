@@ -16,6 +16,7 @@
 //!   parameter.
 //! - A group with an empty and-list never matches (ACF drops such lists when it saves).
 
+use super::clones::resolve_clones;
 use super::definition::{FieldGroupDef, LocationOperator, LocationParam, LocationRule};
 use super::registry::Registry;
 
@@ -186,8 +187,7 @@ impl Registry {
     /// ACF orders them (the key makes the order stable). Groups come from [`all_field_groups`](Registry::all_field_groups), so
     /// code and plugin groups and the post types' `field_groups` are included.
     pub fn groups_for(&self, context: &ScreenContext) -> Vec<FieldGroupDef> {
-        let mut groups: Vec<_> = self
-            .all_field_groups()
+        let mut groups: Vec<_> = resolve_clones(&self.all_field_groups())
             .into_iter()
             .filter(|g| matches(g, context))
             .collect();

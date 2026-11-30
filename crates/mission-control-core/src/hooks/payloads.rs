@@ -1,5 +1,29 @@
 //! The payloads of the `mc_*` actions that are not front-end ones.
 
+/// What the field value filters (`mc_acf_load_value`, `mc_acf_format_value`, `mc_acf_update_value`)
+/// are given beside the value: the field's name and key, and the location its value is on, as ACF
+/// names it (a post's id, `user_5`, `term_3`, or `option`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldFilterArgs {
+    /// The field's name.
+    pub name: String,
+    /// The field's key (`field_…`).
+    pub key: String,
+    /// The location as ACF names it.
+    pub location: String,
+}
+
+impl FieldFilterArgs {
+    /// The arguments for the field `name` (`key`) on `location`.
+    pub fn new(name: &str, key: &str, location: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            key: key.to_owned(),
+            location: location.to_owned(),
+        }
+    }
+}
+
 use std::sync::{Arc, Mutex};
 
 /// What callbacks of a printing hook (`mc_head`, `mc_footer`, `mc_body_open`) write to: the

@@ -23,11 +23,11 @@
 //! have: ACF finds the groups through its global store, which Mission Control passes
 //! explicitly (Ruling R93).
 //!
-//! Not done, as ACF does: the field reference meta (`_venue` holding the field's key), which
-//! ACF checks before searching by name; and formatting by the field's settings (`format_value`:
-//! an image's `return_format`, a relationship's posts). The value is decoded as stored. An
-//! empty-string `default_value`, which ACF writes for a field without one, counts as none
-//! (Ruling R96), where ACF would return `""`.
+//! Formatting is ACF's `format_value` for the kinds in [`super::field_format`] (a select's
+//! `return_format`, a date's, an image's, a textarea's `new_lines`, and the rows of a repeater);
+//! [`get_field_with`] turns it off. [`get_field`] formats by default, as ACF's does, and decodes
+//! the result. An empty-string `default_value`, which ACF writes for a field without one, counts as
+//! none (Ruling R96), where ACF would return `""`.
 
 use std::any::type_name;
 use std::fmt;
@@ -35,9 +35,16 @@ use std::fmt;
 use orbit_orm::{Database, Error};
 use serde::de::DeserializeOwned;
 
+use serde_json::Value;
+
+use super::clones::resolve_clones;
 use super::definition::FieldDef;
+use super::field_format::{Formatting, escape_value, format_value, home_url};
+use super::field_storage::{FieldLocation, is_structured, load_field};
 use super::registry::Registry;
-use crate::content::{MetaError, Post, get_post_meta};
+use crate::content::{MetaError, Post};
+use crate::hooks::names::{MC_ACF_FORMAT_VALUE, MC_ACF_LOAD_VALUE};
+use crate::hooks::payloads::FieldFilterArgs;
 
 /// Why a field's value was not read.
 #[derive(Debug)]
@@ -100,6 +107,24 @@ impl From<MetaError> for FieldError {
 pub trait FieldOwner {
     /// The post's id.
     fn post_id(&self) -> i64;
+
+    /// The record the value is stored on: the post, unless the owner is another location.
+    fn location(&self) -> FieldLocation {
+        FieldLocation::Post(self.post_id())
+    }
+}
+
+impl FieldOwner for FieldLocation {
+    fn post_id(&self) -> i64 {
+        match self {
+            FieldLocation::Post(id) => *id,
+            _ => 0,
+        }
+    }
+
+    fn location(&self) -> FieldLocation {
+        self.clone()
+    }
 }
 
 impl FieldOwner for i64 {
@@ -118,11 +143,38 @@ impl<T: FieldOwner + ?Sized> FieldOwner for &T {
     fn post_id(&self) -> i64 {
         (**self).post_id()
     }
+
+    fn location(&self) -> FieldLocation {
+        (**self).location()
+    }
 }
 
-/// The value of the field `name` of `post`, decoded into `T`, as ACF's `get_field`: the stored
-/// value, or the default of the field the groups define under that name, or `None`
-/// (ACF's `null`). See the [module](self) for how the field is resolved.
+/// How a field's value is read (ACF's `$format_value` and `$escape_html`).
+///
+/// `format` is on by default, as ACF's `get_field` is: the value is the one the field's
+/// `return_format` and `new_lines` give ([`super::field_format`]). `escape` needs `format`; ACF's
+/// `get_field` returns `false` when it is asked without it, and so does [`get_field_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldOptions {
+    /// Whether the value is formatted by the field's settings.
+    pub format: bool,
+    /// Whether the formatted value is escaped for printing.
+    pub escape: bool,
+}
+
+impl Default for FieldOptions {
+    /// `format` on and `escape` off: ACF's defaults for `get_field`.
+    fn default() -> Self {
+        Self {
+            format: true,
+            escape: false,
+        }
+    }
+}
+
+/// The value of the field `name` of `post`, decoded into `T`, as ACF's `get_field` with its
+/// defaults ([`FieldOptions::default`]): the formatted value, or `None` (ACF's `null`). See the
+/// [module](self) for how the field is resolved and [`get_field_with`] for the options.
 ///
 /// ```ignore
 /// use mission_control_core::types::get_field;
@@ -141,16 +193,10 @@ pub async fn get_field<T: DeserializeOwned>(
     post: impl FieldOwner,
     name: &str,
 ) -> Result<Option<T>, FieldError> {
-    let value = match get_post_meta(db, post.post_id(), name).await? {
-        Some(value) => value,
-        None => match resolve_field(registry, name).and_then(|f| f.typed_default()) {
-            Some(default) => default,
-            None => return Ok(None),
-        },
-    };
-    if value.is_null() {
+    let Some(value) = get_field_with(db, registry, post, name, FieldOptions::default()).await?
+    else {
         return Ok(None);
-    }
+    };
     serde_json::from_value(value)
         .map(Some)
         .map_err(|source| FieldError::Type {
@@ -160,14 +206,117 @@ pub async fn get_field<T: DeserializeOwned>(
         })
 }
 
+/// The value of the field `name` of `post` as JSON, read with `options`: the stored value, or the
+/// default of the field, then formatted and escaped as asked. `None` is ACF's `null`, and also
+/// `escape` without `format` (ACF's `false`, with a warning in the log).
+///
+/// # Errors
+///
+/// [`FieldError::InvalidJson`] when the stored text is not JSON; the database's error.
+pub async fn get_field_with(
+    db: &Database,
+    registry: &Registry,
+    post: impl FieldOwner,
+    name: &str,
+    options: FieldOptions,
+) -> Result<Option<Value>, FieldError> {
+    if options.escape && !options.format {
+        log::warn!("get_field(`{name}`): escape_html needs format_value, so there is no value");
+        return Ok(None);
+    }
+    let owner = post.location();
+    let def = field_for(db, registry, &owner, name).await?;
+    let stored = match &def {
+        // A repeater's rows are read from its sub-field values (see `field_storage`).
+        Some(def) if is_structured(def) => load_field(db, &owner, def, "").await?,
+        _ => owner.get(db, name).await?,
+    };
+    let value = match stored {
+        Some(value) => value,
+        None => match def.as_ref().and_then(FieldDef::typed_default) {
+            Some(default) => default,
+            None => return Ok(None),
+        },
+    };
+    let value = match (&def, registry.hooks()) {
+        (Some(def), Some(hooks)) => {
+            let args = FieldFilterArgs::new(&def.name, &def.key, &owner.acf_id());
+            hooks.mc_apply_filter(MC_ACF_LOAD_VALUE, value, args).await
+        }
+        _ => value,
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if !options.format {
+        return Ok(Some(value));
+    }
+    let value = match &def {
+        Some(def) => {
+            let home = home_url(db).await?;
+            let cx = Formatting {
+                db,
+                home: &home,
+                hooks: registry.hooks(),
+            };
+            match format_value(&cx, def, value).await? {
+                // A post, term or user that is gone has no value.
+                Value::Null => return Ok(None),
+                formatted => formatted,
+            }
+        }
+        None => value,
+    };
+    let value = match (&def, registry.hooks()) {
+        (Some(def), Some(hooks)) => {
+            let args = FieldFilterArgs::new(&def.name, &def.key, &owner.acf_id());
+            hooks
+                .mc_apply_filter(MC_ACF_FORMAT_VALUE, value, args)
+                .await
+        }
+        _ => value,
+    };
+    Ok(Some(match (&def, options.escape) {
+        (Some(def), true) => escape_value(def, value),
+        _ => value,
+    }))
+}
+
 /// The top-level field named `name` of the first group, in ACF's order of groups
 /// (`menu_order`, title, key), that has one: any group in use, as `acf_get_field($name)`
 /// searches by name.
 fn resolve_field(registry: &Registry, name: &str) -> Option<FieldDef> {
-    let mut groups = registry.all_field_groups();
-    groups.sort_by(|a, b| (a.menu_order, &a.title, &a.key).cmp(&(b.menu_order, &b.title, &b.key)));
-    groups
+    find_field(registry, |field| field.name == name)
+}
+
+/// The first top-level field that `matches`, in ACF's order of groups.
+fn find_field(registry: &Registry, matches: impl Fn(&FieldDef) -> bool) -> Option<FieldDef> {
+    top_level_fields(registry)
         .into_iter()
-        .flat_map(|group| group.fields)
-        .find(|field| field.name == name)
+        .find(|field| matches(field))
+}
+
+/// Every top-level field of the groups in use, in ACF's order of groups (`menu_order`, title,
+/// key).
+pub(crate) fn top_level_fields(registry: &Registry) -> Vec<FieldDef> {
+    let mut groups = resolve_clones(&registry.all_field_groups());
+    groups.sort_by(|a, b| (a.menu_order, &a.title, &a.key).cmp(&(b.menu_order, &b.title, &b.key)));
+    groups.into_iter().flat_map(|group| group.fields).collect()
+}
+
+/// The field `name` of `post` resolves to, as ACF's `acf_maybe_get_field` does: the field whose
+/// key the post's reference row `_name` holds, else the first field with the name.
+pub(crate) async fn field_for(
+    db: &Database,
+    registry: &Registry,
+    owner: &FieldLocation,
+    name: &str,
+) -> Result<Option<FieldDef>, FieldError> {
+    let reference = owner.get(db, &format!("_{name}")).await?;
+    if let Some(key) = reference.as_ref().and_then(Value::as_str)
+        && let Some(def) = find_field(registry, |field| field.key == key)
+    {
+        return Ok(Some(def));
+    }
+    Ok(resolve_field(registry, name))
 }

@@ -73,6 +73,7 @@ use propel_runtime::{AssetSource, Assets, RenderError, render_with_assets};
 use serde::Serialize;
 
 use super::feed;
+use super::post_fields::{self, FieldGroupView};
 use super::helpers::{
     HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class, mc_body_open,
     mc_document_title, mc_footer, mc_get_title_rss, mc_head, mc_post_class, mc_the_content,
@@ -92,6 +93,7 @@ use crate::seo::front::PageSchema;
 use crate::text::{escape_html, html_class, strip_all_tags};
 #[cfg(doc)]
 use crate::theme::NavMenuItem;
+use crate::theme::safe_url;
 use crate::theme::{
     NavMenu, PageRequest, SidebarView, Theme, ThemeError, ThemeLoader, font_faces,
     global_stylesheet, load_theme, templates_for, theme_json, theme_menus, theme_sidebars,
@@ -985,6 +987,7 @@ impl Frontend {
                     categories: Vec::new(),
                     tags: Vec::new(),
                     taxonomies: Vec::new(),
+                    field_groups: Vec::new(),
                     previous: None,
                     next: None,
                 });
@@ -1005,6 +1008,12 @@ impl Frontend {
     ) -> Result<(), FrontError> {
         let db = &*self.db;
         view.featured_image = featured_image(db, &options.home, source).await?;
+        view.field_groups = match self.registry.as_deref() {
+            Some(registry) => {
+                post_fields::field_groups(db, registry, &source.post_type, source.id).await?
+            }
+            None => Vec::new(),
+        };
         let mut terms: Vec<Term> = Vec::new();
         for taxonomy in [Taxonomy::CATEGORY, Taxonomy::POST_TAG] {
             if taxonomy.is_for(&source.post_type) {
@@ -1446,6 +1455,29 @@ pub fn theme_asset_dirs(theme: &Theme) -> Vec<(String, PathBuf)> {
 /// The URL prefix a theme's built assets are served under.
 fn asset_prefix(slug: &str) -> String {
     format!("/themes/{slug}/build")
+}
+
+/// Each `url` and `link` string in `value` made safe (`safe_url`), so a template that prints it
+/// with `{{ }}` never links to a `javascript:` or other unsafe address.
+pub(super) fn safe_urls(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, inner) in map.iter_mut() {
+                match (key.as_str(), inner) {
+                    ("url" | "link", serde_json::Value::String(text)) => {
+                        *text = safe_url(text.as_str());
+                    }
+                    (_, inner) => safe_urls(inner),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                safe_urls(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The post of a singular request.
@@ -2011,6 +2043,9 @@ struct PostView {
     previous: Option<AdjacentView>,
     /// The next (newer) post of a single post, or `null`.
     next: Option<AdjacentView>,
+    /// The fields a singular request's post shows, by group (`post.field_groups`): the groups on its
+    /// type, with each field that has a value, as escaped HTML; empty in a list.
+    field_groups: Vec<FieldGroupView>,
 }
 
 /// A featured image as `get_the_post_thumbnail` outputs it.
@@ -2296,5 +2331,31 @@ mod tests {
         for truthy in [json!(1), json!("1"), json!(true), json!("yes")] {
             assert!(is_truthy(&truthy), "{truthy}");
         }
+    }
+}
+
+#[cfg(test)]
+mod field_url_tests {
+    use super::safe_urls;
+    use serde_json::json;
+
+    /// Q9: a URL in a field value is made safe before a template prints it with `{{ }}`, which
+    /// escapes the characters of HTML but not the scheme of a link.
+    #[test]
+    fn a_field_url_with_an_unsafe_scheme_is_emptied_and_the_rest_is_kept() {
+        let mut value = json!({
+            "title": "Read",
+            "url": "javascript:alert(1)",
+            "target": "_blank",
+            "cover": {"url": "https://example.com/a.jpg", "alt": "a"},
+            "rows": [{"link": " java\tscript:x"}, {"link": "/relative"}],
+        });
+        safe_urls(&mut value);
+        assert_eq!(value["url"], json!(""));
+        assert_eq!(value["title"], json!("Read"));
+        assert_eq!(value["target"], json!("_blank"));
+        assert_eq!(value["cover"]["url"], json!("https://example.com/a.jpg"));
+        assert_eq!(value["rows"][0]["link"], json!(""));
+        assert_eq!(value["rows"][1]["link"], json!("/relative"));
     }
 }

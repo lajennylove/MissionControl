@@ -32,6 +32,9 @@
 //! | [`MC_REST_API_INIT`] | `rest_api_init` | action | [`RestApiInit`](super::payloads::RestApiInit) |
 //! | [`MC_USER_REGISTER`] | `user_register` | action | [`UserRegister`](super::payloads::UserRegister) |
 //! | [`MC_PROFILE_UPDATE`] | `profile_update` | action | [`ProfileUpdate`](super::payloads::ProfileUpdate) |
+//! | [`MC_ACF_LOAD_VALUE`] | `acf/load_value` | filter | `Value`, [`FieldFilterArgs`](super::payloads::FieldFilterArgs) |
+//! | [`MC_ACF_FORMAT_VALUE`] | `acf/format_value` | filter | `Value`, [`FieldFilterArgs`](super::payloads::FieldFilterArgs) |
+//! | [`MC_ACF_UPDATE_VALUE`] | `acf/update_value` | filter | `Value`, [`FieldFilterArgs`](super::payloads::FieldFilterArgs) |
 
 /// `wp_head`: prints into the `<head>` (priority 1 robots, 8 styles and scripts, 10 the rest).
 pub const MC_HEAD: &str = "mc_head";
@@ -43,6 +46,15 @@ pub const MC_BODY_OPEN: &str = "mc_body_open";
 pub const MC_BODY_CLASS: &str = "mc_body_class";
 /// `post_class`: the classes of one post.
 pub const MC_POST_CLASS: &str = "mc_post_class";
+/// `acf/load_value` (ACF's name, under the `mc_` rule): a field's value as it is read from its
+/// location, before it is formatted. The value, [`FieldFilterArgs`](super::payloads::FieldFilterArgs).
+pub const MC_ACF_LOAD_VALUE: &str = "mc_acf_load_value";
+/// `acf/format_value`: a field's value after its format (`get_field`'s default). The value,
+/// [`FieldFilterArgs`](super::payloads::FieldFilterArgs).
+pub const MC_ACF_FORMAT_VALUE: &str = "mc_acf_format_value";
+/// `acf/update_value`: a value before it is saved to its location (`update_field`). The value,
+/// [`FieldFilterArgs`](super::payloads::FieldFilterArgs).
+pub const MC_ACF_UPDATE_VALUE: &str = "mc_acf_update_value";
 /// `pre_get_document_title`: a non-empty value replaces the whole title.
 pub const MC_PRE_DOCUMENT_TITLE: &str = "mc_pre_document_title";
 /// `document_title_separator`: the text between the title's parts.

@@ -477,8 +477,14 @@ fn the_screen_and_the_editor_field_work_in_both_themes() {
             ],
         )
         .await;
+        // The repeater's count, then its first row's address, as ACF stores the rows.
         let stored = get_post_meta(&db, id, VIDEOS_META).await.unwrap().unwrap();
-        assert_eq!(stored[0]["url"], "https://example.test/clip.mp4");
+        assert_eq!(stored, json!(1));
+        let url = get_post_meta(&db, id, &format!("{VIDEOS_META}_0_url"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(url, "https://example.test/clip.mp4");
         set_option(&db, OPTION, &json!({"video": true}))
             .await
             .unwrap();

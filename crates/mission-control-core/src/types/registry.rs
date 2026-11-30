@@ -65,9 +65,10 @@ use orbit_orm::{Database, Error, Transaction, Value as Sql, raw};
 use tokio::sync::Mutex;
 
 use super::definition::{
-    DefinitionError, FieldGroupDef, LocationOperator, LocationParam, LocationRule, Origin,
-    PostTypeDef, TaxonomyDef,
+    DefinitionError, FieldGroupDef, LocationOperator, LocationParam, LocationRule, OptionsPageDef,
+    Origin, PostTypeDef, TaxonomyDef,
 };
+use crate::hooks::Hooks;
 use crate::rest::posts::{PostType, PostTypes, RestTaxonomy};
 use crate::rest::terms::Taxonomies;
 
@@ -84,6 +85,8 @@ pub enum Definition {
     Taxonomy(TaxonomyDef),
     /// A field group.
     FieldGroup(FieldGroupDef),
+    /// An options page (code only).
+    OptionsPage(OptionsPageDef),
 }
 
 impl Definition {
@@ -93,6 +96,7 @@ impl Definition {
             Self::PostType(_) => DefinitionKind::PostType,
             Self::Taxonomy(_) => DefinitionKind::Taxonomy,
             Self::FieldGroup(_) => DefinitionKind::FieldGroup,
+            Self::OptionsPage(_) => DefinitionKind::OptionsPage,
         }
     }
 
@@ -102,6 +106,7 @@ impl Definition {
             Self::PostType(def) => def.key(),
             Self::Taxonomy(def) => def.key(),
             Self::FieldGroup(def) => def.key(),
+            Self::OptionsPage(def) => def.key(),
         }
     }
 
@@ -111,6 +116,7 @@ impl Definition {
             Self::PostType(def) => &def.origin,
             Self::Taxonomy(def) => &def.origin,
             Self::FieldGroup(def) => &def.origin,
+            Self::OptionsPage(def) => &def.origin,
         }
     }
 
@@ -120,6 +126,8 @@ impl Definition {
             Self::PostType(def) => def.validate(),
             Self::Taxonomy(def) => def.validate(),
             Self::FieldGroup(def) => def.validate(),
+            // A page has no rules of its own to check: its slug is its key.
+            Self::OptionsPage(_) => Ok(()),
         }
     }
 
@@ -129,6 +137,7 @@ impl Definition {
             Self::PostType(def) => serde_json::to_string(def),
             Self::Taxonomy(def) => serde_json::to_string(def),
             Self::FieldGroup(def) => serde_json::to_string(def),
+            Self::OptionsPage(def) => serde_json::to_string(def),
         };
         // The definitions hold only strings, numbers, booleans and JSON values, whose
         // serialization cannot fail.
@@ -154,6 +163,12 @@ impl From<FieldGroupDef> for Definition {
     }
 }
 
+impl From<OptionsPageDef> for Definition {
+    fn from(def: OptionsPageDef) -> Self {
+        Self::OptionsPage(def)
+    }
+}
+
 /// The kinds of definition, each with its own table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DefinitionKind {
@@ -163,6 +178,8 @@ pub enum DefinitionKind {
     Taxonomy,
     /// Field groups, in `field_groups`, by key.
     FieldGroup,
+    /// Options pages: code only, so no table holds them.
+    OptionsPage,
 }
 
 impl DefinitionKind {
@@ -172,6 +189,7 @@ impl DefinitionKind {
             Self::PostType => "post_types",
             Self::Taxonomy => "taxonomies",
             Self::FieldGroup => "field_groups",
+            Self::OptionsPage => "",
         }
     }
 
@@ -180,6 +198,7 @@ impl DefinitionKind {
         match self {
             Self::PostType | Self::Taxonomy => "slug",
             Self::FieldGroup => "group_key",
+            Self::OptionsPage => "slug",
         }
     }
 
@@ -189,6 +208,7 @@ impl DefinitionKind {
             Self::PostType => "post type",
             Self::Taxonomy => "taxonomy",
             Self::FieldGroup => "field group",
+            Self::OptionsPage => "options page",
         }
     }
 }
@@ -303,12 +323,22 @@ impl Keyed for FieldGroupDef {
     }
 }
 
+impl Keyed for OptionsPageDef {
+    fn key(&self) -> &str {
+        &self.slug
+    }
+    fn origin(&self) -> &Origin {
+        &self.origin
+    }
+}
+
 /// Definitions of each kind, in the order they were registered or stored.
 #[derive(Debug, Default)]
 struct Set {
     post_types: Vec<PostTypeDef>,
     taxonomies: Vec<TaxonomyDef>,
     field_groups: Vec<FieldGroupDef>,
+    options_pages: Vec<OptionsPageDef>,
 }
 
 impl Set {
@@ -318,6 +348,7 @@ impl Set {
             Definition::PostType(def) => upsert(&mut self.post_types, def),
             Definition::Taxonomy(def) => upsert(&mut self.taxonomies, def),
             Definition::FieldGroup(def) => upsert(&mut self.field_groups, def),
+            Definition::OptionsPage(def) => upsert(&mut self.options_pages, def),
         }
     }
 
@@ -327,6 +358,7 @@ impl Set {
             DefinitionKind::PostType => remove(&mut self.post_types, key),
             DefinitionKind::Taxonomy => remove(&mut self.taxonomies, key),
             DefinitionKind::FieldGroup => remove(&mut self.field_groups, key),
+            DefinitionKind::OptionsPage => remove(&mut self.options_pages, key),
         }
     }
 
@@ -336,6 +368,7 @@ impl Set {
             DefinitionKind::PostType => find(&self.post_types, key),
             DefinitionKind::Taxonomy => find(&self.taxonomies, key),
             DefinitionKind::FieldGroup => find(&self.field_groups, key),
+            DefinitionKind::OptionsPage => find(&self.options_pages, key),
         }
     }
 }
@@ -403,6 +436,10 @@ pub struct Registry {
     /// first query until memory is updated, so the stored and the held admin definitions
     /// cannot disagree. The state lock is never held across an `.await`.
     admin_writes: Mutex<()>,
+    /// The hooks the field value filters run on (`mc_acf_load_value` and the others) and whose
+    /// `the_content` filters format a wysiwyg value (ACF's `acf_the_content`). `None` runs no
+    /// filter, and gives paragraphs only for a wysiwyg value.
+    hooks: Option<Arc<Hooks>>,
 }
 
 impl Default for Registry {
@@ -421,7 +458,26 @@ impl Registry {
             taxonomies,
             state: RwLock::new(State::default()),
             admin_writes: Mutex::new(()),
+            hooks: None,
         }
+    }
+
+    /// This registry with `hooks`, whose `the_content` filters format wysiwyg values as
+    /// `get_field` formats them (ACF's `acf_the_content`).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: Arc<Hooks>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
+    /// The hooks given by [`with_hooks`](Self::with_hooks), if any.
+    pub(crate) fn hooks(&self) -> Option<&Hooks> {
+        self.hooks.as_deref()
+    }
+
+    /// The same hooks as a shared handle, for a screen that runs them after it is built.
+    pub(crate) fn hooks_handle(&self) -> Option<Arc<Hooks>> {
+        self.hooks.clone()
     }
 
     /// The REST post type registry this registry feeds.
@@ -641,6 +697,22 @@ impl Registry {
     /// The field groups in use, in the order of [`all_post_types`](Self::all_post_types). Each
     /// group a post type in use names in its `field_groups` has the location or-group
     /// `post_type == {slug}`, unless its rules have that or-group already.
+    /// The options pages defined in code, in registration order.
+    pub fn options_pages(&self) -> Vec<OptionsPageDef> {
+        self.read().local.options_pages.clone()
+    }
+
+    /// The options page with `slug`, if one is defined.
+    pub fn options_page(&self, slug: &str) -> Option<OptionsPageDef> {
+        self.read()
+            .local
+            .options_pages
+            .iter()
+            .find(|page| page.slug == slug)
+            .cloned()
+    }
+
+    /// Every field group in use (the admin's and the code's), with the post types' locations.
     pub fn all_field_groups(&self) -> Vec<FieldGroupDef> {
         let state = self.read();
         let mut groups = in_use(&state.local.field_groups, &state.admin.field_groups);
