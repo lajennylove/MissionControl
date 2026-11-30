@@ -344,13 +344,17 @@ async fn scheduled(db: &Database) -> Result<Option<Batch>, Error> {
         .map(Some)
 }
 
-/// Schedules [`CHECK`] every [`EVERY`]; the app calls it at each start, which keeps one event.
+/// Schedules [`CHECK`] every [`EVERY`], the first run an interval after the first start; the app
+/// calls it at each start, which keeps one event.
 ///
 /// # Errors
 ///
 /// The scheduler's error, from the database.
 pub async fn schedule(scheduler: &Scheduler) -> Result<(), crate::scheduler::Error> {
-    scheduler.schedule_recurring(EVERY, CHECK).await
+    // The first batch waits one interval, as the auto-draft cleanup does: a start does not write
+    // to the scheduler's table while the app is still starting.
+    let first = Utc::now().naive_utc() + chrono::TimeDelta::from_std(EVERY).unwrap_or_default();
+    scheduler.schedule_recurring_from(first, EVERY, CHECK).await
 }
 
 /// Runs one batch now with the network checker (the screen's button). The checks block the
