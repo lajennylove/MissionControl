@@ -759,3 +759,75 @@ async fn delete_menu(client: &Client, db: &Database, id: i64) {
     assert_eq!(status, Status::SeeOther, "{body}");
     assert!(get_nav_menu(db, id).await.unwrap().is_none());
 }
+
+/// The declared `background` of the first rule whose selector list starts with `selector`.
+fn declared_background(html: &str, selector: &str) -> String {
+    let at = html
+        .find(selector)
+        .unwrap_or_else(|| panic!("no rule `{selector}` in the page"));
+    let block = &html[at..at + html[at..].find('}').expect("the rule closes")];
+    let decl = block
+        .split("background:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("`{selector}` sets no background: {block}"));
+    decl.split(';').next().unwrap().trim().to_ascii_lowercase()
+}
+
+#[test]
+fn the_menu_screen_panels_sit_on_white_and_its_inputs_are_white() {
+    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = rocket::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(scratch_database("menus_screen_colours"));
+    // SAFETY: as in `the_menu_builder_creates_nests_moves_and_assigns_menus`.
+    unsafe { std::env::set_var("DATABASE_URL", scratch.url()) };
+    rocket::async_test(screen_colours(&scratch));
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("DATABASE_URL") };
+}
+
+async fn screen_colours(scratch: &ScratchDatabase) {
+    run_migrations(scratch.url()).await.expect("migrates");
+    let db = Arc::new(Database::connect(scratch.url()).await.expect("connects"));
+    set_option(&db, "blogname", &json!("Menus Test")).await.unwrap();
+    set_option(&db, "home", &json!(HOME)).await.unwrap();
+    set_option(&db, "siteurl", &json!(HOME)).await.unwrap();
+    let client = Client::tracked(rocket_with_options(
+        config(scratch.url()),
+        AppOptions {
+            database: Some(Arc::clone(&db)),
+            ..AppOptions::default()
+        },
+    ))
+    .await
+    .expect("the app ignites");
+    let (_, admin) = user(&db, "ada", "administrator").await;
+    sign_in(&client, &admin).await;
+    // The WordPress admin theme, as the profile saves it.
+    let (_, profile) = get(&client, "/mc-admin/profile").await;
+    let csrf = token_in(&profile);
+    let saved = post(
+        &client,
+        "/mc-admin/profile/admin-theme",
+        &[("_token", &csrf), ("admin_theme", "wordpress")],
+    )
+    .await;
+    assert_eq!(saved.status(), Status::SeeOther);
+
+    let (status, html) = get(&client, "/mc-admin/nav-menus/new").await;
+    assert_eq!(status, Status::Ok);
+    assert!(html.contains("body class=\"wp-admin"), "the WordPress theme is on");
+
+    // The page is the light grey; a panel is white and differs from it.
+    let page_bg = declared_background(&html, "body.wp-admin {");
+    assert_eq!(page_bg, "#f0f0f1");
+    let panel_bg = declared_background(&html, "body.wp-admin .mc-menu-box,");
+    assert_ne!(panel_bg, page_bg, "the panels must not be the page grey");
+    assert_eq!(panel_bg, "#fff");
+
+    // The inputs (Menu Name, Search, the selects) are white.
+    let input_bg = declared_background(&html, "body.wp-admin input:not(");
+    assert_eq!(input_bg, "#fff", "the inputs are white");
+}
