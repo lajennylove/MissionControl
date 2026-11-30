@@ -125,7 +125,7 @@ const COL_FIELDS: &str = "col_fields";
 const REPEATER: &str = "repeater";
 
 /// The field types the editor offers, with ACF's labels: design 5.3's phase 1.
-pub const PHASE_ONE_TYPES: [(&str, &str); 35] = [
+pub const PHASE_ONE_TYPES: [(&str, &str); 37] = [
     ("text", "Text"),
     ("textarea", "Text Area"),
     ("number", "Number"),
@@ -164,9 +164,25 @@ pub const PHASE_ONE_TYPES: [(&str, &str); 35] = [
     ("separator", "Separator"),
     // A group: its sub-fields are rows of the same settings (one level, as a Repeater's).
     ("group", "Group"),
+    ("flexible_content", "Flexible Content"),
+    ("clone", "Clone"),
     // Ignite 0.6.8's `Repeater` kind: rows of sub-fields, stored as a JSON list of rows.
     ("repeater", "Repeater"),
 ];
+
+/// The deepest row the editor nests: rows below the top are nested at most this deep.
+/// (Stub until implemented.)
+const MAX_FIELD_DEPTH: usize = 0;
+
+/// The field types a row of `depth` offers (stub).
+fn types_at(_depth: usize) -> &'static [(&'static str, &'static str)] {
+    &[]
+}
+
+/// The settings a type shows (stub).
+fn settings_for(_acf_type: &str) -> Vec<&'static str> {
+    Vec::new()
+}
 
 /// The location parameters the editor offers, with ACF's labels: those the matcher evaluates
 /// for the screens of phase 1 (design 2.3). The options page is phase 2: no options page
@@ -1094,13 +1110,14 @@ mod tests {
     }
 
     #[test]
-    fn a_repeater_in_a_repeater_and_stray_sub_fields_are_refused() {
+    fn a_repeater_in_a_repeater_is_kept_and_stray_sub_fields_are_refused() {
         let nested = json!({
             "label": "A", "name": "a", "type": "repeater",
             "sub_fields": [{"label": "B", "name": "b", "type": "repeater"}],
         });
-        let refused = field_of(nested.as_object().unwrap(), &HashMap::new()).unwrap_err();
-        assert!(refused.contains("not offered yet"), "{refused}");
+        let field = field_of(nested.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.sub_fields[0].sub_fields.len(), 0);
+        assert_eq!(acf_type(&field.sub_fields[0]), "repeater");
         let stray = json!({
             "label": "A", "name": "a", "type": "text",
             "sub_fields": [{"label": "B", "name": "b", "type": "text"}],
@@ -1246,6 +1263,89 @@ mod tests {
         assert_eq!(shown["type"], "group");
         assert_eq!(shown["sub_fields"][1]["name"], "zip");
         assert!(PHASE_ONE_TYPES.contains(&("group", "Group")));
+    }
+
+    #[test]
+    fn a_flexible_content_row_makes_its_layouts_with_their_sub_fields() {
+        let row = json!({"label": "Content", "name": "content", "type": "flexible_content",
+            "key": "field_content", "layouts": [
+                {"label": "Text", "name": "text", "key": "layout_text",
+                 "sub_fields": [{"label": "Body", "name": "body", "type": "textarea"}]},
+                {"label": "Photo", "name": "photo", "display": "row",
+                 "sub_fields": [{"label": "Image", "name": "image", "type": "image"}]},
+            ]});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(acf_type(&field), "flexible_content");
+        let FieldKindDef::FlexibleContent(blocks) = &field.kind else {
+            panic!("a flexible content: {:?}", field.kind);
+        };
+        assert_eq!(
+            blocks.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+            ["text", "photo"]
+        );
+        assert_eq!(field.layouts.len(), 2);
+        assert_eq!(field.layouts[0].sub_fields[0].name, "body");
+        assert_eq!(field.layouts[1].settings["display"], "row");
+        let again = field_row_of(&field);
+        assert_eq!(again["type"], "flexible_content");
+        assert_eq!(again["layouts"][0]["name"], "text");
+        assert_eq!(again["layouts"][0]["sub_fields"][0]["type"], "textarea");
+        assert_eq!(again["layouts"][1]["display"], "row");
+        assert!(PHASE_ONE_TYPES.contains(&("flexible_content", "Flexible Content")));
+    }
+
+    #[test]
+    fn a_clone_row_reuses_the_keys_it_is_given() {
+        let row = json!({"label": "Address", "name": "address", "type": "clone",
+            "clone": ["group_address", "field_zip"], "display": "group"});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(acf_type(&field), "clone");
+        assert!(matches!(field.kind, FieldKindDef::Clone(_)));
+        assert_eq!(field.clone, ["group_address", "field_zip"]);
+        assert_eq!(field.settings["display"], "group");
+        let again = field_row_of(&field);
+        assert_eq!(again["type"], "clone");
+        assert_eq!(again["clone"], json!(["group_address", "field_zip"]));
+        assert_eq!(again["display"], "group");
+        assert!(PHASE_ONE_TYPES.contains(&("clone", "Clone")));
+    }
+
+    #[test]
+    fn rows_nest_two_levels_below_the_top_and_no_deeper() {
+        let ok = json!({"label": "A", "name": "a", "type": "repeater", "sub_fields": [
+            {"label": "B", "name": "b", "type": "repeater", "sub_fields": [
+                {"label": "C", "name": "c", "type": "text"}]}]});
+        assert!(field_of(ok.as_object().unwrap(), &HashMap::new()).is_ok());
+        let deep = json!({"label": "A", "name": "a", "type": "repeater", "sub_fields": [
+            {"label": "B", "name": "b", "type": "repeater", "sub_fields": [
+                {"label": "C", "name": "c", "type": "repeater", "sub_fields": [
+                    {"label": "D", "name": "d", "type": "text"}]}]}]});
+        let refused = field_of(deep.as_object().unwrap(), &HashMap::new()).unwrap_err();
+        assert!(refused.contains("nested"), "{refused}");
+    }
+
+    #[test]
+    fn the_deepest_rows_offer_no_container_types() {
+        let offered = |depth| types_at(depth).iter().map(|(v, _)| *v).collect::<Vec<_>>();
+        assert!(offered(0).contains(&"repeater"));
+        assert!(offered(0).contains(&"flexible_content"));
+        assert!(!offered(MAX_FIELD_DEPTH).contains(&"repeater"));
+        assert!(!offered(MAX_FIELD_DEPTH).contains(&"clone"));
+        assert!(offered(MAX_FIELD_DEPTH).contains(&"text"));
+    }
+
+    #[test]
+    fn each_type_shows_its_own_settings() {
+        let shown = |t| settings_for(t);
+        assert!(shown("range").contains(&"step"));
+        assert!(shown("range").contains(&"prepend"));
+        assert!(!shown("range").contains(&"allow_custom"));
+        assert!(shown("checkbox").contains(&"allow_custom"));
+        assert!(shown("checkbox").contains(&"layout"));
+        assert!(shown("text").contains(&"prepend"));
+        assert!(!shown("text").contains(&"min"));
+        assert!(shown("flexible_content").contains(&"button_label"));
+        assert!(shown("clone").contains(&"display"));
     }
 
     #[test]
