@@ -62,6 +62,7 @@ use crate::content::{
     default_term_ids, kses_data, sanitize_text_field, terms_by_term_id,
 };
 use crate::front::escape_like;
+use crate::hooks::Hooks;
 use crate::rest::{KsesLimiter, id_of};
 use crate::types::{Access, FieldLocation, Registry, ShowInMenu, TaxonomyDef};
 use crate::users::{Object, TaxonomyCaps, TermContext, UserCaps, can, map_meta_cap};
@@ -314,6 +315,7 @@ fn screen_resource(
             screen: screen.slug.clone(),
             kses,
             custom,
+            hooks: registry.hooks_handle(),
         },
     ));
     resource.fields = fields;
@@ -519,6 +521,8 @@ pub struct TermsData {
     kses: KsesLimiter,
     /// The field group fields the term's form shows, saved on the term as its meta.
     custom: Vec<LocationField>,
+    /// Where `mc_acf_update_value` runs on those fields; none runs no filter.
+    hooks: Option<Arc<Hooks>>,
 }
 
 /// The error Ignite shows on the form as "<label> is already taken.": a violation of the index
@@ -831,6 +835,7 @@ impl RuntimeData for TermsData {
             crate::seo::terms::save(db, term.term_id, &input).await?;
             location_fields::save_values(
                 db,
+                self.hooks.as_deref(),
                 &FieldLocation::Term(term.term_id),
                 &self.custom,
                 &input,
@@ -862,6 +867,7 @@ impl RuntimeData for TermsData {
             crate::seo::terms::save(db, term.term_id, &input).await?;
             location_fields::save_values(
                 db,
+                self.hooks.as_deref(),
                 &FieldLocation::Term(term.term_id),
                 &self.custom,
                 &input,

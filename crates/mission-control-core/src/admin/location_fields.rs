@@ -16,6 +16,8 @@ use orbit_orm::{Database, Error};
 use serde_json::Value;
 
 use crate::content::MetaError;
+use crate::hooks::Hooks;
+use crate::types::field_methods::update_filter;
 use crate::types::field_storage::{FieldLocation, load_field, save_field, storage_rows};
 use crate::types::resource::custom_field_name;
 use crate::types::{FieldDef, FieldGroupDef, FieldKindDef, Registry, Rule, ScreenContext};
@@ -189,6 +191,7 @@ pub async fn load_values(
 /// The database's error.
 pub async fn save_values(
     db: &Database,
+    hooks: Option<&Hooks>,
     location: &FieldLocation,
     fields: &[LocationField],
     input: &Row,
@@ -204,7 +207,10 @@ pub async fn save_values(
         } else {
             value
         };
-        save_field(db, location, &field.def, "", value)
+        // `mc_acf_update_value` runs on each value the user, term and options screens save, as
+        // on a post, before the value is stored.
+        let value = update_filter(hooks, &field.def, location, value.clone()).await;
+        save_field(db, location, &field.def, "", &value)
             .await
             .map_err(meta_error)?;
     }

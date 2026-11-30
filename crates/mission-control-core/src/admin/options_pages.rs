@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::location_fields::{self, LocationField};
 use super::navigation;
 use super::{ScreenCaps, stay_on_edit};
+use crate::hooks::Hooks;
 use crate::types::{FieldLocation, OptionsPageDef, Registry, ScreenContext};
 
 /// The record id of the page: the only one it has.
@@ -27,6 +28,8 @@ const PAGE_KEY: &str = "options_page";
 /// The data of one options page screen: its fields, read and saved on the options page.
 pub struct OptionsPageData {
     fields: Vec<LocationField>,
+    /// Where `mc_acf_update_value` runs on the options page's values; none runs no filter.
+    hooks: Option<Arc<Hooks>>,
 }
 
 impl OptionsPageData {
@@ -65,7 +68,14 @@ impl RuntimeData for OptionsPageData {
             if id != PAGE_ID {
                 return Err(Error::NotFound { table: "options" });
             }
-            location_fields::save_values(db, &FieldLocation::Option, &self.fields, &input).await?;
+            location_fields::save_values(
+                db,
+                self.hooks.as_deref(),
+                &FieldLocation::Option,
+                &self.fields,
+                &input,
+            )
+            .await?;
             self.row(db).await
         })
     }
@@ -91,7 +101,10 @@ pub fn options_page_resource(def: &OptionsPageDef, registry: &Registry) -> Runti
         def.slug.clone(),
         def.title.clone(),
         def.menu_title.clone(),
-        OptionsPageData { fields: custom },
+        OptionsPageData {
+            fields: custom,
+            hooks: registry.hooks_handle(),
+        },
     ));
     resource.fields = fields;
     resource.hide_default_delete_when =

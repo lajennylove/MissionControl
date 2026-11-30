@@ -211,7 +211,7 @@ async fn an_options_form_save_stores_each_field_as_an_option() {
         [(fields[0].field.clone(), json!("Rocket fan"))]
             .into_iter()
             .collect();
-    save_values(db, &FieldLocation::Option, &fields, &input)
+    save_values(db, None, &FieldLocation::Option, &fields, &input)
         .await
         .unwrap();
 

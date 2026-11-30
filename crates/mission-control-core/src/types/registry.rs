@@ -475,6 +475,11 @@ impl Registry {
         self.hooks.as_deref()
     }
 
+    /// The same hooks as a shared handle, for a screen that runs them after it is built.
+    pub(crate) fn hooks_handle(&self) -> Option<Arc<Hooks>> {
+        self.hooks.clone()
+    }
+
     /// The REST post type registry this registry feeds.
     pub fn post_types(&self) -> &Arc<PostTypes> {
         &self.post_types

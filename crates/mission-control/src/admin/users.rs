@@ -497,7 +497,14 @@ impl McUsersData {
             })
             .cloned()
             .collect();
-        location_fields::save_values(db, &FieldLocation::User(id), &applying, input).await
+        location_fields::save_values(
+            db,
+            self.hooks.as_deref(),
+            &FieldLocation::User(id),
+            &applying,
+            input,
+        )
+        .await
     }
 
     /// Stores the form's first and last names and website for user `id`.
