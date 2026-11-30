@@ -1064,6 +1064,51 @@ pub async fn google_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// llms.txt
+
+/// The fields of the llms.txt screen: the text to serve (empty for the default) and what is
+/// served now.
+pub fn llms_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "text",
+            "The text of /llms.txt (leave empty for the default: the site's title, tagline and posts)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "preview",
+            "What /llms.txt serves now",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The llms.txt record: the saved text, and what the file serves now.
+pub async fn llms_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    row.insert(
+        "text".into(),
+        json!(crate::seo::llms::saved_text(db).await?),
+    );
+    row.insert(
+        "preview".into(),
+        json!(crate::seo::llms::llms_txt(db).await?),
+    );
+    Ok(())
+}
+
+/// Saves the llms.txt text (line breaks as `\n`; empty goes back to the default). A text file
+/// ends with a line break, so one is added when the field's trimmed text lacks it.
+pub async fn llms_save(db: &Database, input: &Row) -> Result<(), Error> {
+    let mut text = text(input, "text")
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    crate::seo::llms::save_text(db, &text).await
+}
+
+// ---------------------------------------------------------------------------------------------
 // AI SEO
 
 /// The option of the AI SEO screen: the provider, its model and address, and the last bulk run.

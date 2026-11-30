@@ -38,6 +38,7 @@ pub mod feeds;
 pub mod front;
 pub mod google;
 pub mod internal_links;
+pub mod llms;
 pub mod local;
 pub mod meta;
 pub mod not_found;

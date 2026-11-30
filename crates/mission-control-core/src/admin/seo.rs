@@ -73,11 +73,13 @@ pub enum SeoScreen {
     Ai,
     /// Google: the Search Console report and the index check, over one connection.
     Google,
+    /// llms.txt: the text served at `/llms.txt`, and what it serves now.
+    Llms,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -94,6 +96,7 @@ impl SeoScreen {
         Self::PageSpeed,
         Self::Ai,
         Self::Google,
+        Self::Llms,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -121,6 +124,7 @@ impl SeoScreen {
             Self::PageSpeed => "seo-pagespeed",
             Self::Ai => "seo-ai",
             Self::Google => "seo-google",
+            Self::Llms => "seo-llms",
         }
     }
 
@@ -148,6 +152,7 @@ impl SeoScreen {
             Self::PageSpeed => "PageSpeed",
             Self::Ai => "AI SEO",
             Self::Google => "Google",
+            Self::Llms => "llms.txt",
         }
     }
 
@@ -165,6 +170,7 @@ impl SeoScreen {
             Self::PageSpeed => crate::seo::pagespeed::OPTION,
             Self::Ai => super::seo_more::AI_OPTION,
             Self::Google => super::seo_more::GOOGLE_OPTION,
+            Self::Llms => crate::seo::llms::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -282,6 +288,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::PageSpeed => super::seo_more::pagespeed_fields(),
         SeoScreen::Ai => super::seo_more::ai_fields(),
         SeoScreen::Google => super::seo_more::google_fields(),
+        SeoScreen::Llms => super::seo_more::llms_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -489,6 +496,7 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::Llms => vec![Section::make("llms.txt").schema(["text", "preview"])],
         SeoScreen::Google => vec![
             Section::make("Connection").schema(["client_id", "status", "connect"]),
             Section::make("Search Console").schema(["site_url", "days", "report_now", "pages"]),
@@ -738,6 +746,7 @@ impl SeoData {
                 super::seo_more::ai_read(db, &self.services.site_secret, &mut row).await?;
             }
             SeoScreen::Google => super::seo_more::google_read(db, &mut row).await?,
+            SeoScreen::Llms => super::seo_more::llms_read(db, &mut row).await?,
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -833,6 +842,9 @@ impl SeoData {
                 {
                     return Ok(Err(refusal));
                 }
+            }
+            SeoScreen::Llms => {
+                super::seo_more::llms_save(db, &input).await?;
             }
             SeoScreen::Google => {
                 if let Err(refusal) =
