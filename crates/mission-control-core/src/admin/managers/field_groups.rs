@@ -75,7 +75,7 @@ const F_PLACEHOLDER: &str = "placeholder";
 /// The settings key of the ACF type of a field whose kind is the closest one Ignite has.
 const F_ACF_TYPE: &str = "acf_type";
 /// The ACF types whose kind is the closest one Ignite has, so their name is kept in the settings.
-const MAPPED_TYPES: [&str; 7] = [
+const MAPPED_TYPES: [&str; 11] = [
     "range",
     "button_group",
     "oembed",
@@ -83,6 +83,10 @@ const MAPPED_TYPES: [&str; 7] = [
     "page_link",
     "google_map",
     "icon_picker",
+    "tab",
+    "accordion",
+    "message",
+    "separator",
 ];
 /// ACF's type-specific settings the editor shows, as the settings key and its label. A
 /// checkbox (`multiple`) is a boolean; the rest are text.
@@ -121,7 +125,7 @@ const COL_FIELDS: &str = "col_fields";
 const REPEATER: &str = "repeater";
 
 /// The field types the editor offers, with ACF's labels: design 5.3's phase 1.
-pub const PHASE_ONE_TYPES: [(&str, &str); 30] = [
+pub const PHASE_ONE_TYPES: [(&str, &str); 34] = [
     ("text", "Text"),
     ("textarea", "Text Area"),
     ("number", "Number"),
@@ -153,6 +157,11 @@ pub const PHASE_ONE_TYPES: [(&str, &str); 30] = [
     ("page_link", "Page Link"),
     ("google_map", "Google Map"),
     ("icon_picker", "Icon Picker"),
+    // ACF's layout-only types: a place in the group that stores nothing.
+    ("tab", "Tab"),
+    ("accordion", "Accordion"),
+    ("message", "Message"),
+    ("separator", "Separator"),
     // Ignite 0.6.8's `Repeater` kind: rows of sub-fields, stored as a JSON list of rows.
     ("repeater", "Repeater"),
 ];
@@ -460,7 +469,8 @@ fn kind_of(field_type: &str, choices: Vec<(String, String)>) -> Option<FieldKind
         "range" => FieldKindDef::Number,
         "button_group" => FieldKindDef::Radio(choices),
         "oembed" => FieldKindDef::Url,
-        "time_picker" | "google_map" | "icon_picker" => FieldKindDef::Text,
+        "time_picker" | "google_map" | "icon_picker" | "tab" | "accordion" | "message"
+        | "separator" => FieldKindDef::Text,
         "page_link" => FieldKindDef::PostObject,
         // Its sub-fields are set by `FieldDef::with_sub_fields`.
         REPEATER => FieldKindDef::Repeater(Vec::new()),

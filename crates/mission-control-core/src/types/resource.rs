@@ -760,6 +760,10 @@ pub fn post_type_resource_with_access(
                     group.key
                 );
             };
+            if def.is_layout_only() {
+                // A tab, accordion, message or separator stores nothing and is no field to edit.
+                continue;
+            }
             match def.kind {
                 FieldKindDef::Clone(_) => {
                     skip("a clone field's values are stored as its cloned fields, not yet mapped");

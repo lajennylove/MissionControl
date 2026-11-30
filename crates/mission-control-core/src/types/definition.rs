@@ -2258,6 +2258,15 @@ pub struct FieldDef {
 }
 
 impl FieldDef {
+    /// Whether the field is one of ACF's layout-only types (tab, accordion, message, separator):
+    /// a place in the group that stores nothing, so the post screen and the save leave it out.
+    pub fn is_layout_only(&self) -> bool {
+        matches!(
+            self.settings.get("acf_type").and_then(Value::as_str),
+            Some("tab" | "accordion" | "message" | "separator")
+        )
+    }
+
     /// A field with the given key, name, label and kind, and no other settings.
     pub fn new(key: &str, name: &str, label: &str, kind: FieldKindDef) -> Self {
         Self {
