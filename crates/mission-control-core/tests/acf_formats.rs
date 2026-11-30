@@ -436,6 +436,63 @@ async fn a_file_field_is_the_attachment_as_an_array_by_default_and_its_url_on_re
     assert!(url.ends_with("2026/11/guide.pdf"));
 }
 
+/// Gap 6: an image's array carries the keys ACF's attachment arrays do: `filesize`, `sizes` (each
+/// registered size's URL, width, height and orientation), `author` (the author's id as text) and
+/// `link` (the attachment's page, as WordPress's plain `?attachment_id=` link).
+#[tokio::test]
+async fn an_image_array_carries_filesize_sizes_author_and_link_as_acf_does() {
+    let test = database().await;
+    let db = test.db();
+    let author = setup(db).await;
+    let registry = Registry::default();
+    registry.register(post_type("rs_fmt")).unwrap();
+    register_fields(&registry, "rs_fmt");
+    let picture = attachment(db, author, "Rocket", "image/jpeg", "2026/11/rocket.jpg").await;
+    set_post_meta(
+        db,
+        picture.id,
+        "_wp_attachment_metadata",
+        &json!({
+            "width": 800,
+            "height": 600,
+            "file": "2026/11/rocket.jpg",
+            "filesize": 12345,
+            "sizes": {
+                "thumbnail": {
+                    "file": "rocket-150x150.jpg",
+                    "width": 150,
+                    "height": 150,
+                    "mime-type": "image/jpeg",
+                    "filesize": 900
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
+    set_post_meta(db, draft.id, "guide", &json!(picture.id)).await.unwrap();
+
+    let array = get_field::<Value>(db, &registry, draft.id, "guide")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(array["filesize"], json!(12345));
+    assert_eq!(array["author"], json!(author.to_string()));
+    assert!(
+        array["link"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("?attachment_id={}", picture.id)),
+        "{array}"
+    );
+    assert_eq!(array["sizes"]["thumbnail"]["width"], json!(150));
+    assert_eq!(array["sizes"]["thumbnail"]["height"], json!(150));
+    assert_eq!(array["sizes"]["thumbnail"]["orientation"], json!("landscape"));
+    assert!(array["sizes"]["thumbnail"]["url"].as_str().unwrap().ends_with("2026/11/rocket-150x150.jpg"));
+    assert_eq!(array["sizes"]["full"]["width"], json!(800));
+}
+
 #[tokio::test]
 async fn a_gallery_is_its_images_as_arrays_by_default_and_their_urls_on_request() {
     let test = database().await;
