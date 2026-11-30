@@ -685,6 +685,7 @@ pub(crate) fn escape_attr(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(c) = rest.chars().next() {
+        #[allow(clippy::collapsible_if)]
         if c == '&' {
             if let Some(len) = character_reference(rest) {
                 out.push_str(&rest[..len]);
