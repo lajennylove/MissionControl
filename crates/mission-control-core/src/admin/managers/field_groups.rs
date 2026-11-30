@@ -1254,6 +1254,77 @@ fn is_clone_path(path: &str) -> bool {
     path == F_CLONE || path.ends_with(&format!(".{F_CLONE}"))
 }
 
+/// A field group as ACF writes its JSON (the JSON sync's `acf-json/group_….json` and the export):
+/// its key, title, fields (each with its ACF type and settings), location rules, position, order,
+/// hide-on-screen items, active flag and description. The editor's own keys (its origin and
+/// lock notices, and its list columns) are left out.
+pub fn export_group_json(group: &FieldGroupDef) -> Value {
+    let mut row = FieldGroupsData::row_of(group);
+    for key in [
+        LOCKED,
+        LOCKED_NOTICE,
+        COL_TITLE,
+        COL_KEY,
+        COL_LOCATION,
+        COL_FIELDS,
+        COL_ORIGIN,
+    ] {
+        row.remove(key);
+    }
+    // ACF's location is a list of rule lists (or), each a list of rules (and), as the editor's
+    // rows nest them under `rules`.
+    let location: Vec<Vec<Value>> = group
+        .location
+        .iter()
+        .map(|rules| {
+            rules
+                .iter()
+                .map(|r| json!({"param": r.param.as_str(), "operator": r.operator.as_str(), "value": r.value}))
+                .collect()
+        })
+        .collect();
+    row.insert(LOCATION.into(), json!(location));
+    row.insert("active".into(), json!(group.active));
+    Value::Object(row)
+}
+
+/// The field group ACF's JSON describes, read as the editor reads its form: the key is required,
+/// the rest keeps ACF's rules (a field's type and settings, a location rule's values). An import
+/// of a group that the admin already holds is the editor's save, so it replaces that group.
+///
+/// # Errors
+///
+/// A message when the JSON is not a field group, or a field or rule in it is not valid.
+pub fn import_group_json(json: &Value) -> Result<FieldGroupDef, String> {
+    let Value::Object(map) = json else {
+        return Err("a field group is a JSON object".to_owned());
+    };
+    let key = map
+        .get(KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| "the field group has no key".to_owned())?;
+    let title = map.get(TITLE).and_then(Value::as_str).unwrap_or_default();
+    let base = FieldGroupDef::new(key, title);
+    // The editor reads each `or` as `{rules: [...]}`; ACF writes the rule lists directly.
+    let mut map = map.clone();
+    if let Some(Value::Array(groups)) = map.get(LOCATION).cloned()
+        && groups.iter().all(Value::is_array)
+    {
+        let editor: Vec<Value> = groups
+            .into_iter()
+            .map(|rules| json!({RULES: rules}))
+            .collect();
+        map.insert(LOCATION.into(), Value::Array(editor));
+    }
+    let mut group = FieldGroupsData::apply(base, &map).map_err(|e| format!("{e:?}"))?;
+    if let Some(active) = map.get("active").and_then(Value::as_bool) {
+        group.active = active;
+    }
+    Ok(group)
+}
+
 impl FieldGroupsData {
     /// The keys a clone can reuse: every field group in use, and each of its fields, labelled
     /// as ACF's select labels them.
