@@ -71,11 +71,13 @@ pub enum SeoScreen {
     PageSpeed,
     /// AI SEO: the provider, its key, and the bulk fill of titles and descriptions.
     Ai,
+    /// Google: the Search Console report and the index check, over one connection.
+    Google,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -91,6 +93,7 @@ impl SeoScreen {
         Self::BrokenLinks,
         Self::PageSpeed,
         Self::Ai,
+        Self::Google,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -117,6 +120,7 @@ impl SeoScreen {
             Self::BrokenLinks => "seo-broken-links",
             Self::PageSpeed => "seo-pagespeed",
             Self::Ai => "seo-ai",
+            Self::Google => "seo-google",
         }
     }
 
@@ -143,6 +147,7 @@ impl SeoScreen {
             Self::BrokenLinks => "Broken links",
             Self::PageSpeed => "PageSpeed",
             Self::Ai => "AI SEO",
+            Self::Google => "Google",
         }
     }
 
@@ -159,6 +164,7 @@ impl SeoScreen {
             Self::BrokenLinks => crate::seo::broken_links::OPTION,
             Self::PageSpeed => crate::seo::pagespeed::OPTION,
             Self::Ai => super::seo_more::AI_OPTION,
+            Self::Google => super::seo_more::GOOGLE_OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -275,6 +281,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::BrokenLinks => super::seo_more::broken_links_fields(),
         SeoScreen::PageSpeed => super::seo_more::pagespeed_fields(),
         SeoScreen::Ai => super::seo_more::ai_fields(),
+        SeoScreen::Google => super::seo_more::google_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -482,6 +489,11 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::Google => vec![
+            Section::make("Connection").schema(["client_id", "status", "connect"]),
+            Section::make("Search Console").schema(["site_url", "days", "report_now", "pages"]),
+            Section::make("Index status").schema(["inspect_url", "inspect", "verdict"]),
+        ],
         SeoScreen::Ai => vec![
             Section::make("Provider").schema(["provider", "model", "endpoint"]),
             Section::make("Key").schema(["api_key", "keys"]),
@@ -719,6 +731,7 @@ impl SeoData {
             SeoScreen::Ai => {
                 super::seo_more::ai_read(db, &self.services.site_secret, &mut row).await?;
             }
+            SeoScreen::Google => super::seo_more::google_read(db, &mut row).await?,
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -811,6 +824,13 @@ impl SeoData {
                 let shared = self.services.db.clone();
                 if let Err(refusal) =
                     super::seo_more::broken_links_save(db, shared.as_ref(), &input).await?
+                {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::Google => {
+                if let Err(refusal) =
+                    super::seo_more::google_save(db, &self.services, &input).await?
                 {
                     return Ok(Err(refusal));
                 }

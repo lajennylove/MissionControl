@@ -36,6 +36,7 @@ pub mod context;
 pub mod editor_check;
 pub mod feeds;
 pub mod front;
+pub mod google;
 pub mod internal_links;
 pub mod local;
 pub mod meta;

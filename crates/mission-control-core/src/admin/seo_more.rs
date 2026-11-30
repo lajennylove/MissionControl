@@ -815,6 +815,200 @@ pub async fn robots_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Google (Search Console and Analytics)
+
+/// The option of the Google screen: the Search Console property, the period, and the last runs.
+pub const GOOGLE_OPTION: &str = "mc_seo_google";
+
+/// The fields of the Google screen: the client id, the connection, the Search Console report and
+/// the index check.
+pub fn google_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "client_id",
+            "OAuth client ID (from Google Cloud)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "client_secret",
+            "OAuth client secret (entered here; sealed in the database, shown only by its last four)",
+            FieldKindDef::Text,
+        ),
+        field("status", "Connection", FieldKindDef::Text),
+        field(
+            "connect",
+            "Connect to Google now (saving with this box ticked gives the address to open)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "site_url",
+            "Search Console property (for example https://example.com/)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "days",
+            "Days of Search Console data (1 to 90)",
+            FieldKindDef::Number,
+        ),
+        field(
+            "report_now",
+            "Read the pages' clicks and impressions now",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "pages",
+            "Pages, most clicks first: clicks, impressions, CTR and position",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "inspect_url",
+            "Page to check in the index (its address)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "inspect",
+            "Check the page's index status now",
+            FieldKindDef::Checkbox,
+        ),
+        field("verdict", "Index status", FieldKindDef::Text),
+    ]
+}
+
+/// The Google record: the connection, the saved property and period, and the last reports.
+pub async fn google_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let stored = match get_option(db, GOOGLE_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    let client_id = match get_option(db, crate::seo::google::CLIENT_ID_OPTION).await {
+        Ok(Some(serde_json::Value::String(s))) => s,
+        _ => String::new(),
+    };
+    let status = if crate::seo::google::connected(db).await? {
+        "Connected to Google.".to_owned()
+    } else {
+        "Not connected.".to_owned()
+    };
+    let secret_saved = matches!(
+        get_option(db, crate::seo::google::CLIENT_SECRET_OPTION).await,
+        Ok(Some(Value::String(saved))) if !saved.is_empty()
+    );
+    row.insert("client_id".into(), json!(client_id));
+    row.insert(
+        "client_secret".into(),
+        json!(if secret_saved {
+            "client secret saved"
+        } else {
+            ""
+        }),
+    );
+    row.insert("status".into(), json!(status));
+    row.insert("connect".into(), json!(false));
+    row.insert("site_url".into(), json!(ai_setting(&stored, "site_url")));
+    row.insert(
+        "days".into(),
+        json!(
+            stored
+                .get("days")
+                .and_then(Value::as_i64)
+                .unwrap_or(28)
+                .to_string()
+        ),
+    );
+    row.insert("report_now".into(), json!(false));
+    row.insert("pages".into(), json!(ai_setting(&stored, "pages")));
+    row.insert(
+        "inspect_url".into(),
+        json!(ai_setting(&stored, "inspect_url")),
+    );
+    row.insert("inspect".into(), json!(false));
+    row.insert("verdict".into(), json!(ai_setting(&stored, "verdict")));
+    Ok(())
+}
+
+/// Saves the Google record: the client id, the property and period, and the connect, report and
+/// index-check actions when they are asked for.
+pub async fn google_save(
+    db: &Database,
+    services: &SeoServices,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let mut stored = match get_option(db, GOOGLE_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    if let Some(id) = text(input, "client_id") {
+        set_option(db, crate::seo::google::CLIENT_ID_OPTION, &json!(id))
+            .await
+            .map_err(meta_error)?;
+    }
+    if let Some(site) = text(input, "site_url") {
+        if !site.is_empty()
+            && !(site.starts_with("https://")
+                || site.starts_with("http://")
+                || site.starts_with("sc-domain:"))
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "site_url",
+                "The property is an address (https://example.com/) or sc-domain:example.com.",
+            )])));
+        }
+        stored["site_url"] = json!(site);
+    }
+    let days = number(input, "days").unwrap_or(28).clamp(1, 90);
+    stored["days"] = json!(days);
+    if let Some(secret) = text(input, "client_secret").filter(|s| !s.is_empty())
+        && let Err(message) =
+            crate::seo::google::save_client_secret(db, &secret, &services.site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "client_secret",
+            message,
+        )])));
+    }
+    let config = crate::seo::google::config(db, &services.site_secret).await?;
+    if flag(input, "connect").unwrap_or(false) {
+        let redirect = crate::seo::google::redirect_uri(db, &services.admin_path).await?;
+        let begun = crate::seo::google::begin(db, &redirect).await?;
+        stored["connect_url"] = json!(begun.url);
+    }
+    let site = ai_setting(&stored, "site_url");
+    if flag(input, "report_now").unwrap_or(false) {
+        stored["pages"] = match crate::seo::google::search_pages(db, &config, &site, days).await {
+            Ok(rows) => json!(
+                rows.iter()
+                    .take(50)
+                    .map(|r| format!(
+                        "{}: {} clicks, {} impressions, CTR {:.1}%, position {:.1}",
+                        r.page,
+                        r.clicks,
+                        r.impressions,
+                        r.ctr * 100.0,
+                        r.position
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            Err(message) => json!(message),
+        };
+    }
+    if flag(input, "inspect").unwrap_or(false) {
+        let page = ai_setting(&stored, "inspect_url");
+        stored["verdict"] = json!(
+            match crate::seo::google::index_status(db, &config, &site, &page).await {
+                Ok(verdict) => verdict,
+                Err(message) => message,
+            }
+        );
+        stored["inspect_url"] = json!(page);
+    }
+    set_option(db, GOOGLE_OPTION, &stored)
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // AI SEO
 
 /// The option of the AI SEO screen: the provider, its model and address, and the last bulk run.

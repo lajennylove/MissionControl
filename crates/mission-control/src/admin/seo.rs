@@ -45,7 +45,7 @@ const RANK: isize = -24;
 pub(super) fn routes() -> Vec<Route> {
     // The same path and method as the preview, so they need their own ranks; each guard
     // forwards the other's action.
-    let mut routes = rocket::routes![schema_preview];
+    let mut routes = rocket::routes![schema_preview, google_callback];
     for route in &mut routes {
         route.rank = RANK;
     }
@@ -160,6 +160,61 @@ async fn schema_preview(
             log::error!("Could not preview the schemas ({SCHEMAS_META}): {e}");
             Err(failed())
         }
+    }
+}
+
+/// `GET seo-google/callback?code=&state=`: Google sends the admin back here with the code of the
+/// connection. The state must be the one the screen started, and the admin must be signed in.
+#[rocket::get("/seo-google/callback?<code>&<state>")]
+async fn google_callback(
+    user: Option<AdminUser>,
+    app: App,
+    code: Option<&str>,
+    state: Option<&str>,
+) -> (Status, String) {
+    if user.is_none() {
+        return (
+            Status::Unauthorized,
+            "Sign in to connect Google.".to_owned(),
+        );
+    }
+    let (Some(code), Some(state)) = (code, state) else {
+        return (
+            Status::BadRequest,
+            "Google did not send a code and a state.".to_owned(),
+        );
+    };
+    let db = &*app.db;
+    let site_secret = std::env::var("IGNITE_SECRET_KEY").unwrap_or_default();
+    let config = match mission_control_core::seo::google::config(db, &site_secret).await {
+        Ok(config) => config,
+        Err(e) => {
+            log::error!("The Google settings could not be read: {e}");
+            return (
+                Status::InternalServerError,
+                "The connection failed.".to_owned(),
+            );
+        }
+    };
+    let redirect =
+        match mission_control_core::seo::google::redirect_uri(db, &format!("/{ADMIN_SEGMENT}"))
+            .await
+        {
+            Ok(redirect) => redirect,
+            Err(e) => {
+                log::error!("The Google callback address could not be read: {e}");
+                return (
+                    Status::InternalServerError,
+                    "The connection failed.".to_owned(),
+                );
+            }
+        };
+    match mission_control_core::seo::google::finish(db, &config, code, state, &redirect).await {
+        Ok(()) => (
+            Status::Ok,
+            "Google is connected. You can close this page.".to_owned(),
+        ),
+        Err(message) => (Status::BadRequest, message),
     }
 }
 
