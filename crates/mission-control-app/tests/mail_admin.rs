@@ -201,6 +201,29 @@ fn the_mail_tables_scroll_in_their_own_box_so_the_page_never_does() {
 }
 
 #[test]
+fn the_mail_page_has_one_h1_and_its_sections_are_h2() {
+    run("mail_headings", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            for path in ["/mc-admin/mail", "/mc-admin/mail?view=setup"] {
+                let (status, html) = get(&client, path).await;
+                assert_eq!(status, Status::Ok, "{theme}: {path}");
+                let headings = html.matches("<h1").count();
+                assert_eq!(headings, 1, "{theme}: {path}: one h1, the page heading");
+                let mail = &html[html.find("<div class=\"mc-mail\"").expect("the Mail page")..];
+                assert!(
+                    !mail.contains("<h1"),
+                    "{theme}: {path}: no h1 in the Mail sections"
+                );
+                assert!(mail.contains("<h2"), "{theme}: {path}: the sections are h2");
+            }
+        }
+    });
+}
+
+#[test]
 fn a_test_email_with_no_transport_is_refused_and_logged() {
     run("mail_test", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;

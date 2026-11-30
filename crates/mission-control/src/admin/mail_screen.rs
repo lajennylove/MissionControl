@@ -740,8 +740,8 @@ fn tab_items(view: &str) -> Vec<(String, String, bool)> {
     .collect()
 }
 
-/// The Mail page for `view`, with the notice (if any) and the form token: a heading, the tabs,
-/// then the view's section.
+/// The Mail page for `view`, with the notice (if any) and the form token: a note, the tabs,
+/// then the view's section. The page heading is the admin's (one h1 on the page).
 pub(crate) async fn fragment(
     db: &Database,
     view: &str,
@@ -769,7 +769,7 @@ pub(crate) async fn fragment(
         MAIL_STYLE.to_owned()
     };
     format!(
-        "<div class=\"mc-mail\">{style}<h1>Mail</h1>{}{}{notice}{body}</div>",
+        "<div class=\"mc-mail\">{style}{}{}{notice}{body}</div>",
         look.note("Choose how mail is sent, check the transport, and read the log."),
         look.tabs(&tab_items(view)),
     )
