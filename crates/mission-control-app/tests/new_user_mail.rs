@@ -20,6 +20,9 @@ use serde_json::json;
 
 type Sent = Arc<Mutex<Vec<MailMessage>>>;
 
+/// The password the administrator types for the new user. No mail may contain it.
+const PASSWORD: &str = "a new password 1";
+
 /// A fake mail transport: keeps each message and answers with an id, as a mail plugin does.
 fn recording_transport(client: &Client) -> Sent {
     let hooks = Arc::clone(
@@ -52,7 +55,7 @@ fn fields<'a>(csrf: &'a str, name: &'a str, email: &'a str) -> Vec<(&'a str, &'a
         ("first_name", "Eddie"),
         ("last_name", "Editor"),
         ("url", ""),
-        ("password", "a new password 1"),
+        ("password", PASSWORD),
         ("role", "editor"),
     ]
 }
@@ -85,6 +88,21 @@ fn creating_a_user_mails_the_administrator_and_the_new_user_a_reset_link() {
 
         let mails = std::mem::take(&mut *sent.lock().unwrap());
         assert_eq!(mails.len(), 2, "{mails:?}");
+
+        // No mail carries the password the administrator typed, as WordPress's mail never does:
+        // not the subject, the text or the HTML of any of them.
+        for mail in &mails {
+            let body = format!(
+                "{} {} {}",
+                mail.subject,
+                mail.text.clone().unwrap_or_default(),
+                mail.html.clone().unwrap_or_default()
+            );
+            assert!(
+                !body.contains(PASSWORD),
+                "the password is in a mail: {body}"
+            );
+        }
 
         // The administrator is told a user was created (WordPress's admin notice).
         let to_admin = &mails[0];
