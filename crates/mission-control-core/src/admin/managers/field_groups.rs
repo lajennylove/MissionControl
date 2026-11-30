@@ -125,7 +125,7 @@ const COL_FIELDS: &str = "col_fields";
 const REPEATER: &str = "repeater";
 
 /// The field types the editor offers, with ACF's labels: design 5.3's phase 1.
-pub const PHASE_ONE_TYPES: [(&str, &str); 34] = [
+pub const PHASE_ONE_TYPES: [(&str, &str); 35] = [
     ("text", "Text"),
     ("textarea", "Text Area"),
     ("number", "Number"),
@@ -162,6 +162,8 @@ pub const PHASE_ONE_TYPES: [(&str, &str); 34] = [
     ("accordion", "Accordion"),
     ("message", "Message"),
     ("separator", "Separator"),
+    // A group: its sub-fields are rows of the same settings (one level, as a Repeater's).
+    ("group", "Group"),
     // Ignite 0.6.8's `Repeater` kind: rows of sub-fields, stored as a JSON list of rows.
     ("repeater", "Repeater"),
 ];
@@ -266,7 +268,7 @@ pub fn field_groups_resource(managers: Managers) -> RuntimeResource {
     let mut field_row = row_settings(pairs(&PHASE_ONE_TYPES));
     field_row.push(field(
         F_SUB_FIELDS,
-        "Sub Fields (for a Repeater)",
+        "Sub Fields (for a Repeater or a Group)",
         FieldKindDef::Repeater(row_settings(sub_types)),
         false,
     ));
@@ -466,6 +468,8 @@ fn kind_of(field_type: &str, choices: Vec<(String, String)>) -> Option<FieldKind
         "taxonomy" => FieldKindDef::Taxonomy,
         "user" => FieldKindDef::User,
         "gallery" => FieldKindDef::Gallery,
+        // Its sub-fields are set by `FieldDef::with_sub_fields`, as a Repeater's are.
+        "group" => FieldKindDef::Group(Vec::new()),
         "range" => FieldKindDef::Number,
         "button_group" => FieldKindDef::Radio(choices),
         "oembed" => FieldKindDef::Url,
@@ -797,14 +801,14 @@ fn field_of(
         }
         _ => Vec::new(),
     };
-    if field_type == REPEATER {
+    if field_type == REPEATER || field_type == "group" {
         let mut subs = Vec::with_capacity(sub_rows.len());
         for (index, sub) in sub_rows.iter().enumerate() {
             let empty = Map::new();
             let sub = sub.as_object().unwrap_or(&empty);
             if sub.get(F_TYPE).and_then(Value::as_str) == Some(REPEATER) {
                 return Err(format!(
-                    "sub field {}: a Repeater inside a Repeater is not offered yet.",
+                    "sub field {}: a Repeater inside a Repeater or a Group is not offered yet.",
                     index + 1
                 ));
             }
@@ -815,7 +819,7 @@ fn field_of(
         }
         field = field.with_sub_fields(subs);
     } else if !sub_rows.is_empty() {
-        return Err("sub fields are only for a Repeater field.".to_owned());
+        return Err("sub fields are only for a Repeater or a Group field.".to_owned());
     }
     field.required = matches!(row.get(F_REQUIRED), Some(Value::Bool(true)));
     field.instructions = get(F_INSTRUCTIONS);
