@@ -354,6 +354,11 @@ impl ArchiveRules {
         !self.without_archive.iter().any(|t| t == post_type)
     }
 
+    /// Whether `post_type` is registered with an archive, which is served even when empty.
+    fn is_archived(&self, post_type: &str) -> bool {
+        self.with_archive.iter().any(|(t, _)| t == post_type)
+    }
+
     /// The type whose archive path is `path`.
     fn type_at(&self, path: &str) -> Option<&str> {
         self.with_archive
@@ -1552,9 +1557,12 @@ impl Router<'_> {
             return Ok(resolved);
         }
         if let Some(post_type) = vars.post_type.as_deref().filter(|t| *t != "post") {
+            // A registered type with an archive is served empty when it has no posts, as
+            // WordPress serves it. A type the registry does not know lists only when it has posts.
             if !is_custom_type(post_type)
                 || !self.archives.allows(post_type)
-                || !Post::of_type(post_type).exists(self.db).await?
+                || (!self.archives.is_archived(post_type)
+                    && !Post::of_type(post_type).exists(self.db).await?)
             {
                 return Ok(Resolved::NotFound);
             }
