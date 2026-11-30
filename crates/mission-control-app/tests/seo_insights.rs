@@ -1,55 +1,20 @@
 //! SEOPress Insights (SEOPress PRO feature 22, task MC-T22). The keyword rank tracker: up to 50
 //! keywords per site, checked daily in one of 52 Google locations against a rank provider's
 //! endpoint, the position of the site kept per check, and the latest positions exported as CSV.
-//! The provider is a fake server here. The Insights screens are gated by the PRO licence (feature
-//! 25): while it is not valid, nothing is checked and nothing is saved.
+//! The provider is a fake server here. Insights needs no licence: every screen and every job runs
+//! for everyone, and nothing in Mission Control is licence-gated (the owner's decision).
 
 mod admin_support;
 mod seo_support;
 
 use std::sync::{Arc, Mutex};
 
-use chrono::NaiveDate;
 use mission_control_core::hooks::{DEFAULT_PRIORITY, Hooks, Owner};
 use mission_control_core::mail::MAIL_TRANSPORT;
 use mission_control_core::seo::insights::{self, Settings};
-use mission_control_core::seo::licence::{self, LicenceStatus};
 use seo_support::{Site, fake_server};
 
 const SECRET: &str = "test-only-site-secret";
-const SITE: &str = "https://example.test";
-
-fn day(y: i32, m: u32, d: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, d).expect("a date")
-}
-
-/// Saves a valid licence through a fake licence server, so the gate is open.
-async fn unlock(site: &Site) {
-    let db = site.db();
-    licence::save_key(db, "PRO-test-key-1234", SECRET)
-        .await
-        .unwrap();
-    let (base, _) = fake_server(|_| {
-        (
-            200,
-            r#"{"status":"valid","expires_on":"2030-01-01"}"#.to_owned(),
-        )
-    });
-    licence::save_settings(
-        db,
-        &licence::Settings {
-            endpoint: format!("{base}/check"),
-            ..licence::Settings::default()
-        },
-    )
-    .await
-    .unwrap();
-    let status = licence::check(db, SECRET, SITE, day(2026, 11, 29))
-        .await
-        .unwrap()
-        .status;
-    assert_eq!(status, Some(LicenceStatus::Valid));
-}
 
 /// A rank provider that ranks `example.test/page` second for "alpha" and not at all for "beta".
 fn rank_provider() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -83,7 +48,6 @@ fn settings_for(endpoint: String) -> Settings {
 async fn a_daily_run_stores_each_keywords_position_and_the_csv_lists_it() {
     let site = Site::new().await;
     let db = site.db();
-    unlock(&site).await;
     let (base, seen) = rank_provider();
     insights::save_settings(db, &settings_for(format!("{base}/rank")))
         .await
@@ -92,7 +56,7 @@ async fn a_daily_run_stores_each_keywords_position_and_the_csv_lists_it() {
         .await
         .unwrap();
 
-    let run = insights::run_daily(db, SECRET, day(2026, 11, 29))
+    let run = insights::run_daily(db, SECRET)
         .await
         .unwrap()
         .expect("the tracker is configured and unlocked");
@@ -125,7 +89,8 @@ async fn a_daily_run_stores_each_keywords_position_and_the_csv_lists_it() {
 }
 
 #[rocket::async_test]
-async fn nothing_is_checked_while_the_licence_is_not_valid() {
+async fn insights_runs_with_no_licence_at_all() {
+    // No licence is saved anywhere in this site: the scheduled run and the manual run both work.
     let site = Site::new().await;
     let db = site.db();
     let (base, seen) = rank_provider();
@@ -136,31 +101,22 @@ async fn nothing_is_checked_while_the_licence_is_not_valid() {
         .await
         .unwrap();
     assert!(
-        insights::run_daily(db, SECRET, day(2026, 11, 29))
-            .await
-            .unwrap()
-            .is_none(),
-        "locked: no run"
+        insights::run_daily(db, SECRET).await.unwrap().is_some(),
+        "the scheduled run needs no licence"
     );
     assert!(
-        insights::run_ranks(db, SECRET, day(2026, 11, 29))
-            .await
-            .is_err()
+        insights::run_ranks(db, SECRET).await.is_ok(),
+        "the manual run needs no licence"
     );
-    assert!(seen.lock().unwrap().is_empty(), "no request is sent");
+    assert_eq!(seen.lock().unwrap().len(), 4, "two keywords, two runs");
 }
 
 #[rocket::async_test]
 async fn a_run_needs_a_domain_keywords_an_endpoint_and_a_key() {
     let site = Site::new().await;
     let db = site.db();
-    unlock(&site).await;
-    let today = day(2026, 11, 29);
     assert!(
-        insights::run_daily(db, SECRET, today)
-            .await
-            .unwrap()
-            .is_none(),
+        insights::run_daily(db, SECRET).await.unwrap().is_none(),
         "nothing set"
     );
     let (base, _) = rank_provider();
@@ -168,21 +124,13 @@ async fn a_run_needs_a_domain_keywords_an_endpoint_and_a_key() {
         .await
         .unwrap();
     assert!(
-        insights::run_daily(db, SECRET, today)
-            .await
-            .unwrap()
-            .is_none(),
+        insights::run_daily(db, SECRET).await.unwrap().is_none(),
         "no key saved yet"
     );
     insights::save_key(db, "rank", "rank-key-1234", SECRET)
         .await
         .unwrap();
-    assert!(
-        insights::run_daily(db, SECRET, today)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(insights::run_daily(db, SECRET).await.unwrap().is_some());
 }
 
 #[rocket::async_test]
@@ -215,21 +163,12 @@ async fn the_provider_key_is_sealed_and_a_bad_answer_is_refused() {
     insights::save_settings(db, &settings_for(format!("{bad}/rank")))
         .await
         .unwrap();
-    unlock(&site).await;
-    assert!(
-        insights::run_ranks(db, SECRET, day(2026, 11, 29))
-            .await
-            .is_err()
-    );
+    assert!(insights::run_ranks(db, SECRET).await.is_err());
     let (refused, _) = fake_server(|_| (500, r#"{"error":"quota"}"#.to_owned()));
     insights::save_settings(db, &settings_for(format!("{refused}/rank")))
         .await
         .unwrap();
-    assert!(
-        insights::run_ranks(db, SECRET, day(2026, 11, 29))
-            .await
-            .is_err()
-    );
+    assert!(insights::run_ranks(db, SECRET).await.is_err());
 }
 
 #[test]
@@ -274,7 +213,7 @@ fn a_position_is_the_first_result_on_the_domain_or_its_subdomains() {
 }
 
 #[test]
-fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
+fn the_insights_screen_works_without_a_licence_and_saves() {
     use admin_support::{choose_theme, get as admin_get, post, run, sign_in, token, user};
     use rocket::http::Status;
 
@@ -310,10 +249,13 @@ fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
                     "{theme}: {name}"
                 );
             }
-            assert!(html.contains("locked"), "{theme}: the locked notice");
+            assert!(
+                !html.contains("features are locked"),
+                "{theme}: no lock notice"
+            );
         }
         let csrf = token(&client).await;
-        let locked = post(
+        let saved = post(
             &client,
             "/mc-admin/seo-insights/1",
             &[
@@ -323,10 +265,10 @@ fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
             ],
         )
         .await;
-        assert_ne!(
-            locked.status(),
+        assert_eq!(
+            saved.status(),
             Status::SeeOther,
-            "a locked screen saves nothing"
+            "the screen saves with no licence"
         );
     });
 }
@@ -335,7 +277,6 @@ fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
 async fn competitors_are_ranked_from_the_same_results() {
     let site = Site::new().await;
     let db = site.db();
-    unlock(&site).await;
     let (base, seen) = rank_provider();
     let mut settings = settings_for(format!("{base}/rank"));
     settings.competitors = vec!["other.test".to_owned(), "absent.test".to_owned()];
@@ -343,7 +284,7 @@ async fn competitors_are_ranked_from_the_same_results() {
     insights::save_key(db, "rank", "rank-key-1234", SECRET)
         .await
         .unwrap();
-    insights::run_daily(db, SECRET, day(2026, 11, 29))
+    insights::run_daily(db, SECRET)
         .await
         .unwrap()
         .expect("configured and unlocked");
@@ -371,7 +312,6 @@ async fn competitors_are_ranked_from_the_same_results() {
 async fn backlinks_are_checked_weekly_with_their_own_key() {
     let site = Site::new().await;
     let db = site.db();
-    unlock(&site).await;
     let (base, seen) = fake_server(|_| {
         (
             200,
@@ -384,7 +324,7 @@ async fn backlinks_are_checked_weekly_with_their_own_key() {
     insights::save_key(db, "backlinks", "bl-key-5678", SECRET)
         .await
         .unwrap();
-    let check = insights::run_weekly(db, SECRET, day(2026, 11, 29))
+    let check = insights::run_weekly(db, SECRET)
         .await
         .unwrap()
         .expect("configured and unlocked");
@@ -411,7 +351,7 @@ async fn backlinks_are_checked_weekly_with_their_own_key() {
 }
 
 #[rocket::async_test]
-async fn the_weekly_backlink_check_is_gated_and_refuses_a_bad_answer() {
+async fn the_weekly_backlink_check_refuses_a_bad_answer() {
     let site = Site::new().await;
     let db = site.db();
     let (base, seen) = fake_server(|_| (200, r#"{"backlinks":1}"#.to_owned()));
@@ -422,19 +362,13 @@ async fn the_weekly_backlink_check_is_gated_and_refuses_a_bad_answer() {
         .await
         .unwrap();
     assert!(
-        insights::run_weekly(db, SECRET, day(2026, 11, 29))
-            .await
-            .unwrap()
-            .is_none(),
-        "locked: no check"
-    );
-    assert!(seen.lock().unwrap().is_empty());
-    unlock(&site).await;
-    assert!(
-        insights::run_weekly(db, SECRET, day(2026, 11, 29))
-            .await
-            .is_err(),
+        insights::run_weekly(db, SECRET).await.is_err(),
         "an answer without referring domains is refused"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the check is sent with no licence"
     );
 }
 
@@ -453,7 +387,6 @@ fn competitors_are_domains_and_at_most_ten() {
 async fn google_trends_are_read_per_keyword_with_their_key() {
     let site = Site::new().await;
     let db = site.db();
-    unlock(&site).await;
     let (base, seen) = fake_server(|_| {
         (
             200,
@@ -467,7 +400,7 @@ async fn google_trends_are_read_per_keyword_with_their_key() {
     insights::save_key(db, "trends", "tr-key-9999", SECRET)
         .await
         .unwrap();
-    let stored = insights::run_trends_daily(db, SECRET, day(2026, 11, 29))
+    let stored = insights::run_trends_daily(db, SECRET)
         .await
         .unwrap()
         .expect("configured and unlocked");
@@ -492,24 +425,8 @@ async fn google_trends_are_read_per_keyword_with_their_key() {
     );
 }
 
-#[rocket::async_test]
-async fn trends_are_not_read_while_the_licence_is_not_valid() {
-    let site = Site::new().await;
-    let db = site.db();
-    let (base, seen) = fake_server(|_| (200, r#"{"points":[]}"#.to_owned()));
-    let mut settings = settings_for(String::new());
-    settings.trends_endpoint = format!("{base}/trends");
-    insights::save_settings(db, &settings).await.unwrap();
-    insights::save_key(db, "trends", "tr-key-9999", SECRET)
-        .await
-        .unwrap();
-    assert!(
-        insights::run_trends_daily(db, SECRET, day(2026, 11, 29))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(seen.lock().unwrap().is_empty());
+#[test]
+fn a_trend_series_without_values_is_refused() {
     assert!(insights::parse_trends(r#"{"points":[{"date":"2026-11-01"}]}"#).is_err());
 }
 
@@ -541,8 +458,6 @@ fn fake_transport() -> (Arc<Hooks>, Sent) {
 async fn a_drop_in_a_rank_is_reported_and_sent_by_mail_and_slack() {
     let site = Site::new().await;
     let db = site.db();
-    unlock(&site).await;
-    let today = day(2026, 11, 29);
     let (base, _) = rank_provider();
     insights::save_settings(db, &settings_for(format!("{base}/rank")))
         .await
@@ -550,10 +465,7 @@ async fn a_drop_in_a_rank_is_reported_and_sent_by_mail_and_slack() {
     insights::save_key(db, "rank", "rank-key-1234", SECRET)
         .await
         .unwrap();
-    let first = insights::run_daily(db, SECRET, today)
-        .await
-        .unwrap()
-        .unwrap();
+    let first = insights::run_daily(db, SECRET).await.unwrap().unwrap();
     assert!(first.drops.is_empty(), "nothing to compare with yet");
 
     // The second check: alpha has fallen from second to ninth.
@@ -571,10 +483,7 @@ async fn a_drop_in_a_rank_is_reported_and_sent_by_mail_and_slack() {
     let mut settings = settings_for(format!("{fallen_base}/rank"));
     settings.alert_email = "ops@example.test".to_owned();
     insights::save_settings(db, &settings).await.unwrap();
-    let second = insights::run_daily(db, SECRET, today)
-        .await
-        .unwrap()
-        .unwrap();
+    let second = insights::run_daily(db, SECRET).await.unwrap().unwrap();
     assert_eq!(second.drops.len(), 1, "{:?}", second.drops);
     assert!(
         second.drops[0].contains("alpha") && second.drops[0].contains("from 2 to 9"),
