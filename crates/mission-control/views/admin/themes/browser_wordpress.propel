@@ -1,7 +1,8 @@
 {{-- The Themes screen's theme browser in the WordPress admin theme: wp-admin's `themes.php` grid (`.theme-browser`, `.themes`, one `.theme` card each with its screenshot, "Theme Details", author, name and actions), the Theme Details dialog (`.theme-overlay`, opened by its `#theme-details-{slug}` link with the CSS `:target`, so it needs no script) and the Live Preview, a full-screen overlay (`.wp-full-overlay`) with the framed site. Rendered by `admin::theme_browser`, which puts it in place of the list's table. --}}<style>{!! $css !!}</style>
 <div class="theme-browser rendered" id="mc-theme-browser">
 <h2 class="screen-reader-text">Installed themes list</h2>
-<div class="themes wp-clearfix">
+<form class="search-form" method="get" action="{{ $search_url }}"><p class="search-box"><label class="screen-reader-text" for="theme-search-input">Search Installed Themes</label><input type="search" id="theme-search-input" name="q" value="{{ $search }}" placeholder="Search installed themes..."><input type="submit" id="search-submit" class="button" value="Search Installed Themes"></p></form>
+@if (has_cards)<div class="themes wp-clearfix">
 @foreach (card in cards)<div class="theme@if (card.active) active@endif" id="theme-{{ $card.slug }}" data-slug="{{ $card.slug }}">
 @if (card.has_screenshot)<div class="theme-screenshot"><img src="{{ $card.screenshot_url }}" alt=""></div>@else<div class="theme-screenshot blank"><span class="no-screenshot">No screenshot</span></div>@endif
 <a class="more-details" href="#theme-details-{{ $card.slug }}" aria-label="View Theme Details for {{ $card.name }}">Theme Details</a>
@@ -11,7 +12,7 @@
 <div class="theme-actions">@if (card.show_activate)<form class="theme-activate" method="post" action="{{ $card.activate_url }}"><input type="hidden" name="_token" value="{{ $csrf }}"><input type="hidden" name="_back" value="{{ $back }}"><button type="submit" class="button activate" aria-label="Activate {{ $card.name }}">Activate</button></form> @endif@if (card.show_preview)<a class="button button-primary load-customize" href="{{ $card.preview_url }}" aria-label="Live Preview {{ $card.name }}">Live Preview</a>@endif</div>
 </div>
 </div>
-@endforeach</div>
+@endforeach</div>@else<p class="theme-none">No themes match your search.</p>@endif
 </div>
 @foreach (card in cards)<div class="theme-overlay" id="theme-details-{{ $card.slug }}" role="dialog" aria-label="Theme Details">
 <a class="theme-backdrop" href="#mc-theme-browser" tabindex="-1" aria-hidden="true"></a>
