@@ -267,7 +267,7 @@ enum Tone {
 /// Both themes: a table wider than the page scrolls in its own box, so a phone's page never
 /// scrolls sideways.
 const MAIL_STYLE: &str = "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }\
-    .mc-mail .mc-mail-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; }\
+    .mc-mail .mc-mail-cards { display: grid; margin: 0 0 16px; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; }\
     .mc-mail .mc-mail-cards > section { margin: 0; display: flex; flex-direction: column; }\
     @media (min-width: 48rem) { .mc-mail .mc-mail-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }\
     @media (min-width: 64rem) { .mc-mail .mc-mail-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }\
@@ -287,6 +287,7 @@ const WP_STYLE: &str = "<style>\
     .mc-mail .form-table th { width: 200px; }\
     .mc-mail .mc-mail-card { background: #fff; border: 1px solid #c3c4c7; border-radius: 4px; padding: 0.25em 1.25em 1em; margin: 0 0 16px; }\
     .mc-mail .mc-mail-card h3 { color: #1d2327; font-size: 1.1em; margin: 0.9em 0 0.2em; }\
+    .mc-mail p.submit { margin: 16px 0 0; padding: 0; }\
     </style>";
 
 impl Look {
@@ -307,6 +308,21 @@ impl Look {
                 " class=\"text-lg font-semibold\"",
                 "text-sm",
             )
+        };
+        format!(
+            "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
+             <h2 id=\"{id}-title\"{heading}>{}</h2><p class=\"{text}\">{}</p>{body}</section>",
+            escape(title),
+            escape(lead)
+        )
+    }
+
+    /// A section drawn as a card, like the provider cards: its heading, its line, and its body.
+    fn card_section(self, id: &str, title: &str, lead: &str, body: &str) -> String {
+        let (class, heading, text) = if self.wordpress {
+            ("mc-mail-section mc-mail-card", "", "description")
+        } else {
+            ("ig-card mb-6", " class=\"text-lg font-semibold\"", "text-sm")
         };
         format!(
             "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
@@ -1041,7 +1057,7 @@ async fn main_section(
             "Gmail and Outlook send through your account. Connect once; the refresh token is saved sealed.",
             &look.table(&["Provider", "Status", "Action"], &connections),
         ),
-        look.section(
+        look.card_section(
             "mc-mail-test",
             "Test email",
             "Send one message through the saved transport. The attempt is logged below.",

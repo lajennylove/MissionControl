@@ -660,3 +660,48 @@ fn the_provider_cards_are_one_column_on_a_phone() {
         }
     });
 }
+
+#[test]
+fn the_test_email_section_is_a_card_and_its_buttons_have_a_gap_above() {
+    run("mail_test_card", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            // The Test email section is a card: its opening tag carries the card class.
+            let open = html
+                .find("<section id=\"mc-mail-test\"")
+                .unwrap_or_else(|| panic!("{theme}: no test section"));
+            let tag = &html[open..open + html[open..].find('>').unwrap()];
+            let card = if theme == "wordpress" { "mc-mail-card" } else { "ig-card" };
+            assert!(tag.contains(card), "{theme}: the test section is not a card: {tag}");
+            // Its field and its button are inside that card.
+            let close = open + html[open..].find("</section>").unwrap();
+            let body = &html[open..close];
+            assert!(body.contains("name=\"to\""), "{theme}: the test field");
+            assert!(body.contains("Send the test email"), "{theme}: the test button");
+            // Each button sits in a block with a gap above it: the Save and the test buttons.
+            let save = html.find("Save the mail settings").expect("the Save button");
+            let send = html.find("Send the test email").expect("the test button");
+            for (at, name) in [(save, "Save"), (send, "Send the test email")] {
+                let before = &html[..at];
+                let wrapper = before.rfind("<p class=\"submit\"").or_else(|| before.rfind("<div class=\"mt-5"));
+                assert!(wrapper.is_some(), "{theme}: {name} has no spaced wrapper");
+            }
+            if theme == "wordpress" {
+                // The rule that gives the wrapper its gap, and the cards' gap above Save.
+                let css = html.split("<style>").skip(1).collect::<Vec<_>>().join("");
+                assert!(
+                    css.contains(".mc-mail p.submit { margin: 16px 0 0;"),
+                    "{theme}: the button gap"
+                );
+                assert!(
+                    css.contains(".mc-mail .mc-mail-cards { display: grid;") && css.contains("margin: 0 0 16px;"),
+                    "{theme}: the gap below the cards"
+                );
+            }
+        }
+    });
+}
