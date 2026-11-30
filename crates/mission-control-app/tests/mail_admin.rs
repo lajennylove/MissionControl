@@ -5,7 +5,7 @@
 
 mod admin_support;
 
-use admin_support::{get, location, post, run, sign_in, token, user};
+use admin_support::{choose_theme, get, location, post, run, sign_in, token, user};
 
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::mail_log::recent;
@@ -75,8 +75,11 @@ fn the_settings_are_checked_then_saved_as_options() {
         );
         let (_, html) = get(&client, "/mc-admin/mail").await;
         assert!(html.contains("smtp.example.test"));
-        // SMTP with no user name needs no password: the secret is not asked for.
-        assert!(!html.contains("MAIL_PASSWORD"));
+        // The SMTP password is entered on this screen, with or without a user name.
+        assert!(
+            html.contains(r#"<input type="password" name="MAIL_PASSWORD""#),
+            "the SMTP password field is on the Mail screen"
+        );
         // With a user name, the password is named (its value is never shown).
         let t = token(&client).await;
         post(
@@ -94,6 +97,129 @@ fn the_settings_are_checked_then_saved_as_options() {
             html.contains("MAIL_PASSWORD"),
             "a user name needs the password"
         );
+    });
+}
+
+#[test]
+fn the_smtp_password_is_entered_on_the_screen_and_shown_only_by_its_last_four() {
+    run("mail_smtp_password", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+                ("MAIL_HOST", "smtp.example.test"),
+                ("MAIL_PORT", "587"),
+                ("MAIL_ENCRYPTION", "tls"),
+                ("MAIL_USERNAME", "ada"),
+            ],
+        )
+        .await;
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(
+            html.contains(r#"<input type="password" name="MAIL_PASSWORD""#),
+            "the password box is on the Mail screen"
+        );
+        let t = token(&client).await;
+        let saved = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_PASSWORD", "smtp-pass-WXYZ"),
+            ],
+        )
+        .await;
+        assert!(location(&saved).contains("saved=1"), "{}", location(&saved));
+        // Sealed in the database, never the password itself.
+        let stored = get_option(&db, "MAIL_PASSWORD").await.unwrap().unwrap();
+        let stored = stored.as_str().unwrap().to_owned();
+        assert!(stored.starts_with("enc:v1:"), "{stored}");
+        assert!(!stored.contains("smtp-pass"));
+        // The page shows the last four characters, and the password never.
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(
+            html.contains("WXYZ"),
+            "the masked value shows the last four"
+        );
+        assert!(!html.contains("smtp-pass"), "the password is never shown");
+    });
+}
+
+#[test]
+fn the_mail_tables_scroll_in_their_own_box_so_the_page_never_does() {
+    run("mail_tables_scroll", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            for path in [
+                "/mc-admin/mail",
+                "/mc-admin/mail?view=setup",
+                "/mc-admin/mail?view=connectivity",
+                "/mc-admin/mail?view=diagnostics",
+                "/mc-admin/mail?view=tester",
+                "/mc-admin/mail?view=health",
+            ] {
+                let (status, html) = get(&client, path).await;
+                assert_eq!(status, Status::Ok, "{theme}: {path}");
+                // The Mail sections only: the admin chrome is not measured here.
+                let mail = &html[html.find("<div class=\"mc-mail\"").expect("the Mail page")..];
+                assert!(
+                    mail.contains(
+                        ".mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }"
+                    ),
+                    "{theme}: {path}: the scroll rule is on the page"
+                );
+                // Each table sits in a box that scrolls: the Mail sections' own box, or Ignite's
+                // `overflow-x-auto` around the list it draws. WordPress's list table is stacked
+                // on a phone by the layout's own rule (`.wp-list-table` becomes a block).
+                let loose: Vec<&str> = mail
+                    .match_indices("<table")
+                    .filter(|(at, _)| !mail[*at..].starts_with("<table class=\"wp-list-table"))
+                    .map(|(at, _)| &mail[..at])
+                    .filter(|before| {
+                        let before = before.trim_end();
+                        !(before.ends_with("mc-mail-scroll\">")
+                            || before.ends_with("overflow-x-auto\">"))
+                    })
+                    .map(|before| &before[before.len().saturating_sub(80)..])
+                    .collect();
+                assert!(
+                    loose.is_empty(),
+                    "{theme}: {path}: a table outside a scroll box at a phone width: {loose:#?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn the_mail_page_has_one_h1_and_its_sections_are_h2() {
+    run("mail_headings", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            for path in ["/mc-admin/mail", "/mc-admin/mail?view=setup"] {
+                let (status, html) = get(&client, path).await;
+                assert_eq!(status, Status::Ok, "{theme}: {path}");
+                let headings = html.matches("<h1").count();
+                assert_eq!(headings, 1, "{theme}: {path}: one h1, the page heading");
+                let mail = &html[html.find("<div class=\"mc-mail\"").expect("the Mail page")..];
+                assert!(
+                    !mail.contains("<h1"),
+                    "{theme}: {path}: no h1 in the Mail sections"
+                );
+                assert!(mail.contains("<h2"), "{theme}: {path}: the sections are h2");
+            }
+        }
     });
 }
 
@@ -318,5 +444,60 @@ fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
             stored,
             "an empty field keeps the saved key"
         );
+    });
+}
+
+/// The Mail page's sections and key controls, in both admin themes (a layout test: it checks what
+/// is drawn, each theme with its own controls). Every view keeps its section.
+#[test]
+fn the_mail_page_draws_its_sections_in_both_admin_themes() {
+    run("mail_layout", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for (theme, own) in [
+            ("", "ig-btn ig-btn-primary"),
+            ("wordpress", "button button-primary"),
+        ] {
+            choose_theme(&client, theme).await;
+            // A submit button, not a tab (the current tab is styled alike).
+            let own = format!("<button type=\"submit\" class=\"{own}\">");
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            for id in [
+                "mc-mail-settings",
+                "mc-mail-connections",
+                "mc-mail-test",
+                "mc-mail-log",
+            ] {
+                assert!(html.contains(&format!("id=\"{id}\"")), "{theme}: {id}");
+            }
+            for control in [
+                "name=\"MAIL_MAILER\"",
+                "name=\"MAIL_FROM_ADDRESS\"",
+                "Save the mail settings",
+                "Connect Gmail",
+                "Send the test email",
+                own.as_str(),
+            ] {
+                assert!(html.contains(control), "{theme}: {control}");
+            }
+            // The views with a form keep its button; connectivity, diagnostics and health show
+            // results only.
+            for (view, has_form) in [
+                ("setup", true),
+                ("connectivity", false),
+                ("diagnostics", false),
+                ("tester", true),
+                ("health", false),
+            ] {
+                let (status, html) = get(&client, &format!("/mc-admin/mail?view={view}")).await;
+                assert_eq!(status, Status::Ok, "{theme}: {view}");
+                assert!(
+                    html.contains(&format!("id=\"mc-mail-{view}\"")),
+                    "{theme}: {view}"
+                );
+                assert_eq!(html.contains(&own), has_form, "{theme}: {view} button");
+            }
+        }
     });
 }

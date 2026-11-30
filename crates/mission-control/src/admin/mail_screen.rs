@@ -30,6 +30,7 @@ use rocket::{Response, Route, State};
 use serde_json::{Value, json};
 
 use super::media::{escape, token_matches};
+use super::wordpress_theme::NAME as WORDPRESS;
 use super::{ADMIN_PATH, error_page};
 
 /// The Mail screen's path (the Ignite resource's slug under the admin path).
@@ -156,6 +157,17 @@ fn needed_secrets(mailer: Option<&str>, values: &[(String, String)]) -> &'static
     }
 }
 
+/// The secrets the Mail settings screen offers a box for. SMTP's password box is always there, so
+/// it is entered with the other settings; the plugin sends it only with a user name (see
+/// [`needed_secrets`]).
+fn offered_secrets(mailer: Option<&str>) -> &'static [&'static str] {
+    match mailer {
+        Some("smtp") => &["MAIL_PASSWORD"],
+        Some(m) => mail_settings::secrets_of(m),
+        None => &[],
+    }
+}
+
 /// The site secret that seals the saved secrets (read from the environment only for this).
 fn site_secret() -> String {
     std::env::var("IGNITE_SECRET_KEY").unwrap_or_default()
@@ -237,117 +249,403 @@ fn label_of(name: &str) -> &'static str {
         .unwrap_or("")
 }
 
-/// The settings form: one input per setting, prefilled.
-fn settings_form(token: &str, values: &[(String, String)], secret_html: &str) -> String {
-    let mut html = format!(
-        "<form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/settings\">\
-         <input type=\"hidden\" name=\"_token\" value=\"{}\">",
+/// The theme the Mail sections are drawn in. The plugins screen draws the same way: Ignite's
+/// classes in Ignite, WordPress's (its notices, buttons, form tables and status tabs) in WordPress.
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    wordpress: bool,
+}
+
+/// How a status reads.
+#[derive(Clone, Copy)]
+enum Tone {
+    Good,
+    Bad,
+    Muted,
+}
+
+/// Both themes: a table wider than the page scrolls in its own box, so a phone's page never
+/// scrolls sideways.
+const MAIL_STYLE: &str =
+    "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }</style>";
+
+/// The WordPress theme's status colours and spacing, which its layout does not name. Scoped to
+/// the Mail page.
+const WP_STYLE: &str = "<style>\
+    .mc-mail .mc-mail-good { color: #00a32a; font-weight: 600; }\
+    .mc-mail .mc-mail-bad { color: #d63638; font-weight: 600; }\
+    .mc-mail .mc-mail-muted { color: #646970; }\
+    .mc-mail .mc-mail-tabs { float: none; margin: 8px 0 16px; overflow: hidden; }\
+    .mc-mail .mc-mail-section { margin: 0 0 24px; }\
+    .mc-mail .mc-mail-section h2 { color: #1d2327; font-size: 1.3em; margin: 1em 0 0.3em; }\
+    .mc-mail .mc-mail-section h3 { color: #1d2327; font-size: 1.1em; margin: 1.5em 0 0.3em; }\
+    .mc-mail .form-table { margin-top: 0.5em; }\
+    .mc-mail .form-table th { width: 200px; }\
+    </style>";
+
+impl Look {
+    /// The look of the admin theme `user` has chosen.
+    pub(crate) fn of(user: &AdminUser) -> Self {
+        Self {
+            wordpress: user.admin_theme() == WORDPRESS,
+        }
+    }
+
+    /// A section: its id, its heading, one line on what it is for, and its body.
+    fn section(self, id: &str, title: &str, lead: &str, body: &str) -> String {
+        let (class, heading, text) = if self.wordpress {
+            ("mc-mail-section", "", "description")
+        } else {
+            (
+                "ig-card mb-6",
+                " class=\"text-lg font-semibold\"",
+                "text-sm",
+            )
+        };
+        format!(
+            "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
+             <h2 id=\"{id}-title\"{heading}>{}</h2><p class=\"{text}\">{}</p>{body}</section>",
+            escape(title),
+            escape(lead)
+        )
+    }
+
+    /// A sub-heading inside a section.
+    fn sub(self, title: &str) -> String {
+        let class = if self.wordpress {
+            ""
+        } else {
+            " class=\"text-sm font-semibold mt-5\""
+        };
+        format!("<h3{class}>{}</h3>", escape(title))
+    }
+
+    /// A line of help or a note.
+    fn note(self, text: &str) -> String {
+        let class = if self.wordpress {
+            "description"
+        } else {
+            "text-sm"
+        };
+        format!("<p class=\"{class}\">{}</p>", escape(text))
+    }
+
+    /// The class of a button: primary (the main action) or secondary.
+    fn button_class(self, primary: bool) -> &'static str {
+        match (self.wordpress, primary) {
+            (true, true) => "button button-primary",
+            (true, false) => "button",
+            (false, true) => "ig-btn ig-btn-primary",
+            (false, false) => "ig-btn ig-btn-outline",
+        }
+    }
+
+    /// A submit button.
+    fn button(self, label: &str, primary: bool) -> String {
+        format!(
+            "<button type=\"submit\" class=\"{}\">{}</button>",
+            self.button_class(primary),
+            escape(label)
+        )
+    }
+
+    /// A link that looks like a button.
+    fn link(self, href: &str, label: &str, primary: bool) -> String {
+        format!(
+            "<a href=\"{href}\" class=\"{}\">{}</a>",
+            self.button_class(primary),
+            escape(label)
+        )
+    }
+
+    /// The row of buttons that ends a form.
+    fn actions(self, inner: &str) -> String {
+        if self.wordpress {
+            format!("<p class=\"submit\">{inner}</p>")
+        } else {
+            format!("<div class=\"mt-5 flex flex-wrap items-center gap-3\">{inner}</div>")
+        }
+    }
+
+    /// The class of a text input or a select.
+    fn input_class(self) -> &'static str {
+        if self.wordpress {
+            "regular-text"
+        } else {
+            "ig-input"
+        }
+    }
+
+    /// A notice: a success or an error, announced to screen readers.
+    fn notice(self, ok: bool, text: &str) -> String {
+        if self.wordpress {
+            format!(
+                "<div class=\"notice notice-{}\" role=\"status\"><p>{}</p></div>",
+                if ok { "success" } else { "error" },
+                escape(text)
+            )
+        } else {
+            format!(
+                "<div class=\"ig-card mb-6 shadow-none {}\" role=\"status\"><p>{}</p></div>",
+                if ok {
+                    "ig-tone-success"
+                } else {
+                    "ig-tone-error"
+                },
+                escape(text)
+            )
+        }
+    }
+
+    /// A status word in its tone. `html` is already escaped or marked up.
+    fn tone(self, tone: Tone, html: &str) -> String {
+        match (self.wordpress, tone) {
+            (true, Tone::Good) => format!("<span class=\"mc-mail-good\">{html}</span>"),
+            (true, Tone::Bad) => format!("<span class=\"mc-mail-bad\">{html}</span>"),
+            (true, Tone::Muted) => format!("<span class=\"mc-mail-muted\">{html}</span>"),
+            (false, Tone::Good) => {
+                format!("<span class=\"ig-badge ig-tone-success\">{html}</span>")
+            }
+            (false, Tone::Bad) => format!("<span class=\"ig-badge ig-tone-error\">{html}</span>"),
+            (false, Tone::Muted) => {
+                format!("<span class=\"ig-badge ig-tone-secondary\">{html}</span>")
+            }
+        }
+    }
+
+    /// A text input of type `kind`, with `attrs` added (such as `required`).
+    fn input(self, kind: &str, id: &str, value: &str, attrs: &str) -> String {
+        format!(
+            "<input type=\"{kind}\" id=\"{id}\" name=\"{id}\" value=\"{}\" class=\"{}\"{attrs}>",
+            escape(value),
+            self.input_class()
+        )
+    }
+
+    /// One labelled control: a row of WordPress's form table, or a stacked field in Ignite.
+    fn field(self, id: &str, label: &str, control: &str, help: &str) -> String {
+        if self.wordpress {
+            let help = if help.is_empty() {
+                String::new()
+            } else {
+                format!("<p class=\"description\">{}</p>", escape(help))
+            };
+            format!(
+                "<tr><th scope=\"row\"><label for=\"{id}\">{}</label></th><td>{control}{help}</td></tr>",
+                escape(label)
+            )
+        } else {
+            let help = if help.is_empty() {
+                String::new()
+            } else {
+                format!("<p class=\"text-xs\">{}</p>", escape(help))
+            };
+            format!(
+                "<div class=\"flex flex-col gap-1\"><label class=\"ig-label\" for=\"{id}\">{}</label>{control}{help}</div>",
+                escape(label)
+            )
+        }
+    }
+
+    /// The fields of a form, from the rows [`Look::field`] made.
+    fn fields(self, rows: &str) -> String {
+        if self.wordpress {
+            format!(
+                "<div class=\"mc-mail-scroll\"><table class=\"form-table\" role=\"presentation\">{rows}</table></div>"
+            )
+        } else {
+            format!("<div class=\"flex flex-col gap-4\">{rows}</div>")
+        }
+    }
+
+    /// A table with a heading row. `rows` are made by [`row`].
+    fn table(self, head: &[&str], rows: &[String]) -> String {
+        let class = if self.wordpress {
+            "wp-list-table widefat fixed striped"
+        } else {
+            "ig-table"
+        };
+        let heads: String = head
+            .iter()
+            .map(|h| format!("<th>{}</th>", escape(h)))
+            .collect();
+        // A table wider than a phone scrolls in its own box, never the page (see `MAIL_STYLE`).
+        format!(
+            "<div class=\"mc-mail-scroll\"><table class=\"{class}\"><thead><tr>{heads}</tr></thead><tbody>{}</tbody></table></div>",
+            rows.concat()
+        )
+    }
+
+    /// The tabs of the page: each item is (address, label, whether it is the current one).
+    fn tabs(self, items: &[(String, String, bool)]) -> String {
+        let mut html = if self.wordpress {
+            String::from("<ul class=\"subsubsub mc-mail-tabs\">")
+        } else {
+            String::from("<nav class=\"mc-mail-tabs mb-6 flex flex-wrap gap-2\">")
+        };
+        for (href, label, current) in items {
+            let aria = if *current {
+                " aria-current=\"page\""
+            } else {
+                ""
+            };
+            let link = if self.wordpress {
+                let class = if *current {
+                    " class=\"ig-tab-active\""
+                } else {
+                    ""
+                };
+                format!(
+                    "<li><a href=\"{href}\"{class}{aria}>{}</a></li>",
+                    escape(label)
+                )
+            } else {
+                format!(
+                    "<a href=\"{href}\" class=\"{}\"{aria}>{}</a>",
+                    self.button_class(*current),
+                    escape(label)
+                )
+            };
+            html.push_str(&link);
+        }
+        html.push_str(if self.wordpress { "</ul>" } else { "</nav>" });
+        html
+    }
+}
+
+/// One table row of cells, each already escaped or marked up.
+fn row(cells: &[String]) -> String {
+    let cells: String = cells.iter().map(|c| format!("<td>{c}</td>")).collect();
+    format!("<tr>{cells}</tr>")
+}
+
+/// The hidden field that carries the form token.
+fn hidden_token(token: &str) -> String {
+    format!(
+        "<input type=\"hidden\" name=\"_token\" value=\"{}\">",
         escape(token)
-    );
+    )
+}
+
+/// The settings form: one input per setting, prefilled, then the secrets and Save.
+fn settings_form(look: Look, token: &str, values: &[(String, String)], secrets: &str) -> String {
+    let mut rows = String::new();
     for name in FORM_NAMES {
         let value = setting(values, name).unwrap_or("");
-        html.push_str(&format!(
-            "<p><label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\"></p>",
-            escape(label_of(name)),
-            escape(value)
+        rows.push_str(&look.field(
+            name,
+            label_of(name),
+            &look.input("text", name, value, ""),
+            "",
         ));
     }
-    html.push_str(secret_html);
-    html.push_str("<p><button type=\"submit\">Save the mail settings</button></p></form>");
-    html
+    format!(
+        "<form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/settings\">{}{}{secrets}{}</form>",
+        hidden_token(token),
+        look.fields(&rows),
+        look.actions(&look.button("Save the mail settings", true)),
+    )
 }
 
-/// The secrets the chosen mailer needs, with what is saved for each.
-/// The secrets the chosen mailer needs: what is saved for each (masked: the last four characters
-/// only). When `editable`, each has an input for a new value and a box to remove it; an empty input
-/// keeps the saved value. A value is never shown in full.
-fn secret_table(states: &[(String, mail_settings::SecretStatus)], editable: bool) -> String {
+/// The secrets the chosen mailer needs, with what is saved for each. A saved value is shown only
+/// by its last four characters; when `editable`, each secret has a box for a new value (empty
+/// keeps the saved one) and a box to remove it. A value is never shown in full.
+fn secret_table(
+    look: Look,
+    states: &[(String, mail_settings::SecretStatus)],
+    editable: bool,
+) -> String {
     if states.is_empty() {
-        return "<p class=\"muted\">Choose a mailer to see the secrets it needs.</p>".to_owned();
+        return look.note("Choose a mailer to see the secrets it needs.");
     }
-    let mut html = String::from("<h3>Secrets</h3><table><tr><th>Secret</th><th>Saved</th>");
+    let mut head = vec!["Secret", "Saved"];
     if editable {
-        html.push_str("<th>New value</th><th>Remove</th>");
+        head.extend(["New value", "Remove"]);
     }
-    html.push_str("</tr>");
-    for (name, status) in states {
-        let saved = match status {
-            mail_settings::SecretStatus::NotSet => "<span class=\"bad\">not set</span>".to_owned(),
-            mail_settings::SecretStatus::Set(masked) => {
-                format!(
-                    "<span class=\"good\"><code>{}</code></span>",
-                    escape(masked)
-                )
+    let rows: Vec<String> = states
+        .iter()
+        .map(|(name, status)| {
+            let saved = match status {
+                mail_settings::SecretStatus::NotSet => look.tone(Tone::Bad, "not set"),
+                mail_settings::SecretStatus::Set(masked) => {
+                    look.tone(Tone::Good, &format!("<code>{}</code>", escape(masked)))
+                }
+                mail_settings::SecretStatus::Unreadable => look.tone(
+                    Tone::Bad,
+                    "cannot be opened with the site secret: enter it again",
+                ),
+            };
+            let mut cells = vec![format!("<code>{}</code>", escape(name)), saved];
+            if editable {
+                cells.push(format!(
+                    "<input type=\"password\" name=\"{n}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\" class=\"{}\">",
+                    look.input_class(),
+                    n = escape(name)
+                ));
+                cells.push(format!(
+                    "<label><input type=\"checkbox\" name=\"clear_{n}\"> remove</label>",
+                    n = escape(name)
+                ));
             }
-            mail_settings::SecretStatus::Unreadable => {
-                "<span class=\"bad\">cannot be opened with the site secret: enter it again</span>"
-                    .to_owned()
-            }
-        };
-        html.push_str(&format!(
-            "<tr><td><code>{}</code></td><td>{saved}</td>",
-            escape(name)
-        ));
-        if editable {
-            html.push_str(&format!(
-                "<td><input type=\"password\" name=\"{n}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\"></td>\
-                 <td><label><input type=\"checkbox\" name=\"clear_{n}\"> remove</label></td>",
-                n = escape(name)
-            ));
-        }
-        html.push_str("</tr>");
-    }
-    html.push_str("</table><p class=\"muted\">A saved value is shown only by its last four characters. It is sealed with the site secret.</p>");
-    html
+            row(&cells)
+        })
+        .collect();
+    format!(
+        "{}{}",
+        look.table(&head, &rows),
+        look.note("A saved value is shown only by its last four characters. It is sealed with the site secret.")
+    )
 }
 
-fn log_table(rows: &[mail_log::Row]) -> String {
+fn log_table(look: Look, rows: &[mail_log::Row]) -> String {
     if rows.is_empty() {
-        return "<p class=\"muted\">No mail has been sent or refused yet.</p>".to_owned();
+        return look.note("No mail has been sent or refused yet.");
     }
-    let mut html = String::from(
-        "<table><tr><th>When (UTC)</th><th>Status</th><th>Mailer</th><th>To</th><th>Subject</th><th>Detail</th></tr>",
-    );
-    for row in rows {
-        let class = if row.status == "sent" { "good" } else { "bad" };
-        let detail = row
-            .provider_id
-            .clone()
-            .or_else(|| row.error.clone())
-            .unwrap_or_default();
-        html.push_str(&format!(
-            "<tr><td>{}</td><td class=\"{class}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            row.created_at.format("%Y-%m-%d %H:%M:%S"),
-            escape(&row.status),
-            escape(row.transport.as_deref().unwrap_or("none")),
-            escape(&row.recipients),
-            escape(&row.subject),
-            escape(&detail),
-        ));
-    }
-    html.push_str("</table>");
-    html
+    let cells: Vec<String> = rows
+        .iter()
+        .map(|row_| {
+            let tone = if row_.status == "sent" {
+                Tone::Good
+            } else {
+                Tone::Bad
+            };
+            let detail = row_
+                .provider_id
+                .clone()
+                .or_else(|| row_.error.clone())
+                .unwrap_or_default();
+            row(&[
+                escape(&row_.created_at.format("%Y-%m-%d %H:%M:%S").to_string()),
+                look.tone(tone, &escape(&row_.status)),
+                escape(row_.transport.as_deref().unwrap_or("none")),
+                escape(&row_.recipients),
+                escape(&row_.subject),
+                escape(&detail),
+            ])
+        })
+        .collect();
+    look.table(
+        &["When (UTC)", "Status", "Mailer", "To", "Subject", "Detail"],
+        &cells,
+    )
 }
 
-fn checks_table(checks: &[Check]) -> String {
+fn checks_table(look: Look, checks: &[Check]) -> String {
     if checks.is_empty() {
-        return "<p class=\"muted\">Set the From address to check its domain.</p>".to_owned();
+        return look.note("Set the From address to check its domain.");
     }
-    let mut html = String::from("<table><tr><th>Check</th><th>Result</th><th>Detail</th></tr>");
-    for c in checks {
-        let (class, word) = match c.verdict {
-            Verdict::Pass => ("good", "pass"),
-            Verdict::Warn => ("muted", "warn"),
-            Verdict::Fail => ("bad", "fail"),
-        };
-        html.push_str(&format!(
-            "<tr><td>{}</td><td class=\"{class}\">{word}</td><td>{}</td></tr>",
-            escape(&c.name),
-            escape(&c.detail)
-        ));
-    }
-    html.push_str("</table>");
-    html
+    let rows: Vec<String> = checks
+        .iter()
+        .map(|c| {
+            let (tone, word) = match c.verdict {
+                Verdict::Pass => (Tone::Good, "pass"),
+                Verdict::Warn => (Tone::Muted, "warn"),
+                Verdict::Fail => (Tone::Bad, "fail"),
+            };
+            row(&[escape(&c.name), look.tone(tone, word), escape(&c.detail)])
+        })
+        .collect();
+    look.table(&["Check", "Result", "Detail"], &rows)
 }
 
 /// The DNS checks of the From domain, looked up from this server on a blocking thread.
@@ -389,112 +687,176 @@ fn smtp_config(values: &[(String, String)]) -> Result<SmtpConfig, String> {
         auth: AuthMechanism::Plain,
     })
 }
-
-/// The notice the query carries, in words for the owner.
-fn notice_text(query: &str) -> Option<String> {
+/// The notice the query carries, in words for the owner: whether it is a success, and the text.
+fn notice_text(query: &str) -> Option<(bool, String)> {
     for (key, value) in form_fields(query) {
-        let text = match key.as_str() {
-            "saved" => "The mail settings are saved.".to_owned(),
-            "settings_error" => format!("The settings were not saved: {value}"),
-            "connected" => format!(
-                "{} is connected.",
-                if value == "outlook" { "Outlook" } else { "Gmail" }
+        let found = match key.as_str() {
+            "saved" => (true, "The mail settings are saved.".to_owned()),
+            "settings_error" => (false, format!("The settings were not saved: {value}")),
+            "connected" => (
+                true,
+                format!(
+                    "{} is connected.",
+                    if value == "outlook" { "Outlook" } else { "Gmail" }
+                ),
             ),
-            "oauth_error" => "The connection did not complete. Check the client id and secret, then connect again.".to_owned(),
-            "test_sent" => "The test email was accepted by the transport. Check the log below.".to_owned(),
-            "test_failed" => format!("The test email was not sent: {value}"),
+            "oauth_error" => (
+                false,
+                "The connection did not complete. Check the client id and secret, then connect again."
+                    .to_owned(),
+            ),
+            "test_sent" => (
+                true,
+                "The test email was accepted by the transport. Check the log below.".to_owned(),
+            ),
+            "test_failed" => (false, format!("The test email was not sent: {value}")),
             _ => continue,
         };
-        return Some(text);
+        return Some(found);
     }
     None
 }
 
-fn tabs(view: &str) -> String {
-    let items = [
+/// The page's tabs: each view with its label, and whether it is the one shown.
+fn tab_items(view: &str) -> Vec<(String, String, bool)> {
+    let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    [
         ("", "Mail"),
         ("setup", "Setup"),
         ("connectivity", "Connectivity"),
         ("diagnostics", "Diagnostics"),
         ("tester", "Mail tester"),
         ("health", "Health report"),
-    ];
-    let mut html = String::from("<nav class=\"mc-mail-tabs\">");
-    for (slug, label) in items {
-        let current = if slug == view {
-            " aria-current=\"page\""
-        } else {
-            ""
-        };
+    ]
+    .into_iter()
+    .map(|(slug, label)| {
         let href = if slug.is_empty() {
-            format!("{ADMIN_PATH}{MAIL_PATH}")
+            base.clone()
         } else {
-            format!("{ADMIN_PATH}{MAIL_PATH}?view={slug}")
+            format!("{base}?view={slug}")
         };
-        html.push_str(&format!("<a href=\"{href}\"{current}>{label}</a> "));
-    }
-    html.push_str("</nav>");
-    html
+        (href, label.to_owned(), slug == view)
+    })
+    .collect()
 }
 
-/// The Mail sections for `view`, with the notice (if any) and the form token.
+/// The Mail page for `view`, with the notice (if any) and the form token: a note, the tabs,
+/// then the view's section. The page heading is the admin's (one h1 on the page).
 pub(crate) async fn fragment(
     db: &Database,
     view: &str,
     step: Option<usize>,
     notice: Option<&str>,
     token: &str,
+    look: Look,
 ) -> String {
     let values = settings_map(db).await;
     let body = match view {
-        "setup" => setup_section(db, &values, step, token).await,
-        "connectivity" => connectivity_section(&values).await,
-        "diagnostics" => diagnostics_section(db, &values).await,
-        "tester" => tester_section(db, token).await,
-        "health" => health_section(db, &values).await,
-        _ => main_section(db, &values, token).await,
+        "setup" => setup_section(look, db, &values, step, token).await,
+        "connectivity" => connectivity_section(look, &values).await,
+        "diagnostics" => diagnostics_section(look, db, &values).await,
+        "tester" => tester_section(look, db, token).await,
+        "health" => health_section(look, db, &values).await,
+        _ => main_section(look, db, &values, token).await,
     };
     let notice = notice
         .and_then(notice_text)
-        .map(|n| format!("<p class=\"notice\" role=\"status\">{}</p>", escape(&n)))
+        .map(|(ok, text)| look.notice(ok, &text))
         .unwrap_or_default();
+    let style = if look.wordpress {
+        format!("{MAIL_STYLE}{WP_STYLE}")
+    } else {
+        MAIL_STYLE.to_owned()
+    };
     format!(
-        "<div class=\"mc-mail\"><h1>Mail</h1>{}{notice}{body}</div>",
-        tabs(view)
+        "<div class=\"mc-mail\">{style}{}{}{notice}{body}</div>",
+        look.note("Choose how mail is sent, check the transport, and read the log."),
+        look.tabs(&tab_items(view)),
     )
 }
 
-async fn main_section(db: &Database, values: &[(String, String)], token: &str) -> String {
+/// The main page: settings, connections, the test email and the log.
+async fn main_section(
+    look: Look,
+    db: &Database,
+    values: &[(String, String)],
+    token: &str,
+) -> String {
     let mailer = setting(values, "MAIL_MAILER");
     let rows = mail_log::recent(db, 100).await.unwrap_or_default();
-    let gmail = setting(values, "GMAIL_REFRESH_TOKEN").is_some();
-    let outlook = setting(values, "OUTLOOK_REFRESH_TOKEN").is_some();
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
-    let states = secret_states(db, needed_secrets(mailer, values)).await;
-    format!(
-        "<h2>Settings</h2>{settings}\
-         <h2>Connections</h2>\
-         <p>Gmail: {g} <a href=\"{base}/oauth/gmail/redirect\">Connect Gmail</a></p>\
-         <p>Outlook: {o} <a href=\"{base}/oauth/outlook/redirect\">Connect Outlook</a></p>\
-         <h2>Test email</h2>\
-         <form method=\"post\" action=\"{base}/test\"><input type=\"hidden\" name=\"_token\" value=\"{csrf}\">\
-         <p><label for=\"to\">Send a test email to</label><input id=\"to\" name=\"to\" type=\"email\" required></p>\
-         <p><button type=\"submit\">Send the test email</button></p></form>\
-         <h2>Log</h2>{log}",
-        settings = settings_form(token, values, &secret_table(&states, true)),
-        g = if gmail {
-            "<span class=\"good\">connected</span>"
+    let states = secret_states(db, offered_secrets(mailer)).await;
+    let connections: Vec<String> = [
+        ("gmail", "Gmail", "GMAIL_REFRESH_TOKEN"),
+        ("outlook", "Outlook", "OUTLOOK_REFRESH_TOKEN"),
+    ]
+    .into_iter()
+    .map(|(slug, label, saved)| {
+        let connected = setting(values, saved).is_some();
+        let status = if connected {
+            look.tone(Tone::Good, "connected")
         } else {
-            "<span class=\"bad\">not connected</span>"
-        },
-        o = if outlook {
-            "<span class=\"good\">connected</span>"
-        } else {
-            "<span class=\"bad\">not connected</span>"
-        },
-        csrf = escape(token),
-        log = log_table(&rows),
-    )
+            look.tone(Tone::Bad, "not connected")
+        };
+        row(&[
+            escape(label),
+            status,
+            look.link(
+                &format!("{base}/oauth/{slug}/redirect"),
+                &format!("Connect {label}"),
+                false,
+            ),
+        ])
+    })
+    .collect();
+    let test_form = format!(
+        "<form method=\"post\" action=\"{base}/test\">{}{}{}</form>",
+        hidden_token(token),
+        look.fields(&look.field(
+            "to",
+            "Send a test email to",
+            &look.input("email", "to", "", " required"),
+            "",
+        )),
+        look.actions(&look.button("Send the test email", true)),
+    );
+    let settings = settings_form(
+        look,
+        token,
+        values,
+        &format!(
+            "{}{}",
+            look.sub("Secrets"),
+            secret_table(look, &states, true)
+        ),
+    );
+    [
+        look.section(
+            "mc-mail-settings",
+            "Settings",
+            "Where mail comes from and how it is sent. Secrets are saved sealed with the site secret.",
+            &settings,
+        ),
+        look.section(
+            "mc-mail-connections",
+            "Connections",
+            "Gmail and Outlook send through your account. Connect once; the refresh token is saved sealed.",
+            &look.table(&["Provider", "Status", "Action"], &connections),
+        ),
+        look.section(
+            "mc-mail-test",
+            "Test email",
+            "Send one message through the saved transport. The attempt is logged below.",
+            &test_form,
+        ),
+        look.section(
+            "mc-mail-log",
+            "Log",
+            "The last 100 attempts, sent or refused.",
+            &log_table(look, &rows),
+        ),
+    ]
+    .concat()
 }
 
 /// The wizard's steps. Each step saves its own settings and moves on; step 6 is done.
@@ -529,8 +891,8 @@ fn step_fields(step: usize, mailer: Option<&str>) -> Vec<&'static str> {
         _ => Vec::new(),
     }
 }
-
 async fn setup_section(
+    look: Look,
     db: &Database,
     values: &[(String, String)],
     step: Option<usize>,
@@ -563,139 +925,180 @@ async fn setup_section(
         .map(|i| i + 1)
         .unwrap_or(WIZARD_STEPS.len() + 1);
     let current = step.unwrap_or(first_open).clamp(1, WIZARD_STEPS.len() + 1);
-    let mut nav = String::from("<ol class=\"mc-wizard\">");
-    for (i, title) in WIZARD_STEPS.iter().enumerate() {
-        let n = i + 1;
-        let mark = if done[i] { "[done]" } else { "[to do]" };
-        let style = if n == current {
-            " aria-current=\"step\""
-        } else {
-            ""
-        };
-        nav.push_str(&format!(
-            "<li{style}><a href=\"{ADMIN_PATH}{MAIL_PATH}?view=setup&amp;step={n}\">{mark} {}</a></li>",
-            escape(title)
-        ));
-    }
-    nav.push_str("</ol>");
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    let steps: Vec<(String, String, bool)> = WIZARD_STEPS
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let n = i + 1;
+            let mark = if done[i] { "done" } else { "to do" };
+            (
+                format!("{base}?view=setup&amp;step={n}"),
+                format!("{n}. {title} ({mark})"),
+                n == current,
+            )
+        })
+        .collect();
     let body = if current > WIZARD_STEPS.len() {
         format!(
-            "<p class=\"good\">Mail is set up: a test email has been sent. <a href=\"{base}\">Open the Mail page</a>.</p>"
+            "{}<p>{}</p>",
+            look.notice(true, "Mail is set up: a test email has been sent."),
+            look.link(&base, "Open the Mail page", true)
         )
     } else {
-        let mut form = format!(
-            "<h2>Step {current} of {}: {}</h2><form method=\"post\" action=\"{base}/wizard\">\
-             <input type=\"hidden\" name=\"_token\" value=\"{}\"><input type=\"hidden\" name=\"step\" value=\"{current}\">",
-            WIZARD_STEPS.len(),
-            escape(WIZARD_STEPS[current - 1]),
-            escape(token)
-        );
+        let mut rows = String::new();
+        let mut extra = String::new();
         match current {
             1 => {
-                form.push_str("<p><label for=\"MAIL_MAILER\">Mailer</label><select id=\"MAIL_MAILER\" name=\"MAIL_MAILER\">");
+                let mut options = String::new();
                 for m in mail_settings::MAILERS {
                     let sel = if Some(m) == mailer { " selected" } else { "" };
-                    form.push_str(&format!("<option value=\"{m}\"{sel}>{m}</option>"));
+                    options.push_str(&format!("<option value=\"{m}\"{sel}>{m}</option>"));
                 }
-                form.push_str("</select></p>");
+                let select = format!(
+                    "<select id=\"MAIL_MAILER\" name=\"MAIL_MAILER\" class=\"{}\">{options}</select>",
+                    look.input_class()
+                );
+                rows.push_str(&look.field("MAIL_MAILER", "Mailer", &select, ""));
             }
             2 => {
                 for name in step_fields(2, mailer) {
                     let value = setting(values, name).unwrap_or("");
-                    form.push_str(&format!(
-                        "<p><label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\"></p>",
-                        escape(label_of(name)),
-                        escape(value)
+                    rows.push_str(&look.field(
+                        name,
+                        label_of(name),
+                        &look.input("text", name, value, ""),
+                        "",
                     ));
                 }
             }
             3 => {
                 let fields = step_fields(3, mailer);
                 if fields.is_empty() {
-                    form.push_str(
-                        "<p class=\"muted\">This mailer needs no transport settings.</p>",
-                    );
+                    extra.push_str(&look.note("This mailer needs no transport settings."));
                 }
                 for name in fields {
                     let value = setting(values, name).unwrap_or("");
-                    form.push_str(&format!(
-                        "<p><label for=\"{name}\">{}</label><input id=\"{name}\" name=\"{name}\" value=\"{}\"></p>",
-                        escape(label_of(name)),
-                        escape(value)
+                    rows.push_str(&look.field(
+                        name,
+                        label_of(name),
+                        &look.input("text", name, value, ""),
+                        "",
                     ));
                 }
             }
             4 => {
-                form.push_str(&secret_table(&states, false));
+                extra.push_str(&secret_table(look, &states, false));
                 if matches!(mailer, Some("gmail" | "outlook")) {
                     let slug = mailer.unwrap_or("gmail");
-                    form.push_str(&format!(
-                        "<p><a href=\"{base}/oauth/{slug}/redirect\">Connect {slug}</a></p>"
+                    extra.push_str(&look.link(
+                        &format!("{base}/oauth/{slug}/redirect"),
+                        &format!("Connect {slug}"),
+                        false,
                     ));
                 }
-                form.push_str("<p class=\"muted\">Enter any missing secret on the Mail settings screen, then reload this step.</p>");
-            }
-            _ => {
-                form.push_str(&format!(
-                    "<p class=\"muted\">Send the test email from the Mail page to finish the set-up.</p>\
-                     <p><a href=\"{base}\">Open the Mail page</a></p>"
+                extra.push_str(&look.note(
+                    "Enter any missing secret on the Mail settings screen, then reload this step.",
                 ));
             }
+            _ => {
+                extra.push_str(
+                    &look.note("Send the test email from the Mail page to finish the set-up."),
+                );
+                extra.push_str(&look.link(&base, "Open the Mail page", false));
+            }
         }
-        if current <= 4 {
+        let fields = if rows.is_empty() {
+            String::new()
+        } else {
+            look.fields(&rows)
+        };
+        let buttons = if current <= 4 {
             let back = if current > 1 {
-                format!(
-                    "<a href=\"{base}?view=setup&amp;step={}\">Back</a> ",
-                    current - 1
+                look.link(
+                    &format!("{base}?view=setup&amp;step={}", current - 1),
+                    "Back",
+                    false,
                 )
             } else {
                 String::new()
             };
-            form.push_str(&format!(
-                "<p>{back}<button type=\"submit\">Save and continue</button></p>"
-            ));
-        }
-        form.push_str("</form>");
-        form
+            look.actions(&format!("{back}{}", look.button("Save and continue", true)))
+        } else {
+            String::new()
+        };
+        format!(
+            "{}<form method=\"post\" action=\"{base}/wizard\">{}<input type=\"hidden\" name=\"step\" value=\"{current}\">{fields}{extra}{buttons}</form>",
+            look.sub(&format!(
+                "Step {current} of {}: {}",
+                WIZARD_STEPS.len(),
+                WIZARD_STEPS[current - 1]
+            )),
+            hidden_token(token),
+        )
     };
-    format!("<h2>Setup</h2>{nav}{body}")
+    look.section(
+        "mc-mail-setup",
+        "Setup",
+        "Five steps, each saved as you go. A step that is done is marked.",
+        &format!("{}{body}", look.tabs(&steps)),
+    )
 }
 
-async fn connectivity_section(values: &[(String, String)]) -> String {
+async fn connectivity_section(look: Look, values: &[(String, String)]) -> String {
     let mailer = setting(values, "MAIL_MAILER").unwrap_or("");
-    if mailer != "smtp" {
-        return format!(
-            "<h2>Connectivity</h2><p>The check says hello to an SMTP server. The mailer is <code>{}</code>; \
-             send the test email from the Mail page to check an API transport.</p>",
-            escape(if mailer.is_empty() { "not set" } else { mailer })
-        );
-    }
-    let config = match smtp_config(values) {
-        Ok(c) => c,
-        Err(why) => return format!("<h2>Connectivity</h2><p class=\"bad\">{}</p>", escape(&why)),
+    let body = if mailer != "smtp" {
+        look.note(&format!(
+            "The mailer is {}. The check says hello to an SMTP server, so it applies to SMTP only; send the test email to check an API transport.",
+            if mailer.is_empty() { "not set" } else { mailer }
+        ))
+    } else {
+        match smtp_config(values) {
+            Err(why) => look.notice(false, &why),
+            Ok(config) => {
+                let result = tokio::task::spawn_blocking(move || smtp_probe(&config))
+                    .await
+                    .unwrap_or_else(|_| Err("the check could not run".to_owned()));
+                match result {
+                    Ok(probe) => {
+                        let facts = [
+                            ("Greeting", escape(&probe.greeting)),
+                            ("Encrypted", yes_no(probe.encrypted).to_owned()),
+                            (
+                                "STARTTLS offered",
+                                yes_no(probe.starttls_offered).to_owned(),
+                            ),
+                            ("AUTH mechanisms", escape(&probe.auth.join(", "))),
+                        ];
+                        let rows: Vec<String> = facts
+                            .into_iter()
+                            .map(|(name, value)| row(&[escape(name), value]))
+                            .collect();
+                        format!(
+                            "{}{}{}",
+                            look.notice(true, "The server answered."),
+                            look.table(&["Check", "Result"], &rows),
+                            look.note("No login was attempted and no mail was sent.")
+                        )
+                    }
+                    Err(why) => look.notice(false, &format!("The check failed: {why}")),
+                }
+            }
+        }
     };
-    let result = tokio::task::spawn_blocking(move || smtp_probe(&config))
-        .await
-        .unwrap_or_else(|_| Err("the check could not run".to_owned()));
-    match result {
-        Ok(probe) => format!(
-            "<h2>Connectivity</h2><p class=\"good\">The server answered.</p><ul>\
-             <li>Greeting: <code>{}</code></li><li>Encrypted: {}</li><li>STARTTLS offered: {}</li>\
-             <li>AUTH mechanisms: {}</li></ul><p class=\"muted\">No login was attempted and no mail was sent.</p>",
-            escape(&probe.greeting),
-            if probe.encrypted { "yes" } else { "no" },
-            if probe.starttls_offered { "yes" } else { "no" },
-            escape(&probe.auth.join(", ")),
-        ),
-        Err(why) => format!(
-            "<h2>Connectivity</h2><p class=\"bad\">The check failed: {}</p>",
-            escape(&why)
-        ),
-    }
+    look.section(
+        "mc-mail-connectivity",
+        "Connectivity",
+        "Checks that the SMTP server answers. No login is attempted and no mail is sent.",
+        &body,
+    )
 }
 
-async fn diagnostics_section(db: &Database, values: &[(String, String)]) -> String {
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+async fn diagnostics_section(look: Look, db: &Database, values: &[(String, String)]) -> String {
     let mut checks: Vec<(bool, String)> = Vec::new();
     let mailer = setting(values, "MAIL_MAILER");
     checks.push((
@@ -733,20 +1136,33 @@ async fn diagnostics_section(db: &Database, values: &[(String, String)]) -> Stri
         failures == 0,
         format!("No failed mail in the last 50 attempts ({failures} failed)."),
     ));
-    let mut list = String::from("<table><tr><th>Check</th><th>Result</th></tr>");
-    for (ok, text) in &checks {
-        list.push_str(&format!(
-            "<tr><td>{}</td><td class=\"{}\">{}</td></tr>",
-            escape(text),
-            if *ok { "good" } else { "bad" },
-            if *ok { "pass" } else { "fail" }
-        ));
-    }
-    list.push_str("</table><p class=\"muted\">The mail is tested for real by the test email on the Mail page.</p>");
-    format!("<h2>Diagnostics</h2>{list}")
+    let cells: Vec<String> = checks
+        .iter()
+        .map(|(ok, text)| {
+            row(&[
+                escape(text),
+                if *ok {
+                    look.tone(Tone::Good, "pass")
+                } else {
+                    look.tone(Tone::Bad, "fail")
+                },
+            ])
+        })
+        .collect();
+    let body = format!(
+        "{}{}",
+        look.table(&["Check", "Result"], &cells),
+        look.note("The mail is tested for real by the test email on the Mail page.")
+    );
+    look.section(
+        "mc-mail-diagnostics",
+        "Diagnostics",
+        "Checks the settings this page can test without sending mail.",
+        &body,
+    )
 }
 
-async fn tester_section(db: &Database, token: &str) -> String {
+async fn tester_section(look: Look, db: &Database, token: &str) -> String {
     let last = get_option(db, TESTER_LAST).await.ok().flatten();
     let result = match last {
         Some(value) => {
@@ -780,24 +1196,34 @@ async fn tester_section(db: &Database, token: &str) -> String {
                 })
                 .collect();
             format!(
-                "<p>{}</p><p>Score: <strong>{score} / 100</strong> (from the local checks; no external service).</p>{}",
+                "{}<p>{}</p><p>Score: <strong>{score} / 100</strong> (from the local checks; no external service).</p>{}",
+                look.sub("Last result"),
                 escape(&sent),
-                checks_table(&checks)
+                checks_table(look, &checks)
             )
         }
         None => String::new(),
     };
-    format!(
-        "<h2>Mail tester</h2><p>The test email is sent to the address you give. The score comes from the local checks: \
-         SPF, DKIM and DMARC of the From domain, and the message's own headers and body.</p>\
-         <form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/tester\"><input type=\"hidden\" name=\"_token\" value=\"{}\">\
-         <p><label for=\"to\">Address to send the test to</label><input id=\"to\" name=\"to\" type=\"email\" required></p>\
-         <p><button type=\"submit\">Send and score</button></p></form>{result}",
-        escape(token)
+    let form = format!(
+        "<form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/tester\">{}{}{}</form>",
+        hidden_token(token),
+        look.fields(&look.field(
+            "to",
+            "Address to send the test to",
+            &look.input("email", "to", "", " required"),
+            "",
+        )),
+        look.actions(&look.button("Send and score", true)),
+    );
+    look.section(
+        "mc-mail-tester",
+        "Mail tester",
+        "The test email is sent to the address you give. The score comes from the local checks: SPF, DKIM and DMARC of the From domain, and the message's own headers and body.",
+        &format!("{form}{result}"),
     )
 }
 
-async fn health_section(db: &Database, _values: &[(String, String)]) -> String {
+async fn health_section(look: Look, db: &Database, _values: &[(String, String)]) -> String {
     let rows = mail_log::recent(db, 500).await.unwrap_or_default();
     let sent = rows
         .iter()
@@ -810,14 +1236,28 @@ async fn health_section(db: &Database, _values: &[(String, String)]) -> String {
         .and_then(|r| r.error.clone())
         .unwrap_or_else(|| "none".to_owned());
     let checks = domain_checks_for(db).await;
-    format!(
-        "<h2>Health report</h2><h3>Sending domain</h3>{checks}\
-         <h3>Mail log</h3><table><tr><th>Sent (last {n} attempts)</th><td>{sent}</td></tr>\
-         <tr><th>Failed</th><td>{failed}</td></tr><tr><th>Last failure</th><td>{last}</td></tr></table>\
-         <p class=\"muted\">SPF, DKIM and DMARC are looked up from this server's own DNS; no external service is used.</p>",
-        checks = checks_table(&checks),
-        n = rows.len(),
-        last = escape(&last_failure),
+    let log_rows = [
+        row(&[
+            escape(&format!("Sent (last {} attempts)", rows.len())),
+            escape(&sent.to_string()),
+        ]),
+        row(&[escape("Failed"), escape(&failed.to_string())]),
+        row(&[escape("Last failure"), escape(&last_failure)]),
+    ];
+    let body = format!(
+        "{}{}{}{}",
+        look.sub("Sending domain"),
+        checks_table(look, &checks),
+        look.sub("Mail log"),
+        look.table(&["Measure", "Value"], &log_rows),
+    ) + &look.note(
+        "SPF, DKIM and DMARC are looked up from this server's own DNS; no external service is used.",
+    );
+    look.section(
+        "mc-mail-health",
+        "Health report",
+        "The sending domain's DNS records, and the recent log, read from this server.",
+        &body,
     )
 }
 
@@ -869,7 +1309,15 @@ impl Fairing for MailViews {
             .into_iter()
             .find(|(k, _)| k == "step")
             .and_then(|(_, v)| v.parse::<usize>().ok());
-        let block = fragment(db, &view, step, Some(&query), token.value()).await;
+        let block = fragment(
+            db,
+            &view,
+            step,
+            Some(&query),
+            token.value(),
+            Look::of(&user),
+        )
+        .await;
         let Ok(html) = response.body_mut().to_string().await else {
             return;
         };
