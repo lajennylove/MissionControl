@@ -282,7 +282,7 @@ fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
             ],
         )
         .await;
-        assert!(location(&saved).contains("saved"), "{}", location(&saved));
+        assert!(location(&saved).contains("saved=1"), "{}", location(&saved));
         // The database holds the sealed value, not the key.
         let stored = get_option(&db, "EMAILIT_API_KEY").await.unwrap().unwrap();
         let stored = stored.as_str().unwrap().to_owned();

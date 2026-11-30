@@ -698,6 +698,17 @@ async fn the_recovery_task_writes_a_run_time_failure_by_itself() {
         tokio::time::sleep(Duration::from_millis(20)).await;
         waited += Duration::from_millis(20);
     }
+    // The notice is written just after the plugin is deactivated: wait for it, as for the
+    // deactivation above (the check was a race).
+    let mut waited = Duration::ZERO;
+    while site.notices().await.is_empty() {
+        assert!(
+            waited < Duration::from_secs(10),
+            "the recovery left no notice"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        waited += Duration::from_millis(20);
+    }
     assert_eq!(site.notices().await.len(), 1);
     task.abort();
 }
