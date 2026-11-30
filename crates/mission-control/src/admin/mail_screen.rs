@@ -157,6 +157,17 @@ fn needed_secrets(mailer: Option<&str>, values: &[(String, String)]) -> &'static
     }
 }
 
+/// The secrets the Mail settings screen offers a box for. SMTP's password box is always there, so
+/// it is entered with the other settings; the plugin sends it only with a user name (see
+/// [`needed_secrets`]).
+fn offered_secrets(mailer: Option<&str>) -> &'static [&'static str] {
+    match mailer {
+        Some("smtp") => &["MAIL_PASSWORD"],
+        Some(m) => mail_settings::secrets_of(m),
+        None => &[],
+    }
+}
+
 /// The site secret that seals the saved secrets (read from the environment only for this).
 fn site_secret() -> String {
     std::env::var("IGNITE_SECRET_KEY").unwrap_or_default()
@@ -762,7 +773,7 @@ async fn main_section(
     let mailer = setting(values, "MAIL_MAILER");
     let rows = mail_log::recent(db, 100).await.unwrap_or_default();
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
-    let states = secret_states(db, needed_secrets(mailer, values)).await;
+    let states = secret_states(db, offered_secrets(mailer)).await;
     let connections: Vec<String> = [
         ("gmail", "Gmail", "GMAIL_REFRESH_TOKEN"),
         ("outlook", "Outlook", "OUTLOOK_REFRESH_TOKEN"),

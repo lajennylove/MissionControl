@@ -75,8 +75,11 @@ fn the_settings_are_checked_then_saved_as_options() {
         );
         let (_, html) = get(&client, "/mc-admin/mail").await;
         assert!(html.contains("smtp.example.test"));
-        // SMTP with no user name needs no password: the secret is not asked for.
-        assert!(!html.contains("MAIL_PASSWORD"));
+        // The SMTP password is entered on this screen, with or without a user name.
+        assert!(
+            html.contains(r#"<input type="password" name="MAIL_PASSWORD""#),
+            "the SMTP password field is on the Mail screen"
+        );
         // With a user name, the password is named (its value is never shown).
         let t = token(&client).await;
         post(
@@ -94,6 +97,58 @@ fn the_settings_are_checked_then_saved_as_options() {
             html.contains("MAIL_PASSWORD"),
             "a user name needs the password"
         );
+    });
+}
+
+#[test]
+fn the_smtp_password_is_entered_on_the_screen_and_shown_only_by_its_last_four() {
+    run("mail_smtp_password", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let t = token(&client).await;
+        post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_FROM_ADDRESS", "noreply@rocketboost.rs"),
+                ("MAIL_HOST", "smtp.example.test"),
+                ("MAIL_PORT", "587"),
+                ("MAIL_ENCRYPTION", "tls"),
+                ("MAIL_USERNAME", "ada"),
+            ],
+        )
+        .await;
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(
+            html.contains(r#"<input type="password" name="MAIL_PASSWORD""#),
+            "the password box is on the Mail screen"
+        );
+        let t = token(&client).await;
+        let saved = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &t),
+                ("MAIL_MAILER", "smtp"),
+                ("MAIL_PASSWORD", "smtp-pass-WXYZ"),
+            ],
+        )
+        .await;
+        assert!(location(&saved).contains("saved=1"), "{}", location(&saved));
+        // Sealed in the database, never the password itself.
+        let stored = get_option(&db, "MAIL_PASSWORD").await.unwrap().unwrap();
+        let stored = stored.as_str().unwrap().to_owned();
+        assert!(stored.starts_with("enc:v1:"), "{stored}");
+        assert!(!stored.contains("smtp-pass"));
+        // The page shows the last four characters, and the password never.
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(
+            html.contains("WXYZ"),
+            "the masked value shows the last four"
+        );
+        assert!(!html.contains("smtp-pass"), "the password is never shown");
     });
 }
 
