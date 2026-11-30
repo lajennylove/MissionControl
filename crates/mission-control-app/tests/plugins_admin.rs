@@ -355,6 +355,50 @@ fn delete_asks_first_and_removes_the_plugin() {
 }
 
 #[test]
+fn the_delete_form_posts_to_the_plugins_own_route_and_resolves() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugins_delete_route",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            sign_in(&client, &email).await;
+            install(&client, "acme-mail", "Acme Mail", "").await;
+            choose_theme(&client, IGNITE).await;
+            let (_, html) = get(&client, "/mc-admin/plugins").await;
+            // The Delete form names the plugin's own action, and no generic `<slug>/<id>/delete`.
+            assert!(
+                html.contains("action=\"/mc-admin/plugins/acme-mail/actions/delete_plugin\""),
+                "the Delete form posts to the plugin's route"
+            );
+            assert!(
+                !html.contains("/mc-admin/plugins/acme-mail/delete"),
+                "no generic delete route is posted to"
+            );
+            // Confirming the form resolves: a redirect back to the list, which then shows 200.
+            let csrf = token(&client).await;
+            let response = post(
+                &client,
+                "/mc-admin/plugins/acme-mail/actions/delete_plugin",
+                &[("_token", &csrf), ("_back", "/mc-admin/plugins")],
+            )
+            .await;
+            assert_ne!(response.status(), Status::NotFound, "the route resolves");
+            let back = response
+                .headers()
+                .get_one("Location")
+                .unwrap_or("/mc-admin/plugins")
+                .to_owned();
+            drop(response);
+            let (status, _) = get(&client, &back).await;
+            assert_eq!(status, Status::Ok, "{back}");
+            assert!(!plugins.join("acme-mail").exists(), "the folder is gone");
+        },
+    );
+}
+
+#[test]
 fn only_users_with_the_capabilities_see_and_use_the_screen() {
     let dir = tempfile::tempdir().unwrap();
     let plugins = dir.path().join("plugins");

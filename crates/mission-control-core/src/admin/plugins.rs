@@ -27,7 +27,8 @@ use std::sync::Arc;
 
 use ignite_core::{
     ActingUser, ActionAbility, ActionResult, BadgeColor, ColumnDef, FieldDef, FieldKindDef,
-    ListQuery, Page, Row, RowAction, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource,
+    ListFilter, ListQuery, Page, Row, RowAction, RuntimeData, RuntimeError, RuntimeFuture,
+    RuntimeResource,
 };
 use orbit_orm::{Database, Error};
 use serde_json::{Value, json};
@@ -155,7 +156,10 @@ pub fn plugins_resource() -> RuntimeResource {
             .action(|_db, _user, _id, record| remove(record))
             .success_notification_title("Plugin deleted."),
     )
-    .badge(COL_STATUS);
+    .badge(COL_STATUS)
+    // The built-in Delete posts to `<slug>/<id>/delete`, which a plugin's slug does not match.
+    // The plugin's own Delete (`delete_plugin`, above) is the one Delete on the list.
+    .hide_default_delete_when(ListFilter::new());
     resource.fields = vec![
         field(NAME, "Plugin", FieldKindDef::Text),
         field(VERSION, "Version", FieldKindDef::Text),
