@@ -508,6 +508,28 @@ async fn ignite(
     if let Err(e) = schedule_auto_draft_deletion(&scheduler).await {
         log::error!("The daily deletion of old auto-drafts was not scheduled: {e}");
     }
+    // The daily PageSpeed re-tests (SEO > PageSpeed), when the setting is on.
+    mission_control_core::seo::pagespeed::register(
+        &scheduler,
+        std::env::var("IGNITE_SECRET_KEY").unwrap_or_default(),
+    );
+    if let Err(e) = mission_control_core::seo::pagespeed::schedule(&scheduler).await {
+        log::error!("The PageSpeed re-tests were not scheduled: {e}");
+    }
+    // The site audit's steps (SEO > Site audit): they run only while a scan runs.
+    mission_control_core::seo::audit::register(&scheduler);
+    mission_control_core::seo::alerts::register(
+        std::sync::Arc::clone(scheduler.hooks()),
+        std::sync::Arc::clone(scheduler.database()),
+    );
+    if let Err(e) = mission_control_core::seo::audit::schedule(&scheduler).await {
+        log::error!("The site audit steps were not scheduled: {e}");
+    }
+    // The broken link checker's batches (SEO > Broken links): they run only while the setting is on.
+    mission_control_core::seo::broken_links::register(&scheduler);
+    if let Err(e) = mission_control_core::seo::broken_links::schedule(&scheduler).await {
+        log::error!("The broken link check was not scheduled: {e}");
+    }
 
     let frontend =
         Frontend::new(Arc::clone(&db), hooks, theme).with_registry(Arc::clone(&types.registry));

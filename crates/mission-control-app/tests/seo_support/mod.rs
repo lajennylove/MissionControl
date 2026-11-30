@@ -63,6 +63,11 @@ impl Site {
         self.test.db()
     }
 
+    /// The database, shared with a background task.
+    pub fn shared_db(&self) -> std::sync::Arc<Database> {
+        self.test.shared_db()
+    }
+
     pub async fn option(&self, name: &str, value: Value) {
         set_option(self.db(), name, &value)
             .await

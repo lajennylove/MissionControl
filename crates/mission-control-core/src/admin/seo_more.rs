@@ -452,10 +452,20 @@ pub fn tools_fields() -> Vec<FieldDef> {
             "Import: paste CSV rows (source,target,status,match,category,enabled)",
             FieldKindDef::Textarea,
         ),
+        field(
+            "import_htaccess",
+            "Import: paste .htaccess lines (Redirect, RedirectPermanent, RedirectTemp, RedirectMatch)",
+            FieldKindDef::Textarea,
+        ),
         field("import_result", "Last import", FieldKindDef::Textarea),
         field(
             "export_csv",
             "Export: every redirect as CSV",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "export_htaccess",
+            "Export: every redirect as .htaccess lines (RedirectMatch)",
             FieldKindDef::Textarea,
         ),
         field(
@@ -513,6 +523,7 @@ pub async fn tools_read(db: &Database, row: &mut Row) -> Result<(), Error> {
     row.insert("test_url".into(), json!(url));
     row.insert("test_result".into(), json!(result));
     row.insert("import_csv".into(), json!(""));
+    row.insert("import_htaccess".into(), json!(""));
     row.insert(
         "import_result".into(),
         json!(stored["import_result"].as_str().unwrap_or_default()),
@@ -520,6 +531,10 @@ pub async fn tools_read(db: &Database, row: &mut Row) -> Result<(), Error> {
     row.insert(
         "export_csv".into(),
         json!(redirects::to_csv(&redirects::all(db).await?)),
+    );
+    row.insert(
+        "export_htaccess".into(),
+        json!(redirects::to_htaccess(&redirects::all(db).await?)),
     );
     let settings = not_found::Settings::load(db).await?;
     row.insert("log_404".into(), json!(settings.log));
@@ -575,6 +590,13 @@ pub async fn tools_save(db: &Database, input: &Row) -> Result<Result<(), Validat
         .filter(|c| !c.trim().is_empty())
     {
         stored["import_result"] = json!(redirects::import(db, csv).await?.summary());
+    }
+    if let Some(lines) = input
+        .get("import_htaccess")
+        .and_then(Value::as_str)
+        .filter(|c| !c.trim().is_empty())
+    {
+        stored["import_result"] = json!(redirects::import_htaccess(db, lines).await?.summary());
     }
     set_option(db, TOOLS_OPTION, &stored)
         .await
@@ -686,6 +708,10 @@ pub struct SeoServices {
     pub files: SiteFiles,
     /// The admin's address (`/mc-admin`).
     pub admin_path: String,
+    /// The site secret that seals the saved keys (`IGNITE_SECRET_KEY`; empty when unset).
+    pub site_secret: String,
+    /// The database, shared with the background runs the screens start (none in tests).
+    pub db: Option<std::sync::Arc<Database>>,
 }
 
 /// The fields of the robots.txt and .htaccess screen.
@@ -789,6 +815,967 @@ pub async fn robots_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Google (Search Console and Analytics)
+
+/// The option of the Google screen: the Search Console property, the period, and the last runs.
+pub const GOOGLE_OPTION: &str = "mc_seo_google";
+
+/// The fields of the Google screen: the client id, the connection, the Search Console report and
+/// the index check.
+pub fn google_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "client_id",
+            "OAuth client ID (from Google Cloud)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "client_secret",
+            "OAuth client secret (entered here; sealed in the database, shown only by its last four)",
+            FieldKindDef::Text,
+        ),
+        field("status", "Connection", FieldKindDef::Text),
+        field(
+            "connect",
+            "Connect to Google now (saving with this box ticked gives the address to open)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "site_url",
+            "Search Console property (for example https://example.com/)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "days",
+            "Days of Search Console data (1 to 90)",
+            FieldKindDef::Number,
+        ),
+        field(
+            "report_now",
+            "Read the pages' clicks and impressions now",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "pages",
+            "Pages, most clicks first: clicks, impressions, CTR and position",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "inspect_url",
+            "Page to check in the index (its address)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "inspect",
+            "Check the page's index status now",
+            FieldKindDef::Checkbox,
+        ),
+        field("verdict", "Index status", FieldKindDef::Text),
+        field(
+            "ga_property",
+            "Google Analytics 4 property ID (the number in the property's settings)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "ga_report_now",
+            "Read the Analytics totals and top pages now (over the days above)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "ga_summary",
+            "Analytics totals over the period",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "ga_pages",
+            "Top pages by screen views",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Google record: the connection, the saved property and period, and the last reports.
+pub async fn google_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let stored = match get_option(db, GOOGLE_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    let client_id = match get_option(db, crate::seo::google::CLIENT_ID_OPTION).await {
+        Ok(Some(serde_json::Value::String(s))) => s,
+        _ => String::new(),
+    };
+    let status = if crate::seo::google::connected(db).await? {
+        "Connected to Google.".to_owned()
+    } else {
+        "Not connected.".to_owned()
+    };
+    let secret_saved = matches!(
+        get_option(db, crate::seo::google::CLIENT_SECRET_OPTION).await,
+        Ok(Some(Value::String(saved))) if !saved.is_empty()
+    );
+    row.insert("client_id".into(), json!(client_id));
+    row.insert(
+        "client_secret".into(),
+        json!(if secret_saved {
+            "client secret saved"
+        } else {
+            ""
+        }),
+    );
+    row.insert("status".into(), json!(status));
+    row.insert("connect".into(), json!(false));
+    row.insert("site_url".into(), json!(ai_setting(&stored, "site_url")));
+    row.insert(
+        "days".into(),
+        json!(
+            stored
+                .get("days")
+                .and_then(Value::as_i64)
+                .unwrap_or(28)
+                .to_string()
+        ),
+    );
+    row.insert("report_now".into(), json!(false));
+    row.insert("pages".into(), json!(ai_setting(&stored, "pages")));
+    row.insert(
+        "inspect_url".into(),
+        json!(ai_setting(&stored, "inspect_url")),
+    );
+    row.insert("inspect".into(), json!(false));
+    row.insert("verdict".into(), json!(ai_setting(&stored, "verdict")));
+    row.insert(
+        "ga_property".into(),
+        json!(ai_setting(&stored, "ga_property")),
+    );
+    row.insert("ga_report_now".into(), json!(false));
+    row.insert(
+        "ga_summary".into(),
+        json!(ai_setting(&stored, "ga_summary")),
+    );
+    row.insert("ga_pages".into(), json!(ai_setting(&stored, "ga_pages")));
+    Ok(())
+}
+
+/// Saves the Google record: the client id, the property and period, and the connect, report and
+/// index-check actions when they are asked for.
+pub async fn google_save(
+    db: &Database,
+    services: &SeoServices,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let mut stored = match get_option(db, GOOGLE_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    if let Some(id) = text(input, "client_id") {
+        set_option(db, crate::seo::google::CLIENT_ID_OPTION, &json!(id))
+            .await
+            .map_err(meta_error)?;
+    }
+    if let Some(site) = text(input, "site_url") {
+        if !site.is_empty()
+            && !(site.starts_with("https://")
+                || site.starts_with("http://")
+                || site.starts_with("sc-domain:"))
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "site_url",
+                "The property is an address (https://example.com/) or sc-domain:example.com.",
+            )])));
+        }
+        stored["site_url"] = json!(site);
+    }
+    let days = number(input, "days").unwrap_or(28).clamp(1, 90);
+    stored["days"] = json!(days);
+    if let Some(secret) = text(input, "client_secret").filter(|s| !s.is_empty())
+        && let Err(message) =
+            crate::seo::google::save_client_secret(db, &secret, &services.site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "client_secret",
+            message,
+        )])));
+    }
+    let config = crate::seo::google::config(db, &services.site_secret).await?;
+    if flag(input, "connect").unwrap_or(false) {
+        let redirect = crate::seo::google::redirect_uri(db, &services.admin_path).await?;
+        let begun = crate::seo::google::begin(db, &redirect).await?;
+        stored["connect_url"] = json!(begun.url);
+    }
+    let site = ai_setting(&stored, "site_url");
+    if flag(input, "report_now").unwrap_or(false) {
+        stored["pages"] = match crate::seo::google::search_pages(db, &config, &site, days).await {
+            Ok(rows) => json!(
+                rows.iter()
+                    .take(50)
+                    .map(|r| format!(
+                        "{}: {} clicks, {} impressions, CTR {:.1}%, position {:.1}",
+                        r.page,
+                        r.clicks,
+                        r.impressions,
+                        r.ctr * 100.0,
+                        r.position
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            Err(message) => json!(message),
+        };
+    }
+    if flag(input, "inspect").unwrap_or(false) {
+        let page = ai_setting(&stored, "inspect_url");
+        stored["verdict"] = json!(
+            match crate::seo::google::index_status(db, &config, &site, &page).await {
+                Ok(verdict) => verdict,
+                Err(message) => message,
+            }
+        );
+        stored["inspect_url"] = json!(page);
+    }
+    let ga_property = text(input, "ga_property")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    stored["ga_property"] = json!(ga_property);
+    if flag(input, "ga_report_now").unwrap_or(false) {
+        match crate::seo::google::analytics_report(db, &config, &ga_property, days).await {
+            Ok(report) => {
+                stored["ga_summary"] = json!(format!(
+                    "{} sessions, {} users, {} screen views",
+                    report.sessions, report.users, report.page_views
+                ));
+                stored["ga_pages"] = json!(
+                    report
+                        .pages
+                        .iter()
+                        .take(50)
+                        .map(|p| format!("{}: {} screen views", p.path, p.page_views))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+            Err(message) => stored["ga_summary"] = json!(message),
+        }
+    }
+    set_option(db, GOOGLE_OPTION, &stored)
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// llms.txt
+
+/// The fields of the llms.txt screen: the text to serve (empty for the default) and what is
+/// served now.
+pub fn llms_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "text",
+            "The text of /llms.txt (leave empty for the default: the site's title, tagline and posts)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "preview",
+            "What /llms.txt serves now",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The llms.txt record: the saved text, and what the file serves now.
+pub async fn llms_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    row.insert(
+        "text".into(),
+        json!(crate::seo::llms::saved_text(db).await?),
+    );
+    row.insert(
+        "preview".into(),
+        json!(crate::seo::llms::llms_txt(db).await?),
+    );
+    Ok(())
+}
+
+/// Saves the llms.txt text (line breaks as `\n`; empty goes back to the default). A text file
+/// ends with a line break, so one is added when the field's trimmed text lacks it.
+pub async fn llms_save(db: &Database, input: &Row) -> Result<(), Error> {
+    let mut text = text(input, "text")
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    crate::seo::llms::save_text(db, &text).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// AI SEO
+
+/// The option of the AI SEO screen: the provider, its model and address, and the last bulk run.
+pub const AI_OPTION: &str = "mc_seo_ai";
+
+fn ai_setting(stored: &Value, key: &str) -> String {
+    stored
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The fields of the AI SEO screen.
+pub fn ai_fields() -> Vec<FieldDef> {
+    let providers: Vec<(String, String)> = crate::seo::ai::Provider::ALL
+        .iter()
+        .map(|p| (p.slug().to_owned(), p.label().to_owned()))
+        .collect();
+    vec![
+        field("provider", "Provider", FieldKindDef::Select(providers)),
+        field(
+            "model",
+            "Model (blank: the provider's default)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "endpoint",
+            "Address of the API (blank: the provider's own)",
+            FieldKindDef::Url,
+        ),
+        field(
+            "api_key",
+            "API key for the chosen provider (entered here; sealed in the database, shown only by its last four)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "keys",
+            "Keys saved for each provider",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "post_ids",
+            "Posts to fill in (their IDs, separated by spaces or commas; only the empty SEO title and description are written)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "run",
+            "Fill them in now (saving with this box ticked runs it)",
+            FieldKindDef::Checkbox,
+        ),
+        field("result", "Last bulk fill", FieldKindDef::Text),
+    ]
+}
+
+/// The AI SEO record: the provider's settings, the key status of each provider, and the last run.
+pub async fn ai_read(db: &Database, site_secret: &str, row: &mut Row) -> Result<(), Error> {
+    use crate::seo::ai::Provider;
+    let stored = match get_option(db, AI_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    let provider = Provider::parse(&ai_setting(&stored, "provider")).unwrap_or(Provider::OpenAi);
+    let mut keys = Vec::new();
+    for p in Provider::ALL {
+        let state = match crate::seo::ai::read_key(db, p, site_secret).await {
+            Ok(Some(key)) => format!("saved ({})", crate::mail_settings::masked(&key)),
+            Ok(None) => "not set".to_owned(),
+            Err(message) => message,
+        };
+        keys.push(format!("{}: {state}", p.label()));
+    }
+    row.insert("provider".into(), json!(provider.slug()));
+    row.insert("model".into(), json!(ai_setting(&stored, "model")));
+    row.insert("endpoint".into(), json!(ai_setting(&stored, "endpoint")));
+    row.insert("api_key".into(), json!(""));
+    row.insert("keys".into(), json!(keys.join("\n")));
+    row.insert("post_ids".into(), json!(""));
+    row.insert("run".into(), json!(false));
+    row.insert("result".into(), json!(ai_setting(&stored, "result")));
+    Ok(())
+}
+
+/// Saves the AI SEO record: the provider's settings, a new key, and a bulk fill when asked.
+pub async fn ai_save(
+    db: &Database,
+    site_secret: &str,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    use crate::seo::ai::Provider;
+    let stored = match get_option(db, AI_OPTION).await {
+        Ok(Some(value)) => value,
+        _ => json!({}),
+    };
+    let Some(provider) = text(input, "provider").as_deref().and_then(Provider::parse) else {
+        return Ok(Err(ValidationError::with_messages([(
+            "provider",
+            "Choose a provider.",
+        )])));
+    };
+    let model = text(input, "model").unwrap_or_else(|| ai_setting(&stored, "model"));
+    let endpoint = text(input, "endpoint").unwrap_or_else(|| ai_setting(&stored, "endpoint"));
+    if !endpoint.is_empty()
+        && !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "endpoint",
+            "The address is http or https.",
+        )])));
+    }
+    if let Some(key) = text(input, "api_key").filter(|k| !k.is_empty())
+        && let Err(message) = crate::seo::ai::save_key(db, provider, &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+    }
+    let mut result = ai_setting(&stored, "result");
+    if flag(input, "run").unwrap_or(false) {
+        let ids: Vec<i64> = text(input, "post_ids")
+            .unwrap_or_default()
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter_map(|t| t.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .collect();
+        if ids.is_empty() {
+            return Ok(Err(ValidationError::with_messages([(
+                "post_ids",
+                "Enter the IDs of the posts to fill in.",
+            )])));
+        }
+        let key = match crate::seo::ai::read_key(db, provider, site_secret).await {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "api_key",
+                    format!("Save a key for {} first.", provider.label()),
+                )])));
+            }
+            Err(message) => {
+                return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+            }
+        };
+        let base = if endpoint.is_empty() {
+            provider.default_endpoint().to_owned()
+        } else {
+            endpoint.clone()
+        };
+        let model_used = if model.is_empty() {
+            provider.default_model().to_owned()
+        } else {
+            model.clone()
+        };
+        result = match crate::seo::ai::bulk_fill(db, provider, &base, &model_used, &key, &ids).await
+        {
+            Ok(r) => format!(
+                "{} filled, {} skipped (both fields set), {} not written (see the log).",
+                r.filled, r.skipped, r.failed
+            ),
+            Err(message) => format!("The fill did not run: {message}"),
+        };
+    }
+    let saved = json!({
+        "provider": provider.slug(),
+        "model": model,
+        "endpoint": endpoint,
+        "result": result,
+    });
+    set_option(db, AI_OPTION, &saved)
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// PageSpeed
+
+/// The fields of the PageSpeed screen: the API key (entered, never shown: the screen shows the
+/// last four characters of the saved one), the endpoint, a test of one page, and the tests.
+pub fn pagespeed_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "api_key",
+            "Google API key (leave blank to keep the saved one; sealed in the database)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "endpoint",
+            "PageSpeed Insights endpoint (runPagespeed)",
+            FieldKindDef::Url,
+        ),
+        field("url", "Page to test (an address)", FieldKindDef::Url),
+        field(
+            "strategy",
+            "Device",
+            FieldKindDef::Select(vec![
+                ("mobile".to_owned(), "Mobile".to_owned()),
+                ("desktop".to_owned(), "Desktop".to_owned()),
+            ]),
+        ),
+        field(
+            "run",
+            "Test the page now (saving with this box ticked runs it)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "retest",
+            "Test the pages below every day (mobile, with the saved key)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "retest_urls",
+            "Pages to test every day (one address per line, at most 10)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "report",
+            "Tests, newest first: page, device, performance score, lab LCP, CLS and TBT, and the field data",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The PageSpeed record: the endpoint, the key's status, and the tests.
+pub async fn pagespeed_read(db: &Database, site_secret: &str, row: &mut Row) -> Result<(), Error> {
+    let settings = crate::seo::pagespeed::Settings::load(db).await?;
+    let key_line = match crate::seo::pagespeed::read_key(db, site_secret).await {
+        Ok(Some(key)) => format!("Saved key: {}", crate::mail_settings::masked(&key)),
+        Ok(None) => "No key saved.".to_owned(),
+        Err(message) => message,
+    };
+    let report = crate::seo::pagespeed::list(db, 20)
+        .await?
+        .iter()
+        .map(|r| {
+            let field = match &r.field {
+                Some(f) => format!(
+                    "; field data: LCP {} ms, CLS {:.3}, INP {} ms, {}",
+                    f.lcp_ms,
+                    f.cls_milli as f64 / 1000.0,
+                    f.inp_ms,
+                    f.category
+                ),
+                None => String::new(),
+            };
+            format!(
+                "{} ({}): {} performance, lab LCP {} ms, CLS {:.3}, TBT {} ms ({}){}",
+                r.url,
+                r.strategy,
+                r.performance,
+                r.lcp_ms,
+                r.cls_milli as f64 / 1000.0,
+                r.tbt_ms,
+                r.checked_at,
+                field
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    row.insert("api_key".into(), json!(""));
+    row.insert("endpoint".into(), json!(settings.endpoint));
+    row.insert("url".into(), json!(""));
+    row.insert("strategy".into(), json!("mobile"));
+    row.insert("run".into(), json!(false));
+    row.insert("retest".into(), json!(settings.retest));
+    row.insert("retest_urls".into(), json!(settings.urls.join("\n")));
+    row.insert("report".into(), json!(format!("{key_line}\n{report}")));
+    Ok(())
+}
+
+/// Saves the PageSpeed record. A key is sealed with the site secret; a ticked "run" box tests the
+/// page.
+pub async fn pagespeed_save(
+    db: &Database,
+    site_secret: &str,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    if let Some(key) = text(input, "api_key").filter(|k| !k.is_empty())
+        && let Err(message) = crate::seo::pagespeed::save_key(db, &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+    }
+    let mut settings = crate::seo::pagespeed::Settings::load(db).await?;
+    if input.contains_key("retest_urls") || input.contains_key("retest") {
+        let urls: Vec<String> = text(input, "retest_urls")
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if urls.len() > crate::seo::pagespeed::MAX_RETEST_URLS
+            || urls
+                .iter()
+                .any(|u| !(u.starts_with("http://") || u.starts_with("https://")))
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "retest_urls",
+                "Enter at most 10 http or https addresses, one per line.",
+            )])));
+        }
+        settings.urls = urls;
+        settings.retest = flag(input, "retest").unwrap_or(false);
+        crate::seo::pagespeed::save_settings(db, &settings).await?;
+    }
+    if let Some(endpoint) = text(input, "endpoint").filter(|e| !e.is_empty()) {
+        if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+            return Ok(Err(ValidationError::with_messages([(
+                "endpoint",
+                "The endpoint is an http or https address.",
+            )])));
+        }
+        settings.endpoint = endpoint;
+        settings.save(db).await?;
+    }
+    if flag(input, "run").unwrap_or(false) {
+        let Some(page) = text(input, "url").filter(|u| !u.is_empty()) else {
+            return Ok(Err(ValidationError::with_messages([(
+                "url",
+                "Enter the page to test.",
+            )])));
+        };
+        let strategy = text(input, "strategy")
+            .and_then(|s| crate::seo::pagespeed::Strategy::parse(&s))
+            .unwrap_or(crate::seo::pagespeed::Strategy::Mobile);
+        let key = match crate::seo::pagespeed::read_key(db, site_secret).await {
+            Ok(key) => key,
+            Err(message) => {
+                return Ok(Err(ValidationError::with_messages([("api_key", message)])));
+            }
+        };
+        if let Err(message) =
+            crate::seo::pagespeed::run_report(db, &settings.endpoint, key, &page, strategy).await
+        {
+            return Ok(Err(ValidationError::with_messages([("url", message)])));
+        }
+    }
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Broken links
+
+/// The fields of the Broken links screen: the scheduled check, a button to run one batch now,
+/// and the links that failed.
+pub fn broken_links_fields() -> Vec<FieldDef> {
+    let mut batch = field("batch", "Posts per batch (1 to 200)", FieldKindDef::Number);
+    batch.required = true;
+    vec![
+        field(
+            "enabled",
+            "Check the links of the posts every hour (a batch of posts each time)",
+            FieldKindDef::Checkbox,
+        ),
+        batch,
+        field(
+            "run_now",
+            "Check every post now, in the background (saving with this box ticked starts it)",
+            FieldKindDef::Checkbox,
+        ),
+        field("run_progress", "Last full check", FieldKindDef::Text),
+        field(
+            "report",
+            "Broken links: post, address, status and reason",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Broken links record: the settings and the report.
+pub async fn broken_links_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let settings = crate::seo::broken_links::Settings::load(db).await?;
+    let report = crate::seo::broken_links::list(db)
+        .await?
+        .iter()
+        .map(|b| {
+            let status = if b.status == 0 {
+                "no answer".to_owned()
+            } else {
+                b.status.to_string()
+            };
+            format!("post {}: {} ({}): {}", b.post_id, b.url, status, b.message)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    row.insert("enabled".into(), json!(settings.enabled));
+    row.insert("batch".into(), json!(settings.batch.to_string()));
+    let progress = match crate::seo::broken_links::progress(db).await? {
+        Some(p) if p.running => format!(
+            "Running: {} posts, {} addresses checked, {} broken so far.",
+            p.posts, p.links, p.broken
+        ),
+        Some(p) => format!(
+            "Done: {} posts, {} addresses checked, {} broken.",
+            p.posts, p.links, p.broken
+        ),
+        None => "No full check has run.".to_owned(),
+    };
+    row.insert("run_now".into(), json!(false));
+    row.insert("run_progress".into(), json!(progress));
+    row.insert("report".into(), json!(report));
+    Ok(())
+}
+
+/// Saves the Broken links record; a ticked "run now" box runs one batch.
+pub async fn broken_links_save(
+    db: &Database,
+    shared: Option<&std::sync::Arc<Database>>,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let mut settings = crate::seo::broken_links::Settings::load(db).await?;
+    if let Some(batch) = number(input, "batch") {
+        if !(1..=i64::try_from(crate::seo::broken_links::MAX_BATCH).unwrap_or(200)).contains(&batch)
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "batch",
+                "Enter a number from 1 to 200.",
+            )])));
+        }
+        settings.batch = usize::try_from(batch).unwrap_or(crate::seo::broken_links::DEFAULT_BATCH);
+    }
+    settings.enabled = flag(input, "enabled").unwrap_or(false);
+    settings.save(db).await?;
+    if flag(input, "run_now").unwrap_or(false) {
+        match shared {
+            Some(shared) => {
+                let checker = std::sync::Arc::new(crate::seo::broken_links::HttpCheck::new());
+                crate::seo::broken_links::start_background(
+                    std::sync::Arc::clone(shared),
+                    checker,
+                    settings.batch,
+                )
+                .await?;
+            }
+            None => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "run_now",
+                    "Background checks are not available here.",
+                )])));
+            }
+        }
+    }
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Site audit
+
+/// The option of the Site audit screen; its records are the scans, kept in their own tables.
+pub const SITE_AUDIT_OPTION: &str = "mc_seo_site_audit";
+
+/// The fields of the Site audit screen: a scan run in steps by the scheduler, the progress, a
+/// fix for one post's images, the history, the latest scan's problems and their CSV.
+pub fn site_audit_fields() -> Vec<FieldDef> {
+    let mut fix_post = field(
+        "fix_post",
+        "Post whose images get an alt text (its ID)",
+        FieldKindDef::Number,
+    );
+    fix_post.required = false;
+    vec![
+        field(
+            "run",
+            "Start a scan (it runs in steps on the scheduler, a minute apart)",
+            FieldKindDef::Checkbox,
+        ),
+        field("progress", "Scan progress", FieldKindDef::Text),
+        fix_post,
+        field(
+            "fix",
+            "Fill in the missing alt text of that post's images from their file names",
+            FieldKindDef::Checkbox,
+        ),
+        field("history", "Scans, newest first", FieldKindDef::Textarea),
+        field(
+            "findings",
+            "Problems in the latest scan: page, kind and message",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "alert_email",
+            "Alert email: who is mailed the new SEO problems (empty: no alerts)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "new_problems",
+            "New since the previous scan: problems the latest scan found that the scan before did not",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "export",
+            "Export: the latest scan's problems as CSV",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Site audit record: the history and the latest scan's problems.
+pub async fn site_audit_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let scans = crate::seo::audit::history(db, 20).await?;
+    let history = scans
+        .iter()
+        .map(|s| {
+            format!(
+                "{}: {} pages, {} issues, score {}",
+                s.started_at, s.pages, s.issues, s.score
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let findings = match scans.first() {
+        Some(latest) => crate::seo::audit::findings(db, latest.id)
+            .await?
+            .iter()
+            .map(|f| format!("{}: {}: {}", f.title, f.kind, f.message))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => String::new(),
+    };
+    let progress = match crate::seo::audit::running(db).await? {
+        Some(p) => format!("Running: {} pages checked so far.", p.pages),
+        None => "No scan runs.".to_owned(),
+    };
+    let export = match scans.first() {
+        Some(latest) => crate::seo::audit::csv(&crate::seo::audit::findings(db, latest.id).await?),
+        None => String::new(),
+    };
+    row.insert("run".into(), json!(false));
+    row.insert("progress".into(), json!(progress));
+    row.insert("fix_post".into(), json!(""));
+    row.insert("fix".into(), json!(false));
+    row.insert("history".into(), json!(history));
+    let new_problems = match scans.first() {
+        Some(latest) => match crate::seo::audit::new_since_previous(db, latest.id).await? {
+            None => "No earlier scan to compare with.".to_owned(),
+            Some(new) if new.is_empty() => "No new problems since the previous scan.".to_owned(),
+            Some(new) => new
+                .iter()
+                .map(|f| format!("{}: {}: {}", f.title, f.kind, f.message))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+        None => String::new(),
+    };
+    row.insert("findings".into(), json!(findings));
+    row.insert(
+        "alert_email".into(),
+        json!(crate::seo::alerts::recipient(db).await?.unwrap_or_default()),
+    );
+    row.insert("new_problems".into(), json!(new_problems));
+    row.insert("export".into(), json!(export));
+    Ok(())
+}
+
+/// Saves the Site audit record: a ticked "run" box starts a scan, which the scheduler runs in
+/// steps; a ticked "fix" box with a post fills in its images' alt texts.
+pub async fn site_audit_save(
+    db: &Database,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    if let Some(email) = text(input, "alert_email")
+        && let Err(message) = crate::seo::alerts::save_recipient(db, &email).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "alert_email",
+            message,
+        )])));
+    }
+    if flag(input, "run").unwrap_or(false) {
+        crate::seo::audit::start(db).await?;
+    }
+    if flag(input, "fix").unwrap_or(false) {
+        match number(input, "fix_post") {
+            Some(post) if post > 0 => {
+                crate::seo::audit::fix_alt(db, post).await?;
+            }
+            _ => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "fix_post",
+                    "Enter the ID of the post whose images to fix.",
+                )])));
+            }
+        }
+    }
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Internal links
+
+/// The option that holds the ID of the post whose suggestions the screen lists (0: none).
+pub const INTERNAL_LINKS_OPTION: &str = "mc_seo_internal_links_post";
+
+/// The suggestions the screen lists at most.
+const SHOWN_SUGGESTIONS: usize = 20;
+
+/// The fields of the Internal links screen: the post to check, and its suggestions.
+pub fn internal_links_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "post_id",
+            "Post to check (its ID; blank for none)",
+            FieldKindDef::Number,
+        ),
+        field(
+            "suggestions",
+            "Posts it mentions by title and does not link to yet",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Internal links record: the saved post and its suggestions, one line each.
+pub async fn internal_links_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let post_id = match get_option(db, INTERNAL_LINKS_OPTION).await {
+        Ok(value) => value.and_then(|v| v.as_i64()).unwrap_or(0),
+        Err(MetaError::InvalidJson(_)) => 0,
+        Err(MetaError::Database(e)) => return Err(e),
+    };
+    let lines = if post_id > 0 {
+        crate::seo::internal_links::suggestions(db, post_id, SHOWN_SUGGESTIONS)
+            .await?
+            .iter()
+            .map(|s| format!("{} ({} mentions): {}", s.title, s.mentions, s.url))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
+    row.insert(
+        "post_id".into(),
+        json!(if post_id > 0 {
+            post_id.to_string()
+        } else {
+            String::new()
+        }),
+    );
+    row.insert("suggestions".into(), json!(lines));
+    Ok(())
+}
+
+/// Saves the post the Internal links screen checks. A blank field saves none.
+pub async fn internal_links_save(
+    db: &Database,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let Some(value) = text(input, "post_id") else {
+        return Ok(Ok(()));
+    };
+    let id = if value.is_empty() {
+        0
+    } else {
+        match value.parse::<i64>() {
+            Ok(id) if id >= 0 => id,
+            _ => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "post_id",
+                    "Enter the ID of a post, or leave it blank.",
+                )])));
+            }
+        }
+    };
+    set_option(db, INTERNAL_LINKS_OPTION, &json!(id))
+        .await
+        .map_err(meta_error)?;
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Feeds
 
 /// The fields of the RSS feeds screen. `posts_per_rss` and `rss_use_excerpt` are WordPress's
@@ -814,6 +1801,16 @@ pub fn feeds_fields() -> Vec<FieldDef> {
             "links",
             "Print the feed link tags (RSS 2.0, comments, Atom and RDF) in the page head",
             FieldKindDef::Checkbox,
+        ),
+        field(
+            "item_before",
+            "HTML before the text of each item (every format)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "item_after",
+            "HTML after the text of each item (every format)",
+            FieldKindDef::Textarea,
         ),
     ]
 }
@@ -850,10 +1847,10 @@ pub async fn feeds_read(db: &Database, row: &mut Row) -> Result<(), Error> {
         "rss_use_excerpt".into(),
         json!(if excerpt { "1" } else { "0" }),
     );
-    row.insert(
-        "links".into(),
-        json!(feeds::Settings::load(db).await?.links),
-    );
+    let item_text = feeds::Settings::load(db).await?;
+    row.insert("links".into(), json!(item_text.links));
+    row.insert("item_before".into(), json!(item_text.before));
+    row.insert("item_after".into(), json!(item_text.after));
     Ok(())
 }
 
@@ -877,10 +1874,22 @@ pub async fn feeds_save(db: &Database, input: &Row) -> Result<Result<(), Validat
             .await
             .map_err(meta_error)?;
     }
-    feeds::Settings {
+    let current = feeds::Settings::load(db).await?;
+    let settings = feeds::Settings {
         links: flag(input, "links").unwrap_or(false),
+        before: input
+            .get("item_before")
+            .and_then(Value::as_str)
+            .map_or(current.before, str::to_owned),
+        after: input
+            .get("item_after")
+            .and_then(Value::as_str)
+            .map_or(current.after, str::to_owned),
+    };
+    let problems = settings.problems();
+    if !problems.is_empty() {
+        return Ok(Err(ValidationError::with_messages(problems)));
     }
-    .save(db)
-    .await?;
+    settings.save(db).await?;
     Ok(Ok(()))
 }

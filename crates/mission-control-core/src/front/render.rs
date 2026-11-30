@@ -74,7 +74,7 @@ use serde::Serialize;
 
 use super::feed;
 use super::helpers::{
-    HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class, mc_body_open,
+    HeadArgs, PageInfo, TemplateRedirect, TitleParts, Visitor, mc_body_class, mc_body_open,
     mc_document_title, mc_footer, mc_get_title_rss, mc_head, mc_post_class, mc_the_content,
     mc_the_excerpt, mc_the_title, mc_title_rss,
 };
@@ -460,7 +460,7 @@ impl Frontend {
     ///
     /// Fails with the database's error, or the theme's render error.
     pub async fn respond(&self, path: &str, query: &str) -> Result<Response, FrontError> {
-        self.respond_as(path, query, None).await
+        self.respond_as(path, query, None, Visitor::default()).await
     }
 
     /// Answers a preview (`?p=ID&preview=true`): the post `post_id` in its theme template
@@ -477,7 +477,23 @@ impl Frontend {
         query: &str,
         post_id: i64,
     ) -> Result<Response, FrontError> {
-        self.respond_as(path, query, Some(post_id)).await
+        self.respond_as(path, query, Some(post_id), Visitor::default())
+            .await
+    }
+
+    /// Answers a request as [`respond`](Self::respond), with the visitor's headers for the hooks
+    /// (the 404 log keeps the referrer and the user agent).
+    ///
+    /// # Errors
+    ///
+    /// As [`respond`](Self::respond).
+    pub async fn respond_visitor(
+        &self,
+        path: &str,
+        query: &str,
+        visitor: Visitor,
+    ) -> Result<Response, FrontError> {
+        self.respond_as(path, query, None, visitor).await
     }
 
     async fn respond_as(
@@ -485,6 +501,7 @@ impl Frontend {
         path: &str,
         query: &str,
         preview: Option<i64>,
+        visitor: Visitor,
     ) -> Result<Response, FrontError> {
         let db = &*self.db;
         let options = Options::load(db).await?;
@@ -528,7 +545,10 @@ impl Frontend {
                     .await?
             }
         };
-        let page = Arc::new(page_info(&options, &resolved, path, query));
+        let page = Arc::new(PageInfo {
+            visitor,
+            ..page_info(&options, &resolved, path, query)
+        });
         // `template_redirect` (`template-loader.php:23`): before the template is chosen, and
         // before the built-in redirects, which WordPress runs on the same action (`redirect_canonical`,
         // priority 10) after callbacks at priority 1, such as the SEO redirects.
@@ -630,6 +650,9 @@ impl Frontend {
         let excerpts = option(db, "rss_use_excerpt")
             .await?
             .is_some_and(|v| is_truthy(&v));
+        // The text before and after each item (SEO > RSS feeds), in every format.
+        let text = crate::seo::feeds::Settings::load(db).await?;
+        let wrap = |body: &str| crate::seo::feeds::item_body(&text.before, body, &text.after);
         let mut items = Vec::new();
         for (post, view) in main.posts.iter().zip(&views) {
             let mut categories: Vec<String> = Vec::new();
@@ -651,12 +674,12 @@ impl Frontend {
                 pub_date: when.format("%a, %d %b %Y %H:%M:%S +0000").to_string(),
                 categories,
                 guid: format!("{}/?p={}", options.home, post.id),
-                description: view.excerpt.clone(),
+                description: wrap(&view.excerpt),
                 content: (!excerpts).then(|| {
                     if view.password_required {
-                        String::new()
+                        wrap("")
                     } else {
-                        view.content.replace("]]>", "]]&gt;")
+                        wrap(&view.content)
                     }
                 }),
                 published: when.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
@@ -1739,6 +1762,7 @@ fn title_parts(options: &Options, resolved: &Resolved, archive: &ArchiveView) ->
 fn page_info(options: &Options, resolved: &Resolved, path: &str, query: &str) -> PageInfo {
     let post = singular_post(resolved);
     PageInfo {
+        visitor: Visitor::default(),
         path: path.to_owned(),
         query: query.to_owned(),
         home: options.home.clone(),
