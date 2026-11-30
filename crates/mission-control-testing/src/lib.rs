@@ -39,6 +39,8 @@ pub const DATABASE_URL_VAR: &str = "MC_TEST_DATABASE_URL";
 /// this list matches what the migrations create.
 pub const CORE_TABLES: &[&str] = &[
     "not_found_logs",
+    "site_audit_scans",
+    "site_audit_issues",
     "redirects",
     "mail_log",
     "plugin_migrations",

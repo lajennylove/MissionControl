@@ -27,6 +27,7 @@
 //! - **404 monitoring** ([`not_found`]): the log of 404 addresses, one-click redirects, an
 //!   optional automatic redirect and an email notice.
 
+pub mod audit;
 pub mod auto;
 pub mod breadcrumbs;
 pub mod context;

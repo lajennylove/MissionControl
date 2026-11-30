@@ -811,6 +811,69 @@ pub async fn robots_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Site audit
+
+/// The option of the Site audit screen; its records are the scans, kept in their own tables.
+pub const SITE_AUDIT_OPTION: &str = "mc_seo_site_audit";
+
+/// The fields of the Site audit screen: a button-like box that runs a scan, the history and the
+/// latest scan's problems.
+pub fn site_audit_fields() -> Vec<FieldDef> {
+    vec![
+        field(
+            "run",
+            "Run a scan now (reads every published post; saving with this box ticked starts it)",
+            FieldKindDef::Checkbox,
+        ),
+        field("history", "Scans, newest first", FieldKindDef::Textarea),
+        field(
+            "findings",
+            "Problems in the latest scan: page, kind and message",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Site audit record: the history and the latest scan's problems.
+pub async fn site_audit_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let scans = crate::seo::audit::history(db, 20).await?;
+    let history = scans
+        .iter()
+        .map(|s| {
+            format!(
+                "{}: {} pages, {} issues, score {}",
+                s.started_at, s.pages, s.issues, s.score
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let findings = match scans.first() {
+        Some(latest) => crate::seo::audit::findings(db, latest.id)
+            .await?
+            .iter()
+            .map(|f| format!("{}: {}: {}", f.title, f.kind, f.message))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => String::new(),
+    };
+    row.insert("run".into(), json!(false));
+    row.insert("history".into(), json!(history));
+    row.insert("findings".into(), json!(findings));
+    Ok(())
+}
+
+/// Saves the Site audit record: a ticked "run" box starts a scan.
+pub async fn site_audit_save(
+    db: &Database,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    if flag(input, "run").unwrap_or(false) {
+        crate::seo::audit::scan(db).await?;
+    }
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Internal links
 
 /// The option that holds the ID of the post whose suggestions the screen lists (0: none).
