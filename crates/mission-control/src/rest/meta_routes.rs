@@ -24,7 +24,7 @@ use rocket::request::{FromParam, FromRequest, Outcome};
 use rocket::{Data, Request, Route};
 
 use super::auth::RestAuth;
-use super::request::{Reply, params, query_of};
+use super::request::{Reply, query_of, write_params};
 
 /// A name in a path, as WordPress's `(?P<type>[\w-]+)`: ASCII letters, digits, `_` and `-`.
 /// Anything else forwards.
@@ -188,7 +188,7 @@ async fn settings_update(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };

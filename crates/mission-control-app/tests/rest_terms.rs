@@ -787,6 +787,21 @@ async fn a_duplicate_is_term_exists_with_its_id() {
     assert_eq!(json["slug"], json!("news-news"));
 }
 
+/// A visitor's write is refused with 401 `rest_cannot_create` before the body's parameters are
+/// checked, on every write route: the auth check runs first, as WordPress's permission check does.
+#[rocket::async_test]
+async fn a_visitor_is_refused_before_the_parameters_are_checked() {
+    let (site, _) = site().await;
+    for path in ["/mc-json/mc/v2/categories", "/mc-json/mc/v2/tags"] {
+        assert_error(
+            site.post(path, None, json!({})).await,
+            Status::Unauthorized,
+            "rest_cannot_create",
+        )
+        .await;
+    }
+}
+
 #[rocket::async_test]
 async fn writes_need_the_taxonomys_capabilities() {
     let (site, _) = site().await;

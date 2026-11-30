@@ -14,6 +14,8 @@ use mission_control_core::content::{
 };
 use mission_control_core::seo::sitemaps::{OPTION, VIDEOS_META};
 use mission_control_core::types::code::{PostType, Taxonomy as CodeTaxonomy};
+use mission_control_testing::unique_email;
+use orbit_orm::raw;
 use rocket::http::Status;
 use rocket::local::asynchronous::Client;
 use seo_support::Site;
@@ -134,6 +136,72 @@ async fn the_index_lists_the_sitemaps_and_a_post_is_in_its_sitemap() {
     );
     assert_eq!(
         fetch(&client, "/wp-sitemap-video-1.xml").await.0,
+        Status::NotFound
+    );
+}
+
+/// WordPress's users sitemap lists the authors with a published post, and no one else.
+#[rocket::async_test]
+async fn the_users_sitemap_lists_the_authors_with_published_posts() {
+    let site = Site::new().await;
+    site.post("post", "Hello", "hello", 1).await;
+    // A user whose only post is a draft, and a user with no posts: neither is listed.
+    for name in ["drafter", "idle"] {
+        raw::execute(
+            site.db(),
+            "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
+            &[name.into(), unique_email(name).into(), "hash".into()],
+        )
+        .await
+        .unwrap();
+    }
+    let drafter: i64 = raw::fetch_scalar(
+        site.db(),
+        "SELECT id FROM users WHERE name = ?",
+        &["drafter".into()],
+    )
+    .await
+    .unwrap();
+    Post::create(
+        site.db(),
+        NewPost {
+            status: PostStatus::Draft,
+            title: "Draft".to_owned(),
+            slug: "draft".to_owned(),
+            ..NewPost::new(drafter, "post")
+        },
+    )
+    .await
+    .unwrap();
+    let client = site.client(Vec::new()).await;
+
+    let (_, _, index) = fetch(&client, "/wp-sitemap.xml").await;
+    assert!(
+        index.contains("<sitemap><loc>https://example.test/wp-sitemap-users-1.xml</loc></sitemap>"),
+        "{index}"
+    );
+    let (status, kind, users) = fetch(&client, "/wp-sitemap-users-1.xml").await;
+    assert_eq!(status, Status::Ok, "{users}");
+    assert_eq!(kind, "application/xml; charset=UTF-8");
+    // The shared test database keeps users from earlier runs, so the author's nicename may carry
+    // a suffix: read it rather than assume it.
+    let names = mission_control_core::users::nicename::nicenames(site.db())
+        .await
+        .unwrap();
+    let nicename = &names[&site.author];
+    assert!(
+        users.contains(&format!(
+            "<loc>https://example.test/author/{nicename}/</loc>"
+        )),
+        "{users}"
+    );
+    assert!(
+        !users.contains("drafter") && !users.contains("idle"),
+        "{users}"
+    );
+    assert_eq!(users.matches("<loc>").count(), 1, "{users}");
+    assert_eq!(
+        fetch(&client, "/wp-sitemap-users-2.xml").await.0,
         Status::NotFound
     );
 }
