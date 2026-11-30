@@ -871,6 +871,26 @@ pub fn google_fields() -> Vec<FieldDef> {
             FieldKindDef::Checkbox,
         ),
         field("verdict", "Index status", FieldKindDef::Text),
+        field(
+            "ga_property",
+            "Google Analytics 4 property ID (the number in the property's settings)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "ga_report_now",
+            "Read the Analytics totals and top pages now (over the days above)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "ga_summary",
+            "Analytics totals over the period",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "ga_pages",
+            "Top pages by screen views",
+            FieldKindDef::Textarea,
+        ),
     ]
 }
 
@@ -923,6 +943,16 @@ pub async fn google_read(db: &Database, row: &mut Row) -> Result<(), Error> {
     );
     row.insert("inspect".into(), json!(false));
     row.insert("verdict".into(), json!(ai_setting(&stored, "verdict")));
+    row.insert(
+        "ga_property".into(),
+        json!(ai_setting(&stored, "ga_property")),
+    );
+    row.insert("ga_report_now".into(), json!(false));
+    row.insert(
+        "ga_summary".into(),
+        json!(ai_setting(&stored, "ga_summary")),
+    );
+    row.insert("ga_pages".into(), json!(ai_setting(&stored, "ga_pages")));
     Ok(())
 }
 
@@ -1001,6 +1031,31 @@ pub async fn google_save(
             }
         );
         stored["inspect_url"] = json!(page);
+    }
+    let ga_property = text(input, "ga_property")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    stored["ga_property"] = json!(ga_property);
+    if flag(input, "ga_report_now").unwrap_or(false) {
+        match crate::seo::google::analytics_report(db, &config, &ga_property, days).await {
+            Ok(report) => {
+                stored["ga_summary"] = json!(format!(
+                    "{} sessions, {} users, {} screen views",
+                    report.sessions, report.users, report.page_views
+                ));
+                stored["ga_pages"] = json!(
+                    report
+                        .pages
+                        .iter()
+                        .take(50)
+                        .map(|p| format!("{}: {} screen views", p.path, p.page_views))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+            Err(message) => stored["ga_summary"] = json!(message),
+        }
     }
     set_option(db, GOOGLE_OPTION, &stored)
         .await

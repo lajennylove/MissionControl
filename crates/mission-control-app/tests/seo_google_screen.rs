@@ -63,6 +63,10 @@ fn the_callback_connects_and_the_screen_reports_in_both_themes() {
                 "pages",
                 "inspect_url",
                 "verdict",
+                "ga_property",
+                "ga_report_now",
+                "ga_summary",
+                "ga_pages",
             ] {
                 assert!(
                     html.contains(&format!("data-ignite-field=\"{name}\"")),

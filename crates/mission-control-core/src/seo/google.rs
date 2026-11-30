@@ -59,6 +59,8 @@ pub struct Config {
     pub api_base: String,
     /// The URL Inspection API's base address (`https://searchconsole.googleapis.com`).
     pub inspect_base: String,
+    /// The Analytics Data API's base address (`https://analyticsdata.googleapis.com`).
+    pub analytics_base: String,
     /// The site secret (`IGNITE_SECRET_KEY`).
     pub site_secret: String,
 }
@@ -130,6 +132,10 @@ pub async fn config(db: &Database, site_secret: &str) -> Result<Config, Error> {
         inspect_base: or_default(
             text_option(db, "mc_google_inspect_base").await?,
             "https://searchconsole.googleapis.com",
+        ),
+        analytics_base: or_default(
+            text_option(db, "mc_google_analytics_base").await?,
+            "https://analyticsdata.googleapis.com",
         ),
         site_secret: site_secret.to_owned(),
     })
@@ -451,6 +457,94 @@ pub async fn index_status(
         .and_then(Json::as_str)
         .map(str::to_owned)
         .ok_or_else(|| "Google did not report the index status of the page".to_owned())
+}
+
+/// A page's Analytics figures over the period (GA4: sessions, users and screen views).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GaPage {
+    /// The page's path on the site.
+    pub path: String,
+    /// Screen views of the page.
+    pub page_views: i64,
+}
+
+/// The Analytics figures of a GA4 property over the period: the totals, and the top pages by
+/// screen views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyticsReport {
+    /// Sessions in the period.
+    pub sessions: i64,
+    /// Active users in the period.
+    pub users: i64,
+    /// Screen views in the period.
+    pub page_views: i64,
+    /// The top pages, most screen views first.
+    pub pages: Vec<GaPage>,
+}
+
+/// The Analytics figures of the GA4 property `property` (its numeric id) over the last `days`
+/// days: the totals and the top pages, from one `runReport` call.
+///
+/// # Errors
+///
+/// The property is not a number, no connection, the token, or the API refused or did not answer.
+pub async fn analytics_report(
+    db: &Database,
+    cfg: &Config,
+    property: &str,
+    days: i64,
+) -> Result<AnalyticsReport, String> {
+    if property.is_empty() || !property.chars().all(|c| c.is_ascii_digit()) {
+        return Err(
+            "the GA4 property is its numeric ID (the number in the property's settings)".to_owned(),
+        );
+    }
+    let token = access_token(db, cfg).await?;
+    let today = Utc::now().date_naive();
+    let start: NaiveDate = today - chrono::TimeDelta::days(days.clamp(1, 90));
+    let url = format!(
+        "{}/v1beta/properties/{property}:runReport",
+        cfg.analytics_base.trim_end_matches('/')
+    );
+    let body = json!({
+        "dateRanges": [{"startDate": start.to_string(), "endDate": today.to_string()}],
+        "dimensions": [{"name": "pagePath"}],
+        "metrics": [{"name": "sessions"}, {"name": "activeUsers"}, {"name": "screenPageViews"}],
+        "metricAggregations": ["TOTAL"],
+        "orderBys": [{"metric": {"metricName": "screenPageViews"}, "desc": true}],
+        "limit": "50"
+    });
+    let answer = api(url, token, body).await?;
+    let number = |value: Option<&Json>| {
+        value
+            .and_then(|v| v.get("value"))
+            .and_then(Json::as_str)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let totals = answer.pointer("/totals/0/metricValues");
+    let pages = answer
+        .get("rows")
+        .and_then(Json::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| GaPage {
+                    path: row
+                        .pointer("/dimensionValues/0/value")
+                        .and_then(Json::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    page_views: number(row.pointer("/metricValues/2")),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(AnalyticsReport {
+        sessions: number(totals.and_then(|t| t.get(0))),
+        users: number(totals.and_then(|t| t.get(1))),
+        page_views: number(totals.and_then(|t| t.get(2))),
+        pages,
+    })
 }
 
 #[cfg(test)]

@@ -80,8 +80,51 @@ fn config(base: &str, token_url: &str) -> Config {
         token_url: token_url.to_owned(),
         api_base: base.to_owned(),
         inspect_base: base.to_owned(),
+        analytics_base: base.to_owned(),
         site_secret: "test-only-site-secret".to_owned(),
     }
+}
+
+const ANALYTICS: &str = r#"{"rows":[{"dimensionValues":[{"value":"/rust-toolchains/"}],"metricValues":[{"value":"40"},{"value":"25"},{"value":"60"}]},{"dimensionValues":[{"value":"/"}],"metricValues":[{"value":"10"},{"value":"8"},{"value":"12"}]}],"totals":[{"metricValues":[{"value":"50"},{"value":"30"},{"value":"72"}]}]}"#;
+
+#[rocket::async_test]
+async fn analytics_totals_and_top_pages_come_from_the_data_api() {
+    let site = Site::new().await;
+    let db = site.db();
+    let redirect = "https://example.test/mc-admin/seo-google/callback";
+    let begun = google::begin(db, redirect).await.unwrap();
+    let (base, seen) = fake_google(vec![("/token", TOKENS), ("/v1beta/properties/", ANALYTICS)]);
+    let cfg = config(&base, &format!("{base}/token"));
+    google::finish(db, &cfg, "code-1", &begun.state, redirect)
+        .await
+        .unwrap();
+
+    let report = google::analytics_report(db, &cfg, "123456789", 28)
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.sessions, report.users, report.page_views),
+        (50, 30, 72)
+    );
+    assert_eq!(report.pages.len(), 2);
+    assert_eq!(report.pages[0].path, "/rust-toolchains/");
+    assert_eq!(report.pages[0].page_views, 60);
+
+    // The property is a number: anything else is refused before a call is made.
+    assert!(
+        google::analytics_report(db, &cfg, "properties/1", 28)
+            .await
+            .is_err()
+    );
+
+    let records = seen.lock().unwrap().clone();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.starts_with("/v1beta/properties/123456789:runReport")
+                && r.contains("Bearer ya29.access-token")),
+        "{records:?}"
+    );
 }
 
 #[rocket::async_test]
