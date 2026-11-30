@@ -584,3 +584,79 @@ fn each_provider_field_sits_in_its_own_card_in_both_admin_themes() {
         }
     });
 }
+
+#[test]
+fn the_provider_cards_sit_in_a_grid_of_three_columns_at_desktop_width() {
+    run("mail_card_grid", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            // One grid holds every card, and no card sits outside it.
+            let grid_open = html
+                .find("<div class=\"mc-mail-cards\">")
+                .unwrap_or_else(|| panic!("{theme}: no card grid"));
+            let grid_close = grid_open
+                + html[grid_open..]
+                    .find("id=\"mc-mail-connections\"")
+                    .unwrap_or_else(|| panic!("{theme}: no connections"));
+            let cards: Vec<usize> = html
+                .match_indices("<section id=\"mc-mail-card-")
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(cards.len(), 8, "{theme}: the cards");
+            for at in &cards {
+                assert!(*at > grid_open && *at < grid_close, "{theme}: a card outside the grid");
+            }
+            // The grid's CSS: one column on a phone, two from 48rem, three from 64rem (desktop).
+            let css = html.split("<style>").skip(1).collect::<Vec<_>>().join("");
+            assert!(css.contains(".mc-mail .mc-mail-cards {"), "{theme}: grid rule");
+            let desktop = css
+                .find("@media (min-width: 64rem)")
+                .unwrap_or_else(|| panic!("{theme}: no desktop query"));
+            let after = &css[desktop..];
+            let block = &after[after.find('{').unwrap() + 1..];
+            let block = &block[..block.find("}}").unwrap_or(block.len())];
+            assert!(
+                block.contains("repeat(3, minmax(0, 1fr))"),
+                "{theme}: three columns at desktop: {block}"
+            );
+            assert!(css.contains("@media (min-width: 48rem)"), "{theme}: tablet query");
+        }
+    });
+}
+
+#[test]
+fn the_provider_cards_are_one_column_on_a_phone() {
+    run("mail_card_phone", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            let css = html.split("<style>").skip(1).collect::<Vec<_>>().join("");
+            // The grid's base rule (outside any media query, so a phone) is one column. The
+            // style block that holds it has no media query before the rule.
+            let base = html
+                .find(".mc-mail .mc-mail-cards {")
+                .unwrap_or_else(|| panic!("{theme}: no grid rule"));
+            let block_start = html[..base].rfind("<style>").expect("the rule is in a style");
+            assert!(
+                !html[block_start..base].contains("@media"),
+                "{theme}: the base rule is inside a media query"
+            );
+            let block = &html[base..];
+            let block = &block[..block.find('}').unwrap()];
+            assert!(
+                block.contains("grid-template-columns: minmax(0, 1fr)"),
+                "{theme}: one column on a phone: {block}"
+            );
+            // The tablet and desktop widths are the only ones that add columns.
+            assert!(css.contains("@media (min-width: 48rem)"), "{theme}");
+            assert!(css.contains("@media (min-width: 64rem)"), "{theme}");
+        }
+    });
+}

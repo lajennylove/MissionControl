@@ -266,8 +266,12 @@ enum Tone {
 
 /// Both themes: a table wider than the page scrolls in its own box, so a phone's page never
 /// scrolls sideways.
-const MAIL_STYLE: &str =
-    "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }</style>";
+const MAIL_STYLE: &str = "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }\
+    .mc-mail .mc-mail-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; }\
+    .mc-mail .mc-mail-cards > section { margin: 0; display: flex; flex-direction: column; }\
+    @media (min-width: 48rem) { .mc-mail .mc-mail-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }\
+    @media (min-width: 64rem) { .mc-mail .mc-mail-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }\
+    </style>";
 
 /// The WordPress theme's status colours and spacing, which its layout does not name. Scoped to
 /// the Mail page.
@@ -744,7 +748,7 @@ fn settings_form(
     ]
     .concat();
     format!(
-        "<form method=\"post\" action=\"{base}/settings\">{}{cards}{}</form>",
+        "<form method=\"post\" action=\"{base}/settings\">{}<div class=\"mc-mail-cards\">{cards}</div>{}</form>",
         hidden_token(token),
         look.actions(&look.button("Save the mail settings", true)),
     )
