@@ -614,17 +614,43 @@ fn settings_form(
     states: &[(String, mail_settings::SecretStatus)],
 ) -> String {
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
-    let general = card_fields(
-        look,
-        values,
-        &[
+    // The Mailer is a choice of every mailer the plugin knows (Emailit among them), with the
+    // saved one selected; its name is unchanged.
+    let mailer_choice = {
+        let saved = setting(values, "MAIL_MAILER");
+        let mut options = String::new();
+        for m in mail_settings::MAILERS {
+            let sel = if Some(m) == saved { " selected" } else { "" };
+            options.push_str(&format!("<option value=\"{m}\"{sel}>{m}</option>"));
+        }
+        format!(
+            "<select id=\"MAIL_MAILER\" name=\"MAIL_MAILER\" class=\"{}\">{options}</select>",
+            look.input_class()
+        )
+    };
+    let general = {
+        let mut rows = String::new();
+        for name in [
             "MAIL_DKIM_SELECTOR",
             "MAIL_MAILER",
             "MAIL_FROM_ADDRESS",
             "MAIL_FROM_NAME",
             "MAIL_ENCRYPTION",
-        ],
-    );
+        ] {
+            if name == "MAIL_MAILER" {
+                rows.push_str(&look.field(name, label_of(name), &mailer_choice, ""));
+            } else {
+                let value = setting(values, name).unwrap_or("");
+                rows.push_str(&look.field(
+                    name,
+                    label_of(name),
+                    &look.input("text", name, value, ""),
+                    "",
+                ));
+            }
+        }
+        look.fields(&rows)
+    };
     let smtp = format!(
         "{}{}",
         card_fields(
@@ -697,6 +723,7 @@ fn settings_form(
         "SPARKPOST_API_KEY",
         "GMAIL_CLIENT_SECRET",
         "OUTLOOK_CLIENT_SECRET",
+        "EMAILIT_API_KEY",
     ];
     let others: Vec<&str> = states
         .iter()
@@ -752,6 +779,18 @@ fn settings_form(
             "Outlook",
             "Sends through your Microsoft account: the client id and secret, then connect.",
             &oauth("outlook", "Outlook", "OUTLOOK_CLIENT_ID", "OUTLOOK_CLIENT_SECRET"),
+        ),
+        provider_card(
+            look,
+            "emailit",
+            "Emailit",
+            "Sends through Emailit with its API key, sealed with the site secret.",
+            &card_secrets(
+                look,
+                states,
+                &["EMAILIT_API_KEY"],
+                "Choose Emailit as the mailer to enter its key."
+            ),
         ),
         provider_card(
             look,

@@ -606,7 +606,7 @@ fn the_provider_cards_sit_in_a_grid_of_three_columns_at_desktop_width() {
                 .match_indices("<section id=\"mc-mail-card-")
                 .map(|(i, _)| i)
                 .collect();
-            assert_eq!(cards.len(), 8, "{theme}: the cards");
+            assert_eq!(cards.len(), 9, "{theme}: the cards");
             for at in &cards {
                 assert!(*at > grid_open && *at < grid_close, "{theme}: a card outside the grid");
             }
@@ -760,5 +760,59 @@ fn every_mail_page_button_has_a_gap_above_and_below_in_wordpress() {
         let rule = &css[at..at + css[at..].find('}').unwrap()];
         assert!(rule.contains("margin-top: 8px"), "a gap above: {rule}");
         assert!(rule.contains("margin-bottom: 8px"), "a gap below: {rule}");
+    });
+}
+
+#[test]
+fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
+    run("mail_emailit", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            // The Emailit card is one of the grid's cards, with its heading and its key.
+            let grid_open = html.find("<div class=\"mc-mail-cards\">").expect("the grid");
+            let at = html
+                .find("<section id=\"mc-mail-card-emailit\"")
+                .unwrap_or_else(|| panic!("{theme}: no Emailit card"));
+            assert!(at > grid_open, "{theme}: the Emailit card is outside the grid");
+            let body = card_html(&html, "emailit");
+            assert!(body.contains("Emailit"), "{theme}: the Emailit heading");
+            assert!(
+                body.contains("Choose Emailit as the mailer to enter its key."),
+                "{theme}: the Emailit note"
+            );
+            // Emailit is a choice of the Mailer in General.
+            assert!(
+                html.contains("<option value=\"emailit\""),
+                "{theme}: Emailit in the Mailer choice"
+            );
+            // The key is in the Emailit card only, and in no other card.
+            assert_eq!(html.matches("name=\"EMAILIT_API_KEY\"").count(), 0, "{theme}: no key box until Emailit is chosen");
+        }
+        // Choose Emailit and save a key: it is stored sealed and shown by its last four only.
+        let csrf = token(&client).await;
+        let saved = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[
+                ("_token", &csrf),
+                ("MAIL_MAILER", "emailit"),
+                ("MAIL_FROM_ADDRESS", "noreply@example.test"),
+                ("EMAILIT_API_KEY", "em_fake_key_WXYZ"),
+            ],
+        )
+        .await;
+        assert!(location(&saved).contains("saved=1"), "{}", location(&saved));
+        let stored = get_option(&db, "EMAILIT_API_KEY").await.unwrap().unwrap();
+        let stored = stored.as_str().unwrap().to_owned();
+        assert!(stored.starts_with("enc:v1:"), "sealed: {stored}");
+        assert!(!stored.contains("em_fake_key"));
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(html.contains("WXYZ"), "the last four are shown");
+        assert!(!html.contains("em_fake_key"), "the key is never shown");
+        assert!(html.contains("name=\"EMAILIT_API_KEY\""), "the key box is in the Emailit card");
     });
 }
