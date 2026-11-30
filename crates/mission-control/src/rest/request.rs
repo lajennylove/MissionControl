@@ -8,6 +8,7 @@
 
 use std::io::Cursor;
 
+use mission_control_core::rest::auth::not_logged_in;
 use mission_control_core::rest::{Params, RestError, RestResponse, parse_form};
 use rocket::data::{Limits, ToByteUnit};
 use rocket::http::uri::Origin;
@@ -15,6 +16,8 @@ use rocket::http::{ContentType, Header, Status};
 use rocket::request::FromParam;
 use rocket::response::{self, Responder};
 use rocket::{Data, Request, Response};
+
+use super::auth::RestAuth;
 use serde_json::Value;
 
 /// An id in a path: digits only, as WordPress's `(?P<id>[\d]+)`, that fit an `i64`. Anything
@@ -64,6 +67,22 @@ pub(crate) fn query_of<'a>(origin: &'a Origin<'_>) -> &'a str {
 /// Rocket's `rest` limit, as any Rocket data limit: `limits.rest = "16 MiB"` under a profile in
 /// `Rocket.toml`, or `ROCKET_LIMITS={rest="16 MiB"}`.
 pub(crate) const REST_BODY_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// The parameters of a write. A visitor is refused first, with 401 `rest_not_logged_in`, before
+/// the body is read or any parameter is checked: WordPress's permission check runs before its
+/// arguments are validated, so every write route answers an anonymous request the same way.
+pub(crate) async fn write_params(
+    auth: &RestAuth,
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    data: Data<'_>,
+) -> Result<Params, RestError> {
+    if auth.user().is_none() {
+        return Err(not_logged_in());
+    }
+    params(origin, content_type, limits, data).await
+}
 
 /// The request's parameters: the query string's, then the body's over them.
 pub(crate) async fn params(

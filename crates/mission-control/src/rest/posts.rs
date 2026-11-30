@@ -22,7 +22,7 @@ use rocket::request::{FromRequest, Outcome};
 use rocket::{Data, Request, Route};
 
 use super::auth::RestAuth;
-use super::request::{Id, Reply, params, query_of};
+use super::request::{Id, Reply, query_of, write_params};
 
 /// The post type a route's `rest_base` names, when the REST API serves it. Any other forwards.
 struct Served(PostType);
@@ -168,7 +168,7 @@ async fn create(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };
@@ -189,7 +189,7 @@ async fn update(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };
@@ -291,7 +291,7 @@ async fn delete(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };

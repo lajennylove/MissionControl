@@ -735,7 +735,7 @@ async fn refused_uploads_get_wordpresss_codes() {
         site.upload_raw(None, "photo.jpg", "image/jpeg", jpeg(20, 20), "")
             .await,
         Status::Unauthorized,
-        "rest_cannot_create",
+        "rest_not_logged_in",
     )
     .await;
     // Attaching to a post the user may not edit.
