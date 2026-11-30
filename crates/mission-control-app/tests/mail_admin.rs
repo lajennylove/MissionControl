@@ -5,7 +5,7 @@
 
 mod admin_support;
 
-use admin_support::{get, location, post, run, sign_in, token, user};
+use admin_support::{choose_theme, get, location, post, run, sign_in, token, user};
 
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::mail_log::recent;
@@ -318,5 +318,60 @@ fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
             stored,
             "an empty field keeps the saved key"
         );
+    });
+}
+
+/// The Mail page's sections and key controls, in both admin themes (a layout test: it checks what
+/// is drawn, each theme with its own controls). Every view keeps its section.
+#[test]
+fn the_mail_page_draws_its_sections_in_both_admin_themes() {
+    run("mail_layout", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for (theme, own) in [
+            ("", "ig-btn ig-btn-primary"),
+            ("wordpress", "button button-primary"),
+        ] {
+            choose_theme(&client, theme).await;
+            // A submit button, not a tab (the current tab is styled alike).
+            let own = format!("<button type=\"submit\" class=\"{own}\">");
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            for id in [
+                "mc-mail-settings",
+                "mc-mail-connections",
+                "mc-mail-test",
+                "mc-mail-log",
+            ] {
+                assert!(html.contains(&format!("id=\"{id}\"")), "{theme}: {id}");
+            }
+            for control in [
+                "name=\"MAIL_MAILER\"",
+                "name=\"MAIL_FROM_ADDRESS\"",
+                "Save the mail settings",
+                "Connect Gmail",
+                "Send the test email",
+                own.as_str(),
+            ] {
+                assert!(html.contains(control), "{theme}: {control}");
+            }
+            // The views with a form keep its button; connectivity, diagnostics and health show
+            // results only.
+            for (view, has_form) in [
+                ("setup", true),
+                ("connectivity", false),
+                ("diagnostics", false),
+                ("tester", true),
+                ("health", false),
+            ] {
+                let (status, html) = get(&client, &format!("/mc-admin/mail?view={view}")).await;
+                assert_eq!(status, Status::Ok, "{theme}: {view}");
+                assert!(
+                    html.contains(&format!("id=\"mc-mail-{view}\"")),
+                    "{theme}: {view}"
+                );
+                assert_eq!(html.contains(&own), has_form, "{theme}: {view} button");
+            }
+        }
     });
 }
