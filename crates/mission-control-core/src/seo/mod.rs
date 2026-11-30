@@ -28,6 +28,7 @@
 //!   optional automatic redirect and an email notice.
 
 pub mod ai;
+pub mod alerts;
 pub mod audit;
 pub mod auto;
 pub mod breadcrumbs;

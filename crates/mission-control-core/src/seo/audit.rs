@@ -458,12 +458,21 @@ pub const STEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 /// Registers the scheduled step: while a scan runs, each run checks [`STEP_PAGES`] pages.
 pub fn register(scheduler: &crate::scheduler::Scheduler) {
     let db = std::sync::Arc::clone(scheduler.database());
+    let hooks = std::sync::Arc::clone(scheduler.hooks());
     scheduler.hooks().add_action(
         STEP,
         crate::hooks::DEFAULT_PRIORITY,
         crate::hooks::Owner::Core,
         move |(): &()| match tokio::runtime::Handle::current().block_on(step(&db, STEP_PAGES)) {
-            Ok(Step::Done { scan_id }) => log::info!("The site audit {scan_id} finished"),
+            Ok(Step::Done { scan_id }) => {
+                log::info!("The site audit {scan_id} finished");
+                // SEO alerts, reading (c): the new problems of the finished scan are mailed.
+                let mailed = tokio::runtime::Handle::current()
+                    .block_on(super::alerts::send_scan_alert(&db, &hooks, scan_id));
+                if let Err(e) = mailed {
+                    log::error!("The site audit alert could not be sent: {e}");
+                }
+            }
             Ok(_) => {}
             Err(e) => log::error!("could not run the site audit step: {e}"),
         },

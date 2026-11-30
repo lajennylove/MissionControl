@@ -135,7 +135,7 @@ pub async fn new_problems(
 }
 
 /// Whether another published post has the page's effective title.
-async fn duplicate_title(db: &Database, id: i64, page: &Page) -> Result<bool, Error> {
+pub(crate) async fn duplicate_title(db: &Database, id: i64, page: &Page) -> Result<bool, Error> {
     let title = effective_title(page);
     if title.is_empty() {
         return Ok(false);

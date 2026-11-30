@@ -524,6 +524,10 @@ async fn ignite(
     }
     // The site audit's steps (SEO > Site audit): they run only while a scan runs.
     mission_control_core::seo::audit::register(&scheduler);
+    mission_control_core::seo::alerts::register(
+        std::sync::Arc::clone(scheduler.hooks()),
+        std::sync::Arc::clone(scheduler.database()),
+    );
     if let Err(e) = mission_control_core::seo::audit::schedule(&scheduler).await {
         log::error!("The site audit steps were not scheduled: {e}");
     }

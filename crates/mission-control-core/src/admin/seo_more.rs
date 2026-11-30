@@ -1587,6 +1587,11 @@ pub fn site_audit_fields() -> Vec<FieldDef> {
             FieldKindDef::Textarea,
         ),
         field(
+            "alert_email",
+            "Alert email: who is mailed the new SEO problems (empty: no alerts)",
+            FieldKindDef::Text,
+        ),
+        field(
             "new_problems",
             "New since the previous scan: problems the latest scan found that the scan before did not",
             FieldKindDef::Textarea,
@@ -1647,6 +1652,10 @@ pub async fn site_audit_read(db: &Database, row: &mut Row) -> Result<(), Error> 
         None => String::new(),
     };
     row.insert("findings".into(), json!(findings));
+    row.insert(
+        "alert_email".into(),
+        json!(crate::seo::alerts::recipient(db).await?.unwrap_or_default()),
+    );
     row.insert("new_problems".into(), json!(new_problems));
     row.insert("export".into(), json!(export));
     Ok(())
@@ -1658,6 +1667,14 @@ pub async fn site_audit_save(
     db: &Database,
     input: &Row,
 ) -> Result<Result<(), ValidationError>, Error> {
+    if let Some(email) = text(input, "alert_email")
+        && let Err(message) = crate::seo::alerts::save_recipient(db, &email).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "alert_email",
+            message,
+        )])));
+    }
     if flag(input, "run").unwrap_or(false) {
         crate::seo::audit::start(db).await?;
     }
