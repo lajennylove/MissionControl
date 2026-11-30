@@ -281,6 +281,8 @@ const WP_STYLE: &str = "<style>\
     .mc-mail .mc-mail-section h3 { color: #1d2327; font-size: 1.1em; margin: 1.5em 0 0.3em; }\
     .mc-mail .form-table { margin-top: 0.5em; }\
     .mc-mail .form-table th { width: 200px; }\
+    .mc-mail .mc-mail-card { background: #fff; border: 1px solid #c3c4c7; border-radius: 4px; padding: 0.25em 1.25em 1em; margin: 0 0 16px; }\
+    .mc-mail .mc-mail-card h3 { color: #1d2327; font-size: 1.1em; margin: 0.9em 0 0.2em; }\
     </style>";
 
 impl Look {
@@ -528,9 +530,26 @@ fn hidden_token(token: &str) -> String {
 }
 
 /// The settings form: one input per setting, prefilled, then the secrets and Save.
-fn settings_form(look: Look, token: &str, values: &[(String, String)], secrets: &str) -> String {
+/// One provider's card: its id, its heading, one line on what it is for, and its body (fields,
+/// secrets, a connect link). Every card is in the form, so a save sends every setting.
+fn provider_card(look: Look, id: &str, title: &str, lead: &str, body: &str) -> String {
+    let (class, text) = if look.wordpress {
+        ("mc-mail-card", "description")
+    } else {
+        ("ig-card mb-4", "text-sm")
+    };
+    format!(
+        "<section id=\"mc-mail-card-{id}\" class=\"{class}\" aria-labelledby=\"mc-mail-card-{id}-title\">\
+         <h3 id=\"mc-mail-card-{id}-title\">{}</h3><p class=\"{text}\">{}</p>{body}</section>",
+        escape(title),
+        escape(lead)
+    )
+}
+
+/// The fields `names` of a card, prefilled, in the form's table or stack.
+fn card_fields(look: Look, values: &[(String, String)], names: &[&str]) -> String {
     let mut rows = String::new();
-    for name in FORM_NAMES {
+    for name in names {
         let value = setting(values, name).unwrap_or("");
         rows.push_str(&look.field(
             name,
@@ -539,10 +558,194 @@ fn settings_form(look: Look, token: &str, values: &[(String, String)], secrets: 
             "",
         ));
     }
+    look.fields(&rows)
+}
+
+/// The secrets of a card, from the offered `states`, or a line saying which mailer shows them.
+fn card_secrets(
+    look: Look,
+    states: &[(String, mail_settings::SecretStatus)],
+    names: &[&str],
+    hint: &str,
+) -> String {
+    let mine: Vec<(String, mail_settings::SecretStatus)> = states
+        .iter()
+        .filter(|(name, _)| names.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    if mine.is_empty() {
+        look.note(hint)
+    } else {
+        secret_table(look, &mine, true)
+    }
+}
+
+/// The settings form: one card per provider (General, SMTP, Mailgun, SendGrid, SparkPost, Gmail,
+/// Outlook), each with its own fields and secrets, then Save. Every setting is in the form, so
+/// the save is the same as with one flat form.
+fn settings_form(
+    look: Look,
+    token: &str,
+    values: &[(String, String)],
+    states: &[(String, mail_settings::SecretStatus)],
+) -> String {
+    let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    let general = card_fields(
+        look,
+        values,
+        &[
+            "MAIL_DKIM_SELECTOR",
+            "MAIL_MAILER",
+            "MAIL_FROM_ADDRESS",
+            "MAIL_FROM_NAME",
+            "MAIL_ENCRYPTION",
+        ],
+    );
+    let smtp = format!(
+        "{}{}",
+        card_fields(
+            look,
+            values,
+            &["MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_AUTH"]
+        ),
+        card_secrets(
+            look,
+            states,
+            &["MAIL_PASSWORD"],
+            "Choose SMTP as the mailer to enter its password."
+        ),
+    );
+    let mailgun = format!(
+        "{}{}",
+        card_fields(look, values, &["MAILGUN_DOMAIN", "MAILGUN_ENDPOINT"]),
+        card_secrets(
+            look,
+            states,
+            &["MAILGUN_SECRET"],
+            "Choose Mailgun as the mailer to enter its key."
+        ),
+    );
+    let sendgrid = format!(
+        "{}{}",
+        card_fields(look, values, &["SENDGRID_REGION"]),
+        card_secrets(
+            look,
+            states,
+            &["SENDGRID_API_KEY"],
+            "Choose SendGrid as the mailer to enter its key."
+        ),
+    );
+    let sparkpost = format!(
+        "{}{}",
+        card_fields(look, values, &["SPARKPOST_REGION"]),
+        card_secrets(
+            look,
+            states,
+            &["SPARKPOST_API_KEY"],
+            "Choose SparkPost as the mailer to enter its key."
+        ),
+    );
+    // Gmail and Outlook: the client id and secret, then the connect button (the same link as
+    // the Connections table).
+    let oauth = |slug: &str, label: &str, field: &str, secret: &str| {
+        format!(
+            "{}{}{}",
+            card_fields(look, values, &[field]),
+            card_secrets(
+                look,
+                states,
+                &[secret],
+                &format!("Choose {label} as the mailer to enter its client secret.")
+            ),
+            look.link(
+                &format!("{base}/oauth/{slug}/redirect"),
+                &format!("Connect {label}"),
+                false
+            ),
+        )
+    };
+    // The keys of the other mailers (Emailit, Mailjet, Postmark and the rest) keep their own card,
+    // so none of them is lost from the form.
+    let named = [
+        "MAIL_PASSWORD",
+        "MAILGUN_SECRET",
+        "SENDGRID_API_KEY",
+        "SPARKPOST_API_KEY",
+        "GMAIL_CLIENT_SECRET",
+        "OUTLOOK_CLIENT_SECRET",
+    ];
+    let others: Vec<&str> = states
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !named.contains(name))
+        .collect();
+    let cards = [
+        provider_card(
+            look,
+            "general",
+            "General",
+            "Who the mail comes from, and the mailer that sends it.",
+            &general,
+        ),
+        provider_card(
+            look,
+            "smtp",
+            "SMTP",
+            "The server and the login for mail sent through an SMTP server.",
+            &smtp,
+        ),
+        provider_card(
+            look,
+            "mailgun",
+            "Mailgun",
+            "The domain and endpoint of your Mailgun account, and its key.",
+            &mailgun,
+        ),
+        provider_card(
+            look,
+            "sendgrid",
+            "SendGrid",
+            "The region of your SendGrid account, and its key.",
+            &sendgrid,
+        ),
+        provider_card(
+            look,
+            "sparkpost",
+            "SparkPost",
+            "The region of your SparkPost account, and its key.",
+            &sparkpost,
+        ),
+        provider_card(
+            look,
+            "gmail",
+            "Gmail",
+            "Sends through your Google account: the client id and secret, then connect.",
+            &oauth("gmail", "Gmail", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET"),
+        ),
+        provider_card(
+            look,
+            "outlook",
+            "Outlook",
+            "Sends through your Microsoft account: the client id and secret, then connect.",
+            &oauth("outlook", "Outlook", "OUTLOOK_CLIENT_ID", "OUTLOOK_CLIENT_SECRET"),
+        ),
+        provider_card(
+            look,
+            "other",
+            "Other mailers",
+            "The key of any other mailer: choose it in General, then enter its key here.",
+            &card_secrets(
+                look,
+                states,
+                &others,
+                "Choose a mailer that needs a key to enter it here."
+            ),
+        ),
+    ]
+    .concat();
     format!(
-        "<form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/settings\">{}{}{secrets}{}</form>",
+        "<form method=\"post\" action=\"{base}/settings\">{}{cards}{}</form>",
         hidden_token(token),
-        look.fields(&rows),
         look.actions(&look.button("Save the mail settings", true)),
     )
 }
@@ -820,16 +1023,7 @@ async fn main_section(
         )),
         look.actions(&look.button("Send the test email", true)),
     );
-    let settings = settings_form(
-        look,
-        token,
-        values,
-        &format!(
-            "{}{}",
-            look.sub("Secrets"),
-            secret_table(look, &states, true)
-        ),
-    );
+    let settings = settings_form(look, token, values, &states);
     [
         look.section(
             "mc-mail-settings",

@@ -501,3 +501,86 @@ fn the_mail_page_draws_its_sections_in_both_admin_themes() {
         }
     });
 }
+
+/// The HTML of the provider card `id`: from its opening tag to the next card, or to the
+/// connections section, which follows the cards.
+fn card_html<'a>(html: &'a str, id: &str) -> &'a str {
+    // The card's section tag (its heading also has an id starting `mc-mail-card-`).
+    let start = html
+        .find(&format!("<section id=\"mc-mail-card-{id}\""))
+        .unwrap_or_else(|| panic!("no card `{id}`"));
+    let rest = &html[start + 1..];
+    let end = ["<section id=\"mc-mail-card-", "id=\"mc-mail-connections\""]
+        .iter()
+        .filter_map(|marker| rest.find(marker))
+        .min()
+        .map(|e| start + 1 + e)
+        .unwrap_or(html.len());
+    &html[start..end]
+}
+
+#[test]
+fn each_provider_field_sits_in_its_own_card_in_both_admin_themes() {
+    // The cards, and the settings each holds (a field is in one card only).
+    const CARDS: [(&str, &[&str]); 7] = [
+        (
+            "general",
+            &[
+                "MAIL_DKIM_SELECTOR",
+                "MAIL_MAILER",
+                "MAIL_FROM_ADDRESS",
+                "MAIL_FROM_NAME",
+                "MAIL_ENCRYPTION",
+            ],
+        ),
+        (
+            "smtp",
+            &["MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_AUTH"],
+        ),
+        ("mailgun", &["MAILGUN_DOMAIN", "MAILGUN_ENDPOINT"]),
+        ("sendgrid", &["SENDGRID_REGION"]),
+        ("sparkpost", &["SPARKPOST_REGION"]),
+        ("gmail", &["GMAIL_CLIENT_ID"]),
+        ("outlook", &["OUTLOOK_CLIENT_ID"]),
+    ];
+    run("mail_cards", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            for (card, fields) in CARDS {
+                let body = card_html(&html, card);
+                for field in fields {
+                    assert!(
+                        body.contains(&format!("name=\"{field}\"")),
+                        "{theme}: {field} is not in the {card} card"
+                    );
+                }
+                // No other provider's field is in this card.
+                for (other, other_fields) in CARDS {
+                    if other == card {
+                        continue;
+                    }
+                    for field in other_fields {
+                        assert!(
+                            !body.contains(&format!("name=\"{field}\"")),
+                            "{theme}: {field} is in the {card} card, not the {other} card"
+                        );
+                    }
+                }
+            }
+            // Each field is in the form once.
+            for (_, fields) in CARDS {
+                for field in fields {
+                    assert_eq!(
+                        html.matches(&format!("name=\"{field}\"")).count(),
+                        1,
+                        "{theme}: {field}"
+                    );
+                }
+            }
+        }
+    });
+}
