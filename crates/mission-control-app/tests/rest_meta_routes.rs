@@ -955,3 +955,86 @@ async fn editable_settings_list_no_default_in_discovery() {
     assert!(edit["posts_per_page"].get("default").is_none());
     assert_eq!(edit["email"]["format"], "email");
 }
+
+/// The llms.txt text over REST (`/mc-json/mc/v2/seo/llms`, Mission Control's SEO texts, which
+/// have no WordPress equivalent): administrators read and write it as the settings are read,
+/// and the text is the one `/llms.txt` serves.
+#[rocket::async_test]
+async fn the_llms_text_is_read_and_written_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/llms", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/llms", Some("editor")).await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.send(
+            "PUT",
+            "/mc-json/mc/v2/seo/llms",
+            "editor",
+            json!({"text": "# Taken\n"}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    // Nothing is saved yet: the default names the site.
+    let read = ok(site.get("/mc-json/mc/v2/seo/llms", Some("admin")).await).await;
+    assert_eq!(read["saved"], false);
+    assert!(
+        read["text"].as_str().unwrap().starts_with("# Test Site"),
+        "{read}"
+    );
+
+    let written = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/llms",
+            "admin",
+            json!({"text": "# Mine\n> Hand written\n"}),
+        )
+        .await)
+    .await;
+    assert_eq!(written["saved"], true);
+    assert_eq!(written["text"], "# Mine\n> Hand written\n");
+    assert_eq!(
+        mission_control_core::seo::llms::saved_text(site.db())
+            .await
+            .unwrap(),
+        "# Mine\n> Hand written\n"
+    );
+
+    assert_error(
+        site.send(
+            "POST",
+            "/mc-json/mc/v2/seo/llms",
+            "admin",
+            json!({"text": 5}),
+        )
+        .await,
+        Status::BadRequest,
+        "rest_invalid_param",
+    )
+    .await;
+
+    // Empty text goes back to the default.
+    let reset = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/llms",
+            "admin",
+            json!({"text": ""}),
+        )
+        .await)
+    .await;
+    assert_eq!(reset["saved"], false);
+}
