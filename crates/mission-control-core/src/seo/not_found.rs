@@ -8,14 +8,12 @@
 //! request a rule already answered is no 404). The settings are the option [`OPTION`]
 //! ([`Settings`]); the log is the `not_found_logs` table.
 //!
-//! The email goes through a [`Notifier`], which the app gives the front end
-//! ([`Frontend::with_notifier`](crate::front::Frontend::with_notifier)): the admin panel's mailer
-//! in the real app. It is sent from a background task, so a slow mail provider never holds a
-//! visitor's page, and at most one email is sent per [`NOTICE_INTERVAL_SECONDS`]: a bot that asks
-//! for a thousand addresses fills the log, not a mailbox.
+//! The email is sent with [`mc_send_mail`](crate::mail::mc_send_mail), so the active mail
+//! transport (a mail plugin) sends it, as WordPress sends it through `wp_mail`. It is sent from
+//! a background task, so a slow mail provider never holds a visitor's page, and at most one email
+//! is sent per [`NOTICE_INTERVAL_SECONDS`]: a bot that asks for a thousand addresses fills the
+//! log, not a mailbox.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use chrono::{NaiveDateTime, SubsecRound, Utc};
@@ -28,6 +26,7 @@ use crate::content::{MetaError, get_option, set_option};
 use crate::front::TemplateRedirect;
 use crate::hooks::names::MC_TEMPLATE_REDIRECT;
 use crate::hooks::{Hooks, Owner};
+use crate::mail::{MailMessage, mc_send_mail};
 
 /// The option that holds the settings.
 pub const OPTION: &str = "mc_seo_404";
@@ -435,17 +434,6 @@ pub async fn make_redirect(db: &Database, id: i64) -> Result<Result<i64, String>
     Ok(Ok(made))
 }
 
-/// Sends the email of a new 404 address.
-pub trait Notifier: Send + Sync {
-    /// Sends a plain-text email; the error is logged by the caller.
-    fn send<'a>(
-        &'a self,
-        to: &'a str,
-        subject: &'a str,
-        body: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
-}
-
 async fn text_option(db: &Database, name: &str) -> Result<String, Error> {
     match get_option(db, name).await {
         Ok(Some(Json::String(s))) => Ok(s),
@@ -472,7 +460,7 @@ async fn take_notice_slot(db: &Database) -> Result<bool, Error> {
     }
 }
 
-async fn notify(db: &Arc<Database>, notifier: &Arc<dyn Notifier>, settings: &Settings, url: &str) {
+async fn notify(db: &Arc<Database>, hooks: &Hooks, settings: &Settings, url: &str) {
     let attempt = async {
         if !take_notice_slot(db).await? {
             return Ok::<_, Error>(());
@@ -487,12 +475,17 @@ async fn notify(db: &Arc<Database>, notifier: &Arc<dyn Notifier>, settings: &Set
         }
         let site = crate::text::decode_entities(&text_option(db, "blogname").await?);
         let home = text_option(db, "home").await?;
-        let subject = format!("[{site}] A new 404 error: {url}");
         let body = format!(
             "A visitor asked {site} for an address that does not exist:\n\n{home}{url}\n\n\
              Review it, or turn it into a redirect, on the 404 errors screen of the admin.\n"
         );
-        if let Err(e) = notifier.send(&to, &subject, &body).await {
+        let message = MailMessage {
+            to: vec![to],
+            subject: format!("[{site}] A new 404 error: {url}"),
+            text: Some(body),
+            ..MailMessage::default()
+        };
+        if let Err(e) = mc_send_mail(db, hooks, message).await {
             log::error!("The 404 notice could not be sent: {e}");
         }
         Ok(())
@@ -504,13 +497,14 @@ async fn notify(db: &Arc<Database>, notifier: &Arc<dyn Notifier>, settings: &Set
 
 /// Registers the 404 monitoring as an `mc_template_redirect` callback ([`PRIORITY`]), owned by
 /// [`Owner::Frontend`]. A database error is logged and the 404 page is served.
-pub fn register(hooks: &Hooks, db: Arc<Database>, notifier: Option<Arc<dyn Notifier>>) {
+pub fn register(hooks: &Arc<Hooks>, db: Arc<Database>) {
+    let mail_hooks = Arc::clone(hooks);
     hooks.mc_add_action_as(
         Owner::Frontend,
         MC_TEMPLATE_REDIRECT,
         move |args: Arc<TemplateRedirect>| {
             let db = Arc::clone(&db);
-            let notifier = notifier.clone();
+            let mail_hooks = Arc::clone(&mail_hooks);
             async move {
                 if args.redirected() || !args.page.is.not_found {
                     return;
@@ -530,16 +524,13 @@ pub fn register(hooks: &Hooks, db: Arc<Database>, notifier: Option<Arc<dyn Notif
                 if settings.log {
                     match record(&db, &url, settings.max_logs).await {
                         Ok(true) if settings.notify => {
-                            if let Some(notifier) = notifier.clone() {
-                                let db = Arc::clone(&db);
-                                let settings = settings.clone();
-                                let url = url.clone();
-                                tokio::spawn(async move {
-                                    notify(&db, &notifier, &settings, &url).await;
-                                });
-                            } else {
-                                log::warn!("A new 404 was not emailed: no mailer is configured");
-                            }
+                            let db = Arc::clone(&db);
+                            let hooks = Arc::clone(&mail_hooks);
+                            let settings = settings.clone();
+                            let url = url.clone();
+                            tokio::spawn(async move {
+                                notify(&db, &hooks, &settings, &url).await;
+                            });
                         }
                         Ok(_) => {}
                         Err(e) => log::error!("A 404 could not be logged: {e}"),

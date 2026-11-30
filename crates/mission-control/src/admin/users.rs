@@ -55,6 +55,7 @@ use mission_control_core::content::set_user_meta;
 use mission_control_core::hooks::Hooks;
 use mission_control_core::hooks::names::{MC_PROFILE_UPDATE, MC_USER_REGISTER};
 use mission_control_core::hooks::payloads::{ProfileUpdate, UserRegister};
+use mission_control_core::users::new_user_notice;
 use mission_control_core::users::profile::{
     EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
 };
@@ -358,11 +359,13 @@ pub(crate) struct McUsersData {
 
 impl McUsersData {
     /// `user_register` (`wp-includes/user.php`, `wp_insert_user`): once, after a user is created.
-    async fn fired_register(&self, id: i64) {
+    /// Then the new user notices, as `wp_new_user_notification` sends them after the creation.
+    async fn fired_register(&self, db: &Database, id: i64) {
         if let Some(hooks) = &self.hooks {
             hooks
                 .mc_do_action(MC_USER_REGISTER, UserRegister { user_id: id })
                 .await;
+            new_user_notice::send(db, hooks, id).await;
         }
     }
 
@@ -631,7 +634,7 @@ impl RuntimeData for McUsersData {
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
             mission_control_core::users::nicename::sync_nicenames(db).await?;
-            self.fired_register(id).await;
+            self.fired_register(db, id).await;
             Self::with_profile(db, row).await
         })
     }
@@ -706,7 +709,7 @@ impl RuntimeData for McUsersData {
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
             mission_control_core::users::nicename::sync_nicenames(db).await?;
-            self.fired_register(id).await;
+            self.fired_register(db, id).await;
             Ok(Ok(Self::with_profile(db, row).await?))
         })
     }
