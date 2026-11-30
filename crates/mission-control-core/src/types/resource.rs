@@ -157,6 +157,7 @@ use ignite_core::{
 use orbit_orm::{Database, Error, Model, Value as Sql, raw};
 use serde_json::{Value, json};
 
+use super::conditions;
 use super::definition::{
     CapabilityType, FieldDef, FieldKindDef, Origin, Position, PostTypeDef, Support,
 };
@@ -336,6 +337,16 @@ pub fn custom_field_name(key: &str) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     valid.then_some(name)
+}
+
+/// A submitted form value as the text a conditional rule compares: the form sends a true/false
+/// field as `true` or `false`, which ACF writes as `1` and `0`.
+fn form_text(value: &str) -> String {
+    match value {
+        "true" => "1".to_owned(),
+        "false" => "0".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 /// The Ignite field name of the taxonomy named `taxonomy`: `tax_` and the name, `-` written `_`.
@@ -803,6 +814,19 @@ pub fn post_type_resource_with_access(
         update: &caps.edit_posts,
         delete: &caps.delete_posts,
     };
+    // The fields whose conditional logic decides their display and save (see below).
+    let conditional: Vec<LocationField> = data
+        .custom
+        .iter()
+        .filter(|custom| {
+            custom
+                .def
+                .settings
+                .get(conditions::CONDITIONAL_LOGIC)
+                .is_some()
+        })
+        .cloned()
+        .collect();
     let mut resource = screen_caps
         .apply(RuntimeResource::new(
             def.slug.clone(),
@@ -815,6 +839,28 @@ pub fn post_type_resource_with_access(
         .navigation_create_label(crate::admin::navigation::CREATE_LABEL);
     resource = crate::admin::stay_on_edit(resource);
     status_tabs::add_status_tabs(&mut resource);
+    // A field whose conditional logic does not hold is shown on the form only when it does (as
+    // ACF's conditional logic shows and hides it); the save leaves it out the same way.
+    for custom in &conditional {
+        if custom
+            .def
+            .settings
+            .get(conditions::CONDITIONAL_LOGIC)
+            .is_none()
+        {
+            continue;
+        }
+        let def = custom.def.clone();
+        resource.conditions = resource
+            .conditions
+            .visible(custom.field.clone(), move |form| {
+                conditions::holds(&def, |key| {
+                    let name = custom_field_name(key)?;
+                    form.get(&name).map(form_text)
+                })
+            });
+    }
+
     resource.fields = fields;
     resource.columns = columns;
     resource.form_layout = layout;
@@ -2570,6 +2616,14 @@ impl PostTypeData {
             let Some(value) = input.get(&custom.field) else {
                 continue;
             };
+            // A field whose conditional logic does not hold is not saved: its stored value stays.
+            if !conditions::holds(&custom.def, |key| {
+                custom_field_name(key)
+                    .and_then(|name| input.get(&name))
+                    .map(conditions::text_of)
+            }) {
+                continue;
+            }
             // The form's flexible rows are Ignite's `{type, data}`; they are stored as ACF's layout.
             let converted;
             let value = if matches!(custom.def.kind, FieldKindDef::FlexibleContent(_)) {
