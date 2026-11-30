@@ -85,15 +85,36 @@ impl FieldRow {
 }
 
 /// The repeater named `name` of `post`, or `None` when the name is not a repeater.
-async fn repeater_field(
+/// The field `name` of `owner` when it has rows: a repeater, or a flexible content field, whose
+/// rows the row methods read and write. A group has none, as ACF's row functions leave it alone.
+async fn row_field(
     db: &Database,
     registry: &Registry,
     owner: &FieldLocation,
     name: &str,
 ) -> Result<Option<FieldDef>, FieldError> {
-    Ok(field_for(db, registry, owner, name)
-        .await?
-        .filter(|def| matches!(def.kind, FieldKindDef::Repeater(_))))
+    Ok(field_for(db, registry, owner, name).await?.filter(|def| {
+        matches!(
+            def.kind,
+            FieldKindDef::Repeater(_) | FieldKindDef::FlexibleContent(_)
+        )
+    }))
+}
+
+/// The sub-fields a row of `def` holds: the repeater's, or for a flexible content field the
+/// layout the row names (`acf_fc_layout`). `None` when a flexible row names no layout the field
+/// has, which ACF refuses.
+fn row_sub_fields(def: &FieldDef, row: &Value) -> Option<Vec<FieldDef>> {
+    match &def.kind {
+        FieldKindDef::FlexibleContent(_) => {
+            let name = row.get("acf_fc_layout").and_then(Value::as_str)?;
+            def.layouts
+                .iter()
+                .find(|layout| layout.name == name)
+                .map(|layout| layout.sub_fields.clone())
+        }
+        _ => Some(def.sub_fields.clone()),
+    }
 }
 
 /// The rows a repeater holds, as stored (unformatted), or none.
@@ -173,7 +194,7 @@ pub async fn get_rows(
     options: FieldOptions,
 ) -> Result<Option<FieldRows>, FieldError> {
     let owner = post.location();
-    if repeater_field(db, registry, &owner, name).await?.is_none() {
+    if row_field(db, registry, &owner, name).await?.is_none() {
         return Ok(None);
     }
     let value = get_field_with(db, registry, &owner, name, options)
@@ -246,14 +267,14 @@ pub(crate) async fn update_filter(
 /// the filter on each sub-field's value when a row is written.
 async fn update_row_filter(
     hooks: Option<&crate::hooks::Hooks>,
-    def: &FieldDef,
+    sub_fields: &[FieldDef],
     owner: &FieldLocation,
     row: Value,
 ) -> Value {
     let Value::Object(mut map) = row else {
         return row;
     };
-    for sub in &def.sub_fields {
+    for sub in sub_fields {
         if let Some(value) = map.remove(&sub.name) {
             let value = update_filter(hooks, sub, owner, value).await;
             map.insert(sub.name.clone(), value);
@@ -276,10 +297,13 @@ pub async fn add_row(
     row: Value,
 ) -> Result<Option<usize>, FieldError> {
     let owner = post.location();
-    let Some(def) = repeater_field(db, registry, &owner, name).await? else {
+    let Some(def) = row_field(db, registry, &owner, name).await? else {
         return Ok(None);
     };
-    let row = update_row_filter(registry.hooks(), &def, &owner, row).await;
+    let Some(sub_fields) = row_sub_fields(&def, &row) else {
+        return Ok(None);
+    };
+    let row = update_row_filter(registry.hooks(), &sub_fields, &owner, row).await;
     let mut rows = stored_rows(db, &owner, &def).await?;
     rows.push(row);
     save_field(db, &owner, &def, "", &Value::Array(rows.clone())).await?;
@@ -301,10 +325,13 @@ pub async fn update_row(
     row: Value,
 ) -> Result<bool, FieldError> {
     let owner = post.location();
-    let Some(def) = repeater_field(db, registry, &owner, name).await? else {
+    let Some(def) = row_field(db, registry, &owner, name).await? else {
         return Ok(false);
     };
-    let row = update_row_filter(registry.hooks(), &def, &owner, row).await;
+    let Some(sub_fields) = row_sub_fields(&def, &row) else {
+        return Ok(false);
+    };
+    let row = update_row_filter(registry.hooks(), &sub_fields, &owner, row).await;
     let mut rows = stored_rows(db, &owner, &def).await?;
     let Some(slot) = index.checked_sub(1).and_then(|i| rows.get_mut(i)) else {
         return Ok(false);
@@ -328,7 +355,7 @@ pub async fn delete_row(
     index: usize,
 ) -> Result<bool, FieldError> {
     let owner = post.location();
-    let Some(def) = repeater_field(db, registry, &owner, name).await? else {
+    let Some(def) = row_field(db, registry, &owner, name).await? else {
         return Ok(false);
     };
     let mut rows = stored_rows(db, &owner, &def).await?;
