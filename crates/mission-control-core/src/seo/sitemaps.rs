@@ -35,9 +35,10 @@ use regex::Regex;
 use serde_json::{Value as Json, json};
 
 use crate::content::{MetaError, PermalinkStructure, Post, Taxonomy, Term, get_option, set_option};
-use crate::front::{ArchiveRules, Query, local, post_links, term_links_with};
+use crate::front::{ArchiveRules, Query, author_link, local, post_links, term_links_with};
 use crate::text::{escape_html, strip_all_tags};
-use crate::types::Registry;
+use crate::types::{Registry, Support};
+use crate::users::nicename::nicenames;
 
 /// The option that holds the settings.
 pub const OPTION: &str = "mc_seo_sitemaps";
@@ -390,6 +391,25 @@ impl Site<'_> {
         out
     }
 
+    /// The post types whose published posts make their author public: posts, pages, and the
+    /// registry's public types that support authors (`WP_Sitemaps_Users` asks for those). The
+    /// settings' exclusions do not apply to authors.
+    fn author_types(&self) -> Vec<String> {
+        let mut types = vec!["post".to_owned(), "page".to_owned()];
+        if let Some(registry) = self.registry {
+            for def in registry.all_post_types() {
+                if matches!(def.slug.as_str(), "post" | "page" | "attachment")
+                    || !def.effective_publicly_queryable()
+                    || !def.supports(Support::Author)
+                {
+                    continue;
+                }
+                types.push(def.slug);
+            }
+        }
+        types
+    }
+
     fn archives(&self) -> ArchiveRules {
         match self.registry {
             Some(registry) => ArchiveRules::of(&registry.all_post_types())
@@ -410,6 +430,32 @@ async fn count_posts(db: &Database, post_type: &str) -> Result<i64, Error> {
         db,
         &format!("SELECT COUNT(*) FROM posts WHERE post_type = ? AND {PUBLIC_POST}"),
         &[post_type.into()],
+    )
+    .await
+}
+
+/// The condition that picks the users with a published post of one of `types`, as WordPress's
+/// `has_published_posts` does, and its binds.
+fn authors_with_posts(types: &[String]) -> (String, Vec<Value>) {
+    let marks = vec!["?"; types.len()].join(", ");
+    let binds = types.iter().map(|t| t.as_str().into()).collect();
+    (
+        format!(
+            "id IN (SELECT author_id FROM posts WHERE status = 'publish' AND post_type IN ({marks}))"
+        ),
+        binds,
+    )
+}
+
+async fn count_authors(db: &Database, types: &[String]) -> Result<i64, Error> {
+    if types.is_empty() {
+        return Ok(0);
+    }
+    let (condition, binds) = authors_with_posts(types);
+    raw::fetch_scalar(
+        db,
+        &format!("SELECT COUNT(*) FROM users WHERE {condition}"),
+        &binds,
     )
     .await
 }
@@ -522,6 +568,34 @@ impl Site<'_> {
         Ok(links
             .into_iter()
             .flatten()
+            .map(|link| entry(format!("{}{link}", self.home), None))
+            .collect())
+    }
+
+    /// One page of the users sitemap: the author archive of each user with a published post of
+    /// an author type, in id order (`WP_Sitemaps_Users`). A user with no nicename on a pretty
+    /// structure has no archive address and is left out.
+    async fn user_entries(&self, page: i64) -> Result<Vec<Entry>, Error> {
+        let types = self.author_types();
+        if types.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (condition, mut binds) = authors_with_posts(&types);
+        binds.push(MAX_URLS.into());
+        binds.push(((page - 1) * MAX_URLS).into());
+        let ids: Vec<(i64,)> = raw::fetch_all(
+            self.db,
+            &format!("SELECT id FROM users WHERE {condition} ORDER BY id LIMIT ? OFFSET ?"),
+            &binds,
+        )
+        .await?;
+        let names = nicenames(self.db).await?;
+        Ok(ids
+            .into_iter()
+            .filter_map(|(id,)| {
+                let nicename = names.get(&id).map_or("", String::as_str);
+                author_link(self.structure, id, nicename)
+            })
             .map(|link| entry(format!("{}{link}", self.home), None))
             .collect())
     }
@@ -656,6 +730,10 @@ impl Site<'_> {
             for page in 1..=pages_of(count) {
                 pages.push(("taxonomies", taxonomy.name.to_string(), page));
             }
+        }
+        let authors = count_authors(self.db, &self.author_types()).await?;
+        for page in 1..=pages_of(authors) {
+            pages.push(("users", String::new(), page));
         }
         if settings.video {
             let count = i64::try_from(self.video_entries(settings).await?.len()).unwrap_or(0);
@@ -974,6 +1052,7 @@ pub async fn respond(site: &Site<'_>, path: &str, query: &Query) -> Result<Answe
             let entries = match provider.as_str() {
                 "posts" => site.post_entries(&subtype, page, &settings).await?,
                 "taxonomies" => site.term_entries(&subtype, page, &settings).await?,
+                "users" if subtype.is_empty() => site.user_entries(page).await?,
                 "video" if settings.video && subtype.is_empty() => {
                     let all = site.video_entries(&settings).await?;
                     let start = usize::try_from((page - 1) * MAX_URLS).unwrap_or(usize::MAX);
