@@ -104,6 +104,7 @@ impl App<'_> {
         SeoTextsController {
             db: self.db,
             user: caps,
+            admin_path: crate::admin::ADMIN_PATH,
         }
     }
 
@@ -133,7 +134,10 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
         settings_patch,
         seo_llms_get,
         seo_llms_post,
-        seo_llms_put
+        seo_llms_put,
+        seo_robots_get,
+        seo_robots_post,
+        seo_robots_put
     ];
     for route in &mut routes {
         route.rank = rank;
@@ -265,6 +269,53 @@ async fn seo_llms_put(
     data: Data<'_>,
 ) -> Reply {
     seo_llms_update(origin, content_type, limits, auth, app, data).await
+}
+
+#[rocket::get("/mc-json/mc/v2/seo/robots")]
+async fn seo_robots_get(auth: RestAuth, app: App<'_>) -> Reply {
+    let caps = auth.caps();
+    Reply(app.seo_texts(&caps).robots_get().await)
+}
+
+/// The robots.txt text's update, by POST or PUT.
+async fn seo_robots_update(
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    let params = match params(origin, content_type, limits, data).await {
+        Ok(params) => params,
+        Err(e) => return Reply(Err(e)),
+    };
+    let caps = auth.caps();
+    Reply(app.seo_texts(&caps).robots_update(&params).await)
+}
+
+#[rocket::post("/mc-json/mc/v2/seo/robots", data = "<data>")]
+async fn seo_robots_post(
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    seo_robots_update(origin, content_type, limits, auth, app, data).await
+}
+
+#[rocket::put("/mc-json/mc/v2/seo/robots", data = "<data>")]
+async fn seo_robots_put(
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    seo_robots_update(origin, content_type, limits, auth, app, data).await
 }
 
 #[rocket::put("/mc-json/mc/v2/settings", data = "<data>")]

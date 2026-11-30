@@ -10,6 +10,7 @@ use super::params::Params;
 use super::shared::authorization_status;
 use super::{RestError, RestResponse};
 use crate::seo::llms;
+use crate::seo::robots::{self, Settings as RobotsSettings};
 use crate::users::{UserCaps, can};
 
 /// One request to the SEO texts controller.
@@ -18,6 +19,8 @@ pub struct SeoTextsController<'a> {
     pub db: &'a Database,
     /// The current user's capabilities: a visitor's (id 0, no role) when nobody signed in.
     pub user: &'a UserCaps,
+    /// The admin's address (`/mc-admin`), for robots.txt's default.
+    pub admin_path: &'a str,
 }
 
 impl SeoTextsController<'_> {
@@ -51,6 +54,56 @@ impl SeoTextsController<'_> {
             RestError::new("rest_database_error", "The text could not be saved.", 500)
         })?;
         self.llms_body().await
+    }
+
+    /// `GET /mc/v2/seo/robots`: the saved text (`saved` true), or the default `/robots.txt` serves.
+    ///
+    /// # Errors
+    ///
+    /// `rest_forbidden` without `manage_options`, or `rest_database_error` (500).
+    pub async fn robots_get(&self) -> Result<RestResponse, RestError> {
+        self.check_permission()?;
+        self.robots_body().await
+    }
+
+    /// `POST` or `PUT /mc/v2/seo/robots` with `text`: saves it with `\n` line breaks (empty goes
+    /// back to the default), then answers as [`robots_get`](Self::robots_get).
+    ///
+    /// # Errors
+    ///
+    /// `rest_forbidden` without `manage_options`, `rest_invalid_param` (400) when `text` is not a
+    /// string, or `rest_database_error` (500).
+    pub async fn robots_update(&self, params: &Params) -> Result<RestResponse, RestError> {
+        self.check_permission()?;
+        let Some(Value::String(text)) = params.get("text") else {
+            return Err(RestError::new(
+                "rest_invalid_param",
+                "Invalid parameter(s): text",
+                400,
+            ));
+        };
+        let mut settings = RobotsSettings::load(self.db).await.map_err(|_| {
+            RestError::new("rest_database_error", "The text could not be read.", 500)
+        })?;
+        settings.robots_txt = robots::normalize(text);
+        settings.save(self.db).await.map_err(|_| {
+            RestError::new("rest_database_error", "The text could not be saved.", 500)
+        })?;
+        self.robots_body().await
+    }
+
+    async fn robots_body(&self) -> Result<RestResponse, RestError> {
+        let saved = RobotsSettings::load(self.db)
+            .await
+            .map_err(|_| RestError::new("rest_database_error", "The text could not be read.", 500))?
+            .robots_txt;
+        let saved_now = !saved.trim().is_empty();
+        let text = robots::robots_txt(self.db, self.admin_path)
+            .await
+            .map_err(|_| {
+                RestError::new("rest_database_error", "The text could not be read.", 500)
+            })?;
+        Ok(RestResponse::ok(json!({"text": text, "saved": saved_now})))
     }
 
     async fn llms_body(&self) -> Result<RestResponse, RestError> {

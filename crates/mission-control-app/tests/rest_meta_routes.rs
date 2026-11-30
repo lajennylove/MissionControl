@@ -1038,3 +1038,80 @@ async fn the_llms_text_is_read_and_written_by_administrators_only() {
     .await;
     assert_eq!(reset["saved"], false);
 }
+
+/// The robots.txt text over REST (`/mc-json/mc/v2/seo/robots`): administrators read and write
+/// it, as they do the llms.txt text. The text is the one SEO > robots.txt saves and `/robots.txt`
+/// serves, and an empty text goes back to WordPress's default.
+#[rocket::async_test]
+async fn the_robots_text_is_read_and_written_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/robots", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.send(
+            "PUT",
+            "/mc-json/mc/v2/seo/robots",
+            "editor",
+            json!({"text": "User-agent: *\n"}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    let read = ok(site.get("/mc-json/mc/v2/seo/robots", Some("admin")).await).await;
+    assert_eq!(read["saved"], false);
+    assert!(
+        read["text"].as_str().unwrap().starts_with("User-agent: *"),
+        "{read}"
+    );
+
+    let written = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/robots",
+            "admin",
+            json!({"text": "User-agent: *\r\nDisallow: /private/\r\n"}),
+        )
+        .await)
+    .await;
+    assert_eq!(written["saved"], true);
+    // Line breaks are kept as `\n`, as the screen keeps them.
+    assert_eq!(written["text"], "User-agent: *\nDisallow: /private/\n");
+    assert_eq!(
+        mission_control_core::seo::robots::Settings::load(site.db())
+            .await
+            .unwrap()
+            .robots_txt,
+        "User-agent: *\nDisallow: /private/\n"
+    );
+
+    assert_error(
+        site.send(
+            "POST",
+            "/mc-json/mc/v2/seo/robots",
+            "admin",
+            json!({"text": ["not", "text"]}),
+        )
+        .await,
+        Status::BadRequest,
+        "rest_invalid_param",
+    )
+    .await;
+
+    let reset = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/robots",
+            "admin",
+            json!({"text": ""}),
+        )
+        .await)
+    .await;
+    assert_eq!(reset["saved"], false);
+}
