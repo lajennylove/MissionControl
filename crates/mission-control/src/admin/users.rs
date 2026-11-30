@@ -36,7 +36,7 @@
 //! them; the website is the `user_url` user meta (WordPress keeps it in `wp_users`, whose
 //! columns are Ignite's here).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -48,6 +48,7 @@ use ignite_panel::ignite_core::{
 };
 use ignite_panel::role_label;
 use ignite_panel::screens::{ROLES_SLUG, USERS_SLUG, UsersData, roles_resource, users_resource};
+use mission_control_core::admin::location_fields::{self, LocationField};
 use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
 use mission_control_core::content::is_email;
@@ -55,6 +56,7 @@ use mission_control_core::content::set_user_meta;
 use mission_control_core::hooks::Hooks;
 use mission_control_core::hooks::names::{MC_PROFILE_UPDATE, MC_USER_REGISTER};
 use mission_control_core::hooks::payloads::{ProfileUpdate, UserRegister};
+use mission_control_core::types::{FieldLocation, Registry};
 use mission_control_core::users::profile::{
     EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
 };
@@ -144,11 +146,10 @@ fn role_names(row: &Row) -> Vec<String> {
 
 /// The Users screen: Ignite's, with WordPress's fields, columns, views and actions. See the
 /// [module](self).
-pub(crate) fn users_screen(hooks: Option<Arc<Hooks>>) -> RuntimeResource {
+pub(crate) fn users_screen(hooks: Option<Arc<Hooks>>, registry: Arc<Registry>) -> RuntimeResource {
     let mut resource = stay_on_edit(users_resource());
     resource.title = "Users".to_owned();
-    resource.data = Arc::new(McUsersData { hooks });
-    resource.fields = vec![
+    let mut fields = vec![
         field("name", "Username", FieldKindDef::Text, true),
         // Text, not Ignite's Email and URL kinds: they refuse with Ignite's own wording ("Email
         // must be a valid email address."), and `refused_fields` checks both as `edit_user`
@@ -160,6 +161,33 @@ pub(crate) fn users_screen(hooks: Option<Arc<Hooks>>) -> RuntimeResource {
         field("password", "Password", FieldKindDef::Password, true),
         field(ROLE, "Role", FieldKindDef::Lookup, false),
     ];
+    // The field group fields of user roles (ACF's `user` location): each shows only for the users
+    // whose role its group's rules match, as the form's role decides.
+    let mut names: HashSet<String> = fields.iter().map(|f| f.name.clone()).collect();
+    let (group_fields, custom): (Vec<_>, Vec<LocationField>) =
+        location_fields::user_fields(&registry, &mut names)
+            .into_iter()
+            .unzip();
+    fields.extend(group_fields);
+    resource.fields = fields;
+    for group_field in &custom {
+        let group = group_field.group.clone();
+        let registry = Arc::clone(&registry);
+        resource.conditions = resource
+            .conditions
+            .visible(group_field.field.clone(), move |form| {
+                let roles = match form.get(ROLE).map(str::trim).filter(|r| !r.is_empty()) {
+                    Some(role) => vec![role.to_owned()],
+                    None => form.record().map(role_names).unwrap_or_default(),
+                };
+                location_fields::group_applies_to_user(&registry, &group, &roles)
+            });
+    }
+    resource.data = Arc::new(McUsersData {
+        hooks,
+        registry,
+        custom,
+    });
     resource.columns = vec![
         column(AVATAR, "", false, false),
         column("name", "Username", true, true),
@@ -354,6 +382,11 @@ fn database_error(error: authz::AuthzError) -> Error {
 pub(crate) struct McUsersData {
     /// Where `mc_user_register` and `mc_profile_update` run; none runs no hook.
     hooks: Option<Arc<Hooks>>,
+    /// The groups whose location is a user role, to tell which of [`custom`](Self::custom) apply
+    /// to a user.
+    registry: Arc<Registry>,
+    /// The field group fields of the user screen, saved for the users they apply to.
+    custom: Vec<LocationField>,
 }
 
 impl McUsersData {
@@ -424,10 +457,15 @@ impl McUsersData {
     }
 
     /// `row` with the user's first and last names, website and role, for the edit form.
-    async fn with_profile(db: &Database, mut row: Row) -> Result<Row, Error> {
+    async fn with_profile(&self, db: &Database, mut row: Row) -> Result<Row, Error> {
         let Some(id) = row.get("id").and_then(Value::as_i64) else {
             return Ok(row);
         };
+        for (name, value) in
+            location_fields::load_values(db, &FieldLocation::User(id), &self.custom).await?
+        {
+            row.insert(name, value);
+        }
         let meta = Self::meta(db, &[id]).await?;
         let get = |key: &str| meta.get(&(id, key.to_owned())).cloned().unwrap_or_default();
         row.insert(FIRST_NAME.into(), json!(get(FIRST_NAME)));
@@ -439,6 +477,27 @@ impl McUsersData {
             .unwrap_or_default();
         row.insert(ROLE.into(), json!(role));
         Ok(row)
+    }
+
+    /// Saves the form's field group fields that apply to user `id`, as its roles now are: the
+    /// roles `roles_input` set, or the stored ones when the form has no role.
+    async fn save_fields(&self, db: &Database, id: i64, input: &Row) -> Result<(), Error> {
+        let roles: Vec<String> = match input.get("roles").and_then(Value::as_array) {
+            Some(list) => list
+                .iter()
+                .filter_map(|role| role.as_str().map(str::to_owned))
+                .collect(),
+            None => authz::roles_of(db, id).await.map_err(database_error)?,
+        };
+        let applying: Vec<LocationField> = self
+            .custom
+            .iter()
+            .filter(|field| {
+                location_fields::group_applies_to_user(&self.registry, &field.group, &roles)
+            })
+            .cloned()
+            .collect();
+        location_fields::save_values(db, &FieldLocation::User(id), &applying, input).await
     }
 
     /// Stores the form's first and last names and website for user `id`.
@@ -618,7 +677,7 @@ impl RuntimeData for McUsersData {
     fn find<'a>(&'a self, db: &'a Database, id: i64) -> RuntimeFuture<'a, Option<Row>> {
         Box::pin(async move {
             match UsersData.find(db, id).await? {
-                Some(row) => Ok(Some(Self::with_profile(db, row).await?)),
+                Some(row) => Ok(Some(self.with_profile(db, row).await?)),
                 None => Ok(None),
             }
         })
@@ -630,8 +689,9 @@ impl RuntimeData for McUsersData {
             let row = UsersData.create(db, input.clone()).await?;
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
+            self.save_fields(db, id, &input).await?;
             self.fired_register(id).await;
-            Self::with_profile(db, row).await
+            self.with_profile(db, row).await
         })
     }
 
@@ -640,8 +700,9 @@ impl RuntimeData for McUsersData {
             Self::roles_input(db, &mut input, Some(id)).await?;
             let row = UsersData.update(db, id, input.clone()).await?;
             Self::save_profile(db, id, &input).await?;
+            self.save_fields(db, id, &input).await?;
             self.fired_update(id).await;
-            Self::with_profile(db, row).await
+            self.with_profile(db, row).await
         })
     }
 
@@ -671,7 +732,7 @@ impl RuntimeData for McUsersData {
     ) -> RuntimeFuture<'a, Option<Row>> {
         Box::pin(async move {
             match UsersData.find_for(db, user, id).await? {
-                Some(row) => Ok(Some(Self::with_profile(db, row).await?)),
+                Some(row) => Ok(Some(self.with_profile(db, row).await?)),
                 None => Ok(None),
             }
         })
@@ -703,8 +764,9 @@ impl RuntimeData for McUsersData {
             };
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
+            self.save_fields(db, id, &input).await?;
             self.fired_register(id).await;
-            Ok(Ok(Self::with_profile(db, row).await?))
+            Ok(Ok(self.with_profile(db, row).await?))
         })
     }
 
@@ -733,8 +795,9 @@ impl RuntimeData for McUsersData {
                 Err(refused) => return Ok(Err(refused)),
             };
             Self::save_profile(db, id, &input).await?;
+            self.save_fields(db, id, &input).await?;
             self.fired_update(id).await;
-            Ok(Ok(Self::with_profile(db, row).await?))
+            Ok(Ok(self.with_profile(db, row).await?))
         })
     }
 
@@ -1093,7 +1156,8 @@ mod tests {
     #[test]
     fn the_screens_check_wordpresss_capabilities() {
         use ignite_panel::ignite_core::{RegisteredResource, ResourceAction};
-        let users = RegisteredResource::new(users_screen(None)).unwrap();
+        let users =
+            RegisteredResource::new(users_screen(None, Arc::new(Registry::default()))).unwrap();
         assert_eq!(users.ability_for(ResourceAction::ViewAny), "list_users");
         assert_eq!(users.ability_for(ResourceAction::Create), "create_users");
         assert_eq!(users.ability_for(ResourceAction::Update), "edit_users");

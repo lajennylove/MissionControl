@@ -183,3 +183,44 @@ async fn a_repeater_on_the_options_page_nests_under_the_options_prefix() {
         Some(json!([{"tag": "space"}, {"tag": "moon"}]))
     );
 }
+
+/// A form save of the options page's fields (gap 1: the save path the options screen uses, gap 2
+/// the screen itself) stores each value as ACF's `update_field( $name, $value, 'option' )` does.
+#[tokio::test]
+async fn an_options_form_save_stores_each_field_as_an_option() {
+    use mission_control_core::admin::location_fields::{load_values, save_values, screen_fields};
+    use mission_control_core::content::get_option;
+    use serde_json::json;
+
+    let test = database().await;
+    let db = test.db();
+    setup(db).await;
+    let registry = Registry::default();
+    register_fields(&registry);
+    let groups = registry.all_field_groups();
+    let mut names = std::collections::HashSet::new();
+    let fields: Vec<_> = screen_fields("options", &groups, &mut names)
+        .into_iter()
+        .map(|(_, field)| field)
+        .filter(|field| field.def.name == "bio")
+        .collect();
+    assert_eq!(fields.len(), 1);
+
+    // The form's input is named by the field's key (`field_bio`).
+    let input: serde_json::Map<String, serde_json::Value> =
+        [(fields[0].field.clone(), json!("Rocket fan"))]
+            .into_iter()
+            .collect();
+    save_values(db, &FieldLocation::Option, &fields, &input)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        get_option(db, "options_bio").await.unwrap(),
+        Some(json!("Rocket fan"))
+    );
+    let read = load_values(db, &FieldLocation::Option, &fields)
+        .await
+        .unwrap();
+    assert_eq!(read.get(&fields[0].field), Some(&json!("Rocket fan")));
+}

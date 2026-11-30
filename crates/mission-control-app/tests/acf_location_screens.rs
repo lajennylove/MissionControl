@@ -144,9 +144,10 @@ fn a_user_field_is_saved_for_a_user_with_the_role_and_not_for_others() {
         .await;
         assert_eq!(response.status(), Status::SeeOther, "adds the editor");
         drop(response);
-        let ned: i64 = raw::fetch_scalar(&*db, "SELECT id FROM users WHERE name = ?", &["ned".into()])
-            .await
-            .unwrap();
+        let ned: i64 =
+            raw::fetch_scalar(&*db, "SELECT id FROM users WHERE name = ?", &["ned".into()])
+                .await
+                .unwrap();
         assert_eq!(
             get_user_meta(&db, ned, "badge").await.unwrap(),
             Some(Value::from("Gold"))

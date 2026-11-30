@@ -11,6 +11,7 @@ use ignite_core::{RedirectAfter, ResourceAction, RuntimeResource};
 
 pub mod appearance;
 pub mod dashboard;
+pub mod location_fields;
 pub mod locks;
 pub mod managers;
 pub mod media;

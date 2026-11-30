@@ -163,6 +163,7 @@ use super::definition::{
 use super::location::ScreenContext;
 use super::registry::Registry;
 use super::status_tabs;
+use crate::admin::location_fields::{self, LocationField};
 use crate::admin::navigation::{PostTypePositions, place_post_type};
 use crate::admin::posts::{PostTypePolicy, Refusal};
 use crate::content::{
@@ -395,15 +396,6 @@ struct TaxonomyField {
     create_terms: String,
 }
 
-/// One field group field of a resource.
-#[derive(Debug, Clone)]
-struct CustomField {
-    /// The Ignite field name, from the field's key.
-    field: String,
-    /// The field as its group defines it: its `name` is the meta key.
-    def: FieldDef,
-}
-
 /// The rows of one post type: its posts in `posts`, their meta and terms. The
 /// [`RuntimeData`] of the resource [`post_type_resource`] builds; see the
 /// [module](self) for what it reads and writes, and why it must only be served behind the
@@ -425,7 +417,7 @@ pub struct PostTypeData {
     /// The page templates the Template select offers; empty for no select.
     templates: Vec<PageTemplate>,
     taxonomies: Vec<TaxonomyField>,
-    custom: Vec<CustomField>,
+    custom: Vec<LocationField>,
     /// The type's capabilities.
     caps: PostTypeCaps,
     /// The users' capabilities and the kses limiter, for the user-aware queries.
@@ -750,47 +742,15 @@ pub fn post_type_resource_with_access(
         .chain(seo_groups.into_iter().flatten())
     {
         let mut section = Section::make(group.title.clone());
-        for def in group.fields {
-            let skip = |reason: &str| {
-                log::warn!(
-                    "The field `{}` ({}) of the field group `{}` is left out of the `{slug}` \
-                     screens: {reason}.",
-                    def.name,
-                    def.key,
-                    group.key
-                );
-            };
-            if def.is_layout_only() {
-                // A tab, accordion, message or separator stores nothing and is no field to edit.
-                continue;
-            }
-            match def.kind {
-                FieldKindDef::Password => {
-                    skip(
-                        "ACF stores a password field as text and Ignite's password kind stores \
-                         a hash",
-                    );
-                    continue;
-                }
-                FieldKindDef::Lookup => {
-                    skip("ACF has no lookup field");
-                    continue;
-                }
-                _ => {}
-            }
-            let Some(name) = custom_field_name(&def.key) else {
-                skip("its key is not a name Ignite accepts");
+        for def in &group.fields {
+            let Some((ignite, custom)) =
+                location_fields::screen_field(slug, &group, def.clone(), &mut names)
+            else {
                 continue;
             };
-            if !names.insert(name.clone()) {
-                skip(&format!("another field's key also maps to `{name}`"));
-                continue;
-            }
-            let mut ignite = def.to_ignite();
-            ignite.name = name.clone();
+            section = section.schema([custom.field.clone()]);
             fields.push(ignite);
-            section = section.schema([name.clone()]);
-            data.custom.push(CustomField { field: name, def });
+            data.custom.push(custom);
         }
         group_sections.push((group.position, section));
     }
@@ -1454,7 +1414,7 @@ pub(crate) fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
 /// A flexible content field's stored rows (ACF's layout) as the admin form shows them: Ignite's
 /// `{"type": layout, "data": {...}}`, with a date sub-field in the form's text. A row of a layout
 /// the field no longer has keeps its name and no data.
-fn flexible_form_rows(def: &FieldDef, rows: Value) -> Value {
+pub(crate) fn flexible_form_rows(def: &FieldDef, rows: Value) -> Value {
     let Value::Array(items) = rows else {
         return rows;
     };
@@ -2442,7 +2402,7 @@ impl PostTypeData {
                 }
             }
         }
-        let referring: Vec<&CustomField> = self
+        let referring: Vec<&LocationField> = self
             .custom
             .iter()
             .filter(|c| c.def.kind.loads_options() && input.contains_key(&c.field))
