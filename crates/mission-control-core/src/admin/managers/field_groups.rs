@@ -72,6 +72,35 @@ const F_DEFAULT: &str = "default_value";
 const F_INSTRUCTIONS: &str = "instructions";
 const F_CHOICES: &str = "choices";
 const F_PLACEHOLDER: &str = "placeholder";
+/// The settings key of the ACF type of a field whose kind is the closest one Ignite has.
+const F_ACF_TYPE: &str = "acf_type";
+/// The ACF types whose kind is the closest one Ignite has, so their name is kept in the settings.
+const MAPPED_TYPES: [&str; 7] = [
+    "range",
+    "button_group",
+    "oembed",
+    "time_picker",
+    "page_link",
+    "google_map",
+    "icon_picker",
+];
+/// ACF's type-specific settings the editor shows, as the settings key and its label. A
+/// checkbox (`multiple`) is a boolean; the rest are text.
+const SETTINGS: [(&str, &str); 13] = [
+    ("min", "Minimum"),
+    ("max", "Maximum"),
+    ("step", "Step"),
+    ("post_type", "Post Type"),
+    ("multiple", "Allow multiple values"),
+    ("display_format", "Display Format"),
+    ("return_format", "Return Format"),
+    ("width", "Width"),
+    ("height", "Height"),
+    ("center_lat", "Center latitude"),
+    ("center_lng", "Center longitude"),
+    ("zoom", "Zoom"),
+    ("tabs", "Tabs"),
+];
 /// The sub-fields of a Repeater field row: rows of the same settings, one level deep.
 const F_SUB_FIELDS: &str = "sub_fields";
 
@@ -92,7 +121,7 @@ const COL_FIELDS: &str = "col_fields";
 const REPEATER: &str = "repeater";
 
 /// The field types the editor offers, with ACF's labels: design 5.3's phase 1.
-pub const PHASE_ONE_TYPES: [(&str, &str); 22] = [
+pub const PHASE_ONE_TYPES: [(&str, &str); 30] = [
     ("text", "Text"),
     ("textarea", "Text Area"),
     ("number", "Number"),
@@ -114,6 +143,16 @@ pub const PHASE_ONE_TYPES: [(&str, &str); 22] = [
     ("relationship", "Relationship"),
     ("taxonomy", "Taxonomy"),
     ("user", "User"),
+    ("gallery", "Gallery"),
+    // ACF's types that map onto a kind Ignite has, with their own settings (see `SETTINGS`):
+    // the kind is the closest one; the ACF type name is kept in the field's settings.
+    ("range", "Range"),
+    ("button_group", "Button Group"),
+    ("oembed", "oEmbed"),
+    ("time_picker", "Time Picker"),
+    ("page_link", "Page Link"),
+    ("google_map", "Google Map"),
+    ("icon_picker", "Icon Picker"),
     // Ignite 0.6.8's `Repeater` kind: rows of sub-fields, stored as a JSON list of rows.
     ("repeater", "Repeater"),
 ];
@@ -200,6 +239,16 @@ pub fn field_groups_resource(managers: Managers) -> RuntimeResource {
             field(F_CHOICES, "Choices", FieldKindDef::Textarea, false),
             field(F_PLACEHOLDER, "Placeholder Text", FieldKindDef::Text, false),
         ]
+        .into_iter()
+        .chain(SETTINGS.iter().map(|(key, label)| {
+            let kind = if *key == "multiple" {
+                FieldKindDef::Checkbox
+            } else {
+                FieldKindDef::Text
+            };
+            field(key, label, kind, false)
+        }))
+        .collect::<Vec<_>>()
     };
     let sub_types: Vec<(String, String)> = pairs(&PHASE_ONE_TYPES)
         .into_iter()
@@ -407,6 +456,12 @@ fn kind_of(field_type: &str, choices: Vec<(String, String)>) -> Option<FieldKind
         "relationship" => FieldKindDef::Relationship,
         "taxonomy" => FieldKindDef::Taxonomy,
         "user" => FieldKindDef::User,
+        "gallery" => FieldKindDef::Gallery,
+        "range" => FieldKindDef::Number,
+        "button_group" => FieldKindDef::Radio(choices),
+        "oembed" => FieldKindDef::Url,
+        "time_picker" | "google_map" | "icon_picker" => FieldKindDef::Text,
+        "page_link" => FieldKindDef::PostObject,
         // Its sub-fields are set by `FieldDef::with_sub_fields`.
         REPEATER => FieldKindDef::Repeater(Vec::new()),
         _ => return None,
@@ -415,6 +470,9 @@ fn kind_of(field_type: &str, choices: Vec<(String, String)>) -> Option<FieldKind
 
 /// The ACF type of `field`, as its JSON writes it.
 fn acf_type(field: &FieldDef) -> String {
+    if let Some(Value::String(name)) = field.settings.get(F_ACF_TYPE) {
+        return name.clone();
+    }
     serde_json::to_value(field)
         .ok()
         .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned))
@@ -464,7 +522,7 @@ fn field_row_of(f: &FieldDef) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     let sub_fields: Vec<Value> = f.sub_fields.iter().map(field_row_of).collect();
-    json!({
+    let mut row = json!({
         F_LABEL: f.label,
         F_NAME: f.name,
         F_TYPE: acf_type(f),
@@ -475,7 +533,14 @@ fn field_row_of(f: &FieldDef) -> Value {
         F_CHOICES: kind_choices(&f.kind).map(choices_text),
         F_PLACEHOLDER: placeholder,
         F_SUB_FIELDS: sub_fields,
-    })
+    });
+    if let Value::Object(map) = &mut row {
+        for (key, _) in SETTINGS {
+            let value = f.settings.get(key).cloned().unwrap_or(Value::Null);
+            map.insert(key.to_owned(), value);
+        }
+    }
+    row
 }
 
 impl FieldGroupsData {
@@ -762,6 +827,35 @@ fn field_of(
                 .settings
                 .insert(F_PLACEHOLDER.to_owned(), Value::String(placeholder));
         }
+    }
+    for (key, _) in SETTINGS {
+        // A setting the row does not send is kept, as the other settings are.
+        if !row.contains_key(key) {
+            continue;
+        }
+        if key == "multiple" {
+            if matches!(row.get(key), Some(Value::Bool(true))) {
+                field.settings.insert(key.to_owned(), Value::Bool(true));
+            } else {
+                field.settings.remove(key);
+            }
+            continue;
+        }
+        match get(key) {
+            text if text.is_empty() => {
+                field.settings.remove(key);
+            }
+            text => {
+                field.settings.insert(key.to_owned(), Value::String(text));
+            }
+        }
+    }
+    if MAPPED_TYPES.contains(&field_type.as_str()) {
+        field
+            .settings
+            .insert(F_ACF_TYPE.to_owned(), Value::String(field_type));
+    } else {
+        field.settings.remove(F_ACF_TYPE);
     }
     Ok(field)
 }
