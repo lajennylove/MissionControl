@@ -307,8 +307,6 @@ pub struct Frontend {
     /// end prints the page's copy ([`PageInfo::theme_head`]), so one set of hooks serves a
     /// front end for any theme (a preview, see [`for_preview`](Self::for_preview)).
     head_styles: Arc<str>,
-    /// Sends the email of a new 404 address, when the site has a mailer.
-    notifier: Option<Arc<dyn crate::seo::not_found::Notifier>>,
 }
 
 /// The `mc_head` callback of the front end itself: the robots meta tag at priority 1, as
@@ -390,7 +388,6 @@ impl Frontend {
             global_styles,
             theme_json: json,
             head_styles: Arc::from(""),
-            notifier: None,
         };
         frontend.head_styles = frontend.head().into();
         frontend
@@ -429,7 +426,7 @@ impl Frontend {
         crate::seo::meta::register(&self.hooks);
         crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
         crate::seo::feeds::register_head(&self.hooks, Arc::clone(&self.db));
-        crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db), self.notifier.clone());
+        crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db));
     }
 
     /// This front end with the post types of `registry` deciding the archives: a type with
@@ -440,15 +437,6 @@ impl Frontend {
     pub fn with_registry(mut self, registry: Arc<crate::types::Registry>) -> Self {
         self.registry = Some(registry);
         // The SEO callback holds the registry: register it again.
-        self.register_head();
-        self
-    }
-
-    /// This front end with `notifier` sending the email of a new 404 address (when the 404
-    /// settings ask for it).
-    #[must_use]
-    pub fn with_notifier(mut self, notifier: Arc<dyn crate::seo::not_found::Notifier>) -> Self {
-        self.notifier = Some(notifier);
         self.register_head();
         self
     }
