@@ -487,9 +487,10 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Broken links").schema(["report"]),
         ],
         SeoScreen::SiteAudit => vec![
-            Section::make("Scan").schema(["run"]),
+            Section::make("Scan").schema(["run", "progress"]),
+            Section::make("Fix alt text").schema(["fix_post", "fix"]),
             Section::make("History").schema(["history"]),
-            Section::make("Latest scan").schema(["findings"]),
+            Section::make("Latest scan").schema(["findings", "export"]),
         ],
         SeoScreen::InternalLinks => vec![
             Section::make("Post").schema(["post_id"]),

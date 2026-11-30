@@ -1014,19 +1014,37 @@ pub async fn broken_links_save(
 /// The option of the Site audit screen; its records are the scans, kept in their own tables.
 pub const SITE_AUDIT_OPTION: &str = "mc_seo_site_audit";
 
-/// The fields of the Site audit screen: a button-like box that runs a scan, the history and the
-/// latest scan's problems.
+/// The fields of the Site audit screen: a scan run in steps by the scheduler, the progress, a
+/// fix for one post's images, the history, the latest scan's problems and their CSV.
 pub fn site_audit_fields() -> Vec<FieldDef> {
+    let mut fix_post = field(
+        "fix_post",
+        "Post whose images get an alt text (its ID)",
+        FieldKindDef::Number,
+    );
+    fix_post.required = false;
     vec![
         field(
             "run",
-            "Run a scan now (reads every published post; saving with this box ticked starts it)",
+            "Start a scan (it runs in steps on the scheduler, a minute apart)",
+            FieldKindDef::Checkbox,
+        ),
+        field("progress", "Scan progress", FieldKindDef::Text),
+        fix_post,
+        field(
+            "fix",
+            "Fill in the missing alt text of that post's images from their file names",
             FieldKindDef::Checkbox,
         ),
         field("history", "Scans, newest first", FieldKindDef::Textarea),
         field(
             "findings",
             "Problems in the latest scan: page, kind and message",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "export",
+            "Export: the latest scan's problems as CSV",
             FieldKindDef::Textarea,
         ),
     ]
@@ -1054,19 +1072,45 @@ pub async fn site_audit_read(db: &Database, row: &mut Row) -> Result<(), Error> 
             .join("\n"),
         None => String::new(),
     };
+    let progress = match crate::seo::audit::running(db).await? {
+        Some(p) => format!("Running: {} pages checked so far.", p.pages),
+        None => "No scan runs.".to_owned(),
+    };
+    let export = match scans.first() {
+        Some(latest) => crate::seo::audit::csv(&crate::seo::audit::findings(db, latest.id).await?),
+        None => String::new(),
+    };
     row.insert("run".into(), json!(false));
+    row.insert("progress".into(), json!(progress));
+    row.insert("fix_post".into(), json!(""));
+    row.insert("fix".into(), json!(false));
     row.insert("history".into(), json!(history));
     row.insert("findings".into(), json!(findings));
+    row.insert("export".into(), json!(export));
     Ok(())
 }
 
-/// Saves the Site audit record: a ticked "run" box starts a scan.
+/// Saves the Site audit record: a ticked "run" box starts a scan, which the scheduler runs in
+/// steps; a ticked "fix" box with a post fills in its images' alt texts.
 pub async fn site_audit_save(
     db: &Database,
     input: &Row,
 ) -> Result<Result<(), ValidationError>, Error> {
     if flag(input, "run").unwrap_or(false) {
-        crate::seo::audit::scan(db).await?;
+        crate::seo::audit::start(db).await?;
+    }
+    if flag(input, "fix").unwrap_or(false) {
+        match number(input, "fix_post") {
+            Some(post) if post > 0 => {
+                crate::seo::audit::fix_alt(db, post).await?;
+            }
+            _ => {
+                return Ok(Err(ValidationError::with_messages([(
+                    "fix_post",
+                    "Enter the ID of the post whose images to fix.",
+                )])));
+            }
+        }
     }
     Ok(Ok(()))
 }

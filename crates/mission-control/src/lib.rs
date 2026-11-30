@@ -514,6 +514,11 @@ async fn ignite(
     if let Err(e) = schedule_auto_draft_deletion(&scheduler).await {
         log::error!("The daily deletion of old auto-drafts was not scheduled: {e}");
     }
+    // The site audit's steps (SEO > Site audit): they run only while a scan runs.
+    mission_control_core::seo::audit::register(&scheduler);
+    if let Err(e) = mission_control_core::seo::audit::schedule(&scheduler).await {
+        log::error!("The site audit steps were not scheduled: {e}");
+    }
     // The broken link checker's batches (SEO > Broken links): they run only while the setting is on.
     mission_control_core::seo::broken_links::register(&scheduler);
     if let Err(e) = mission_control_core::seo::broken_links::schedule(&scheduler).await {

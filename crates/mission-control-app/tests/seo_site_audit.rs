@@ -116,8 +116,62 @@ fn the_screen_runs_a_scan_in_both_themes() {
         )
         .await;
         assert_eq!(response.status(), Status::SeeOther);
+        // The scan runs in steps on the scheduler; the test runs them here, as it would.
+        let (_, started) = admin_get(&client, "/mc-admin/seo-site-audit/1/edit").await;
+        assert!(
+            started.contains("Running:") || started.contains("No scan runs."),
+            "{started}"
+        );
+        while !matches!(
+            audit::step(&db, 100).await.unwrap(),
+            audit::Step::Done { .. }
+        ) {}
         let (_, html) = admin_get(&client, "/mc-admin/seo-site-audit/1/edit").await;
         assert!(html.contains("3 pages, 7 issues, score 0"), "{html}");
+        assert!(html.contains("post_id,title,kind,message"), "{html}");
         assert!(html.contains("Same"), "{html}");
     });
+}
+
+#[rocket::async_test]
+async fn a_scan_runs_in_steps_and_a_fix_clears_its_alt_finding() {
+    let site = Site::new().await;
+    let db = site.db();
+    seed(db, site.author).await;
+    let started = audit::start(db).await.unwrap();
+    assert!(matches!(
+        audit::running(db).await.unwrap(),
+        Some(audit::Progress { scan_id, pages: 0 }) if scan_id == started
+    ));
+    assert_eq!(
+        audit::step(db, 2).await.unwrap(),
+        audit::Step::Running {
+            scan_id: started,
+            pages: 2
+        }
+    );
+    assert_eq!(
+        audit::step(db, 2).await.unwrap(),
+        audit::Step::Done { scan_id: started }
+    );
+    assert!(audit::running(db).await.unwrap().is_none());
+    let found = audit::findings(db, started).await.unwrap();
+    assert_eq!(found.len(), 7);
+    let image = found
+        .iter()
+        .find(|f| f.kind == "image_alt_missing")
+        .expect("the image finding")
+        .post_id;
+    assert_eq!(audit::fix_alt(db, image).await.unwrap(), 1);
+    let again = audit::scan(db).await.unwrap();
+    assert!(
+        !audit::findings(db, again)
+            .await
+            .unwrap()
+            .iter()
+            .any(|f| f.kind == "image_alt_missing"),
+        "the fixed image has no finding"
+    );
+    let text = audit::csv(&audit::findings(db, started).await.unwrap());
+    assert!(text.starts_with("post_id,title,kind,message\n"), "{text}");
 }

@@ -40,6 +40,7 @@ mod m20261129100000_create_site_audit_tables;
 mod m20261129100100_create_broken_links_table;
 mod m20261129100200_create_pagespeed_reports_table;
 mod m20261129100300_add_visitor_to_not_found_logs;
+mod m20261129100400_add_status_to_site_audit_scans;
 
 /// Every core migration, in order. `run` applies the pending ones as one batch, and `rollback`
 /// reverts the last batch.
@@ -75,5 +76,6 @@ pub fn migrator() -> Result<Migrator, Error> {
         m20261129100100_create_broken_links_table::migration(),
         m20261129100200_create_pagespeed_reports_table::migration(),
         m20261129100300_add_visitor_to_not_found_logs::migration(),
+        m20261129100400_add_status_to_site_audit_scans::migration(),
     ])
 }
