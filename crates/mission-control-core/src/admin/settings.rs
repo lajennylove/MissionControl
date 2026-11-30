@@ -1493,6 +1493,18 @@ async fn screen_errors(
                 );
             }
         }
+        SettingsScreen::Media => {
+            // A thumbnail is at least one pixel wide; zero and negative widths are refused.
+            if input
+                .get("thumbnail_size_w")
+                .is_some_and(|v| int_of(v).unwrap_or(0) < 1)
+            {
+                errors.insert(
+                    "thumbnail_size_w".to_owned(),
+                    THUMBNAIL_WIDTH_INVALID.to_owned(),
+                );
+            }
+        }
         SettingsScreen::Permalink => {
             // WordPress's Custom Structure needs a tag: an empty one is no structure at all
             // (Plain is its own choice), so it gets the message of a structure without a tag.
@@ -1524,6 +1536,9 @@ pub const DEFAULT_ROLE_INVALID: &str = "Sorry, you are not allowed to give users
 
 /// The message of a custom date format left empty: a date needs a format to show.
 pub const DATE_FORMAT_REQUIRED: &str = "Please enter a custom date format.";
+
+/// The message of a thumbnail width below one pixel.
+pub const THUMBNAIL_WIDTH_INVALID: &str = "The thumbnail width must be at least 1 pixel.";
 
 /// The message of a custom permalink structure without a structure tag, an empty one included.
 pub const STRUCTURE_TAG_REQUIRED: &str =
