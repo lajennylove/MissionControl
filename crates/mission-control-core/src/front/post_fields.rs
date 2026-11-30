@@ -10,8 +10,9 @@
 //! its sub-fields. Fields without a value are not listed (`get_fields` gives none for them).
 //!
 //! A relationship prints its posts' titles, a taxonomy its term names, a user its display name, a
-//! file a link to it and a gallery its images (as their formatted values give them). Not built: a
-//! repeater nested more than two levels deep is shown as text inside its row.
+//! file a link to it and a gallery its images (as their formatted values give them). A sub-field
+//! that holds rows (a repeater, group or flexible content field) is listed by its rows at any
+//! depth (`CellView::rows`); a theme's partial decides how deep it prints them.
 
 use orbit_orm::Database;
 use serde::Serialize;
@@ -56,13 +57,16 @@ pub(crate) struct RowView {
     pub(crate) cells: Vec<CellView>,
 }
 
-/// One sub-field of a row: its label and its escaped HTML.
+/// One sub-field of a row: its label, its escaped HTML, and for a sub-field that holds rows (a
+/// repeater, group or flexible content field) its rows, at any depth.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct CellView {
     /// The sub-field's label.
     pub(crate) label: String,
-    /// The value as escaped HTML.
+    /// The value as escaped HTML; empty for a sub-field that holds rows.
     pub(crate) html: String,
+    /// The sub-field's rows; empty for any other sub-field.
+    pub(crate) rows: Vec<RowView>,
 }
 
 /// The groups that show on the post `post_id` of `post_type`, with their fields that have a value.
@@ -117,76 +121,82 @@ pub(crate) async fn field_groups(
 /// The view of `def` with the formatted `value`, or `None` when it has nothing to show.
 fn field_view(def: &FieldDef, mut value: Value) -> Option<FieldView> {
     safe_urls(&mut value);
-    let label = def.label.clone();
-    let name = def.name.clone();
-    if let FieldKindDef::Group(_) = def.kind {
-        // A group is one row of its sub-fields.
-        let cells = row_cells(&def.sub_fields, &value);
-        return (!cells.is_empty()).then_some(FieldView {
-            name,
-            label,
-            html: String::new(),
-            rows: vec![RowView {
-                layout: None,
-                cells,
-            }],
-        });
-    }
-    if let FieldKindDef::FlexibleContent(_) = def.kind {
-        // Each row is the sub-fields of its layout, with the layout's name.
-        let rows: Vec<RowView> = value
-            .as_array()?
-            .iter()
-            .filter_map(|row| {
-                let layout_name = row.get("acf_fc_layout").and_then(Value::as_str)?;
-                let layout = def.layouts.iter().find(|l| l.name == layout_name)?;
-                let cells = row_cells(&layout.sub_fields, row);
-                (!cells.is_empty()).then(|| RowView {
-                    layout: Some(layout_name.to_owned()),
-                    cells,
-                })
-            })
-            .collect();
+    if holds_rows(def) {
+        let rows = rows_of(def, &value);
         return (!rows.is_empty()).then_some(FieldView {
-            name,
-            label,
-            html: String::new(),
-            rows,
-        });
-    }
-    if let FieldKindDef::Repeater(_) = def.kind {
-        let rows: Vec<RowView> = value
-            .as_array()?
-            .iter()
-            .filter_map(|row| row_view(def, row))
-            .collect();
-        return (!rows.is_empty()).then_some(FieldView {
-            name,
-            label,
+            name: def.name.clone(),
+            label: def.label.clone(),
             html: String::new(),
             rows,
         });
     }
     let html = html_of(def, &value)?;
     Some(FieldView {
-        name,
-        label,
+        name: def.name.clone(),
+        label: def.label.clone(),
         html,
         rows: Vec::new(),
     })
 }
 
-/// The row of repeater `def` with the sub-fields of `row` that have a value.
-fn row_view(def: &FieldDef, row: &Value) -> Option<RowView> {
-    let cells = row_cells(&def.sub_fields, row);
-    (!cells.is_empty()).then_some(RowView {
-        layout: None,
-        cells,
-    })
+/// Whether a field holds rows: a repeater, a group (one row) or a flexible content field.
+fn holds_rows(def: &FieldDef) -> bool {
+    matches!(
+        def.kind,
+        FieldKindDef::Repeater(_) | FieldKindDef::Group(_) | FieldKindDef::FlexibleContent(_)
+    )
+}
+
+/// The rows of a field that holds rows, as ACF's loops read them: a repeater's rows, a group's
+/// one row, a flexible content field's rows with their layout. Each row keeps the sub-fields that
+/// have a value, and a sub-field's own rows are listed the same way, at any depth.
+fn rows_of(def: &FieldDef, value: &Value) -> Vec<RowView> {
+    match &def.kind {
+        FieldKindDef::Group(_) => {
+            let cells = row_cells(&def.sub_fields, value);
+            (!cells.is_empty())
+                .then_some(RowView {
+                    layout: None,
+                    cells,
+                })
+                .into_iter()
+                .collect()
+        }
+        FieldKindDef::FlexibleContent(_) => value
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let layout_name = row.get("acf_fc_layout").and_then(Value::as_str)?;
+                        let layout = def.layouts.iter().find(|l| l.name == layout_name)?;
+                        let cells = row_cells(&layout.sub_fields, row);
+                        (!cells.is_empty()).then(|| RowView {
+                            layout: Some(layout_name.to_owned()),
+                            cells,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => value
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let cells = row_cells(&def.sub_fields, row);
+                        (!cells.is_empty()).then_some(RowView {
+                            layout: None,
+                            cells,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
 }
 
 /// The cells of `row` for `fields` (a repeater's, a group's or a layout's sub-fields) that have a
-/// value, in the order of `fields`.
+/// value, in the order of `fields`. A sub-field that holds rows gives its rows, as a field does.
 fn row_cells(fields: &[FieldDef], row: &Value) -> Vec<CellView> {
     let Some(object) = row.as_object() else {
         return Vec::new();
@@ -195,9 +205,18 @@ fn row_cells(fields: &[FieldDef], row: &Value) -> Vec<CellView> {
         .iter()
         .filter_map(|sub| {
             let value = object.get(&sub.name)?;
+            if holds_rows(sub) {
+                let rows = rows_of(sub, value);
+                return (!rows.is_empty()).then(|| CellView {
+                    label: sub.label.clone(),
+                    html: String::new(),
+                    rows,
+                });
+            }
             Some(CellView {
                 label: sub.label.clone(),
                 html: html_of(sub, value)?,
+                rows: Vec::new(),
             })
         })
         .collect()
@@ -214,9 +233,8 @@ fn html_of(def: &FieldDef, value: &Value) -> Option<String> {
         Value::String(text) => (!text.is_empty()).then(|| kses_post(text)),
         Value::Array(items) => match def.kind {
             FieldKindDef::Repeater(_) => {
-                let rows: Vec<String> = items
-                    .iter()
-                    .filter_map(|row| row_view(def, row))
+                let rows: Vec<String> = rows_of(def, value)
+                    .into_iter()
                     .map(|row| {
                         row.cells
                             .iter()
@@ -314,6 +332,24 @@ mod tests {
 
     fn def(kind: FieldKindDef) -> FieldDef {
         FieldDef::new("field_x", "x", "X", kind)
+    }
+
+    /// Gap 9: a repeater nested three levels deep is listed by its rows at every level, each cell
+    /// carrying its nested rows, as ACF's `get_sub_field` and `have_rows` loops reach it.
+    #[test]
+    fn a_repeater_nested_three_levels_deep_is_listed_by_its_rows_at_every_level() {
+        let leaf = FieldDef::new("field_d", "d", "D", FieldKindDef::Text);
+        let c = FieldDef::new("field_c", "c", "C", FieldKindDef::Repeater(Vec::new()))
+            .with_sub_fields(vec![leaf]);
+        let b = FieldDef::new("field_b", "b", "B", FieldKindDef::Repeater(Vec::new()))
+            .with_sub_fields(vec![c]);
+        let a = FieldDef::new("field_a", "a", "A", FieldKindDef::Repeater(Vec::new()))
+            .with_sub_fields(vec![b]);
+        let view = field_view(&a, json!([{"b": [{"c": [{"d": "deep"}]}]}]))
+            .expect("the field has a value");
+        let deep = &view.rows[0].cells[0].rows[0].cells[0].rows[0].cells[0];
+        assert_eq!(deep.label, "D");
+        assert_eq!(deep.html, "deep");
     }
 
     #[test]
