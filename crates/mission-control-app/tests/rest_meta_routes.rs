@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
-use mission_control_core::content::{get_option, set_option};
+use mission_control_core::content::{NewPost, Post, PostStatus, get_option, set_option};
 use mission_control_core::migrations::migrator;
 use mission_control_core::rest::posts::{PostType, PostTypes, Supports};
 use mission_control_core::rest::settings::{Setting, SettingType, Settings};
@@ -1202,4 +1202,93 @@ async fn redirect_rules_are_listed_added_and_deleted_by_administrators_only() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// The schemas of a post over REST (`/mc-json/mc/v2/seo/posts/{id}/schemas`, Mission Control's own
+/// routes): read by, and written by, a user who may edit the post (`edit_post` on it, as
+/// WordPress maps it), the rows are the ones the post's editor stores, and a row of a type the
+/// editor does not know is refused.
+#[rocket::async_test]
+async fn post_schemas_are_read_and_written_by_those_who_may_edit_the_post() {
+    let site = site().await;
+    // The first user created is the administrator; the post is theirs.
+    let author: i64 = orbit_orm::raw::fetch_scalar(site.db(), "SELECT MIN(id) FROM users", &[])
+        .await
+        .unwrap();
+    let post = Post::create(
+        site.db(),
+        NewPost {
+            status: PostStatus::Publish,
+            title: "Schema Post".to_owned(),
+            slug: "schema-post".to_owned(),
+            content: "<p>Text.</p>".to_owned(),
+            ..NewPost::new(author, "post")
+        },
+    )
+    .await
+    .unwrap();
+    let path = format!("/mc-json/mc/v2/seo/posts/{}/schemas", post.id);
+
+    assert_error(
+        site.get(&path, None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get(&path, Some("contributor")).await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    let empty = ok(site.get(&path, Some("editor")).await).await;
+    assert_eq!(empty["schemas"], json!([]));
+
+    let saved = ok(site
+        .send(
+            "PUT",
+            &path,
+            "editor",
+            json!({"schemas": [{"type": "faq", "data": {"question": "Why?"}}]}),
+        )
+        .await)
+    .await;
+    assert_eq!(saved["schemas"][0]["type"], "faq", "{saved}");
+    assert_eq!(saved["schemas"][0]["data"]["question"], "Why?", "{saved}");
+    let stored = mission_control_core::content::get_post_meta(
+        site.db(),
+        post.id,
+        mission_control_core::seo::schema::SCHEMAS_META,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(stored[0]["type"], "faq", "{stored}");
+
+    assert_error(
+        site.send(
+            "PUT",
+            &path,
+            "editor",
+            json!({"schemas": [{"type": "not-a-type", "data": {}}]}),
+        )
+        .await,
+        Status::BadRequest,
+        "rest_invalid_param",
+    )
+    .await;
+    assert_error(
+        site.send("PUT", &path, "contributor", json!({"schemas": []}))
+            .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/posts/999999/schemas", Some("admin"))
+            .await,
+        Status::NotFound,
+        "rest_post_invalid_id",
+    )
+    .await;
 }

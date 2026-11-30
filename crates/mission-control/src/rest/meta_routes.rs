@@ -14,6 +14,7 @@ use mission_control_core::rest::KsesLimiter;
 use mission_control_core::rest::meta_routes::MetaRoutesController;
 use mission_control_core::rest::posts::PostTypes;
 use mission_control_core::rest::seo_redirects::SeoRedirectsController;
+use mission_control_core::rest::seo_schemas::SeoSchemasController;
 use mission_control_core::rest::seo_texts::SeoTextsController;
 use mission_control_core::rest::settings::{Settings, SettingsController};
 use mission_control_core::rest::terms::Taxonomies;
@@ -117,6 +118,14 @@ impl App<'_> {
         }
     }
 
+    /// The post schemas controller, run as the user with `caps`.
+    fn seo_schemas<'a>(&'a self, caps: &'a UserCaps) -> SeoSchemasController<'a> {
+        SeoSchemasController {
+            db: self.db,
+            user: caps,
+        }
+    }
+
     /// The settings controller, run as the user with `caps`.
     fn settings<'a>(&'a self, caps: &'a UserCaps) -> SettingsController<'a> {
         SettingsController {
@@ -149,7 +158,10 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
         seo_robots_put,
         seo_redirects_index,
         seo_redirects_store,
-        seo_redirects_destroy
+        seo_redirects_destroy,
+        seo_schemas_get,
+        seo_schemas_post,
+        seo_schemas_put
     ];
     for route in &mut routes {
         route.rank = rank;
@@ -357,6 +369,56 @@ async fn seo_redirects_store(
 async fn seo_redirects_destroy(id: i64, auth: RestAuth, app: App<'_>) -> Reply {
     let caps = auth.caps();
     Reply(app.seo_redirects(&caps).delete(id).await)
+}
+
+#[rocket::get("/mc-json/mc/v2/seo/posts/<id>/schemas")]
+async fn seo_schemas_get(id: i64, auth: RestAuth, app: App<'_>) -> Reply {
+    let caps = auth.caps();
+    Reply(app.seo_schemas(&caps).get(id).await)
+}
+
+/// The post schemas' update, by POST or PUT.
+async fn seo_schemas_update(
+    id: i64,
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    let params = match params(origin, content_type, limits, data).await {
+        Ok(params) => params,
+        Err(e) => return Reply(Err(e)),
+    };
+    let caps = auth.caps();
+    Reply(app.seo_schemas(&caps).update(id, &params).await)
+}
+
+#[rocket::post("/mc-json/mc/v2/seo/posts/<id>/schemas", data = "<data>")]
+async fn seo_schemas_post(
+    id: i64,
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    seo_schemas_update(id, origin, content_type, limits, auth, app, data).await
+}
+
+#[rocket::put("/mc-json/mc/v2/seo/posts/<id>/schemas", data = "<data>")]
+async fn seo_schemas_put(
+    id: i64,
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    seo_schemas_update(id, origin, content_type, limits, auth, app, data).await
 }
 
 #[rocket::put("/mc-json/mc/v2/settings", data = "<data>")]
