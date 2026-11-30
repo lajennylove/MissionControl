@@ -193,8 +193,14 @@ fn a_taxonomy_saved_from_the_form_has_its_term_screen_at_its_admin_url() {
         .await;
         assert_eq!(status, Status::SeeOther, "{body}");
 
-        // The form as a browser sends it: Public is left unticked, so the browser sends no
-        // `public` field.
+        // The new form starts with Public ticked, as WordPress's taxonomies are public
+        // (Filament's default), so a browser sends `public=on` for a form left as it opens.
+        let (status, html) = get(&client, "/mc-admin/taxonomies/new").await;
+        assert_eq!(status, Status::Ok, "{html}");
+        assert!(
+            checked_input(&html, "public"),
+            "Public starts ticked: {html}"
+        );
         let (status, _, body) = send(
             &client,
             "/mc-admin/taxonomies",
@@ -203,6 +209,7 @@ fn a_taxonomy_saved_from_the_form_has_its_term_screen_at_its_admin_url() {
                 ("singular_label", "Genre"),
                 ("key", "genre"),
                 ("post_types[]", "book"),
+                ("public", "on"),
                 ("hierarchical", "on"),
             ],
         )
@@ -224,6 +231,16 @@ fn a_taxonomy_saved_from_the_form_has_its_term_screen_at_its_admin_url() {
         assert!(list.contains("Mystery"), "{list}");
         sign_out(&client).await;
     });
+}
+
+/// Whether the checkbox `name` in `html` is ticked.
+fn checked_input(html: &str, name: &str) -> bool {
+    let at = html
+        .find(&format!("name=\"{name}\""))
+        .unwrap_or_else(|| panic!("the field {name} in: {html}"));
+    let start = html[..at].rfind("<input").unwrap_or(0);
+    let end = html[at..].find('>').map_or(html.len(), |e| at + e);
+    html[start..end].contains(" checked")
 }
 
 /// How many `genre` terms the post `id` has.
