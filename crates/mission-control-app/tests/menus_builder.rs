@@ -808,7 +808,9 @@ fn the_menu_screen_panels_sit_on_white_and_its_inputs_are_white() {
 async fn screen_colours(scratch: &ScratchDatabase) {
     run_migrations(scratch.url()).await.expect("migrates");
     let db = Arc::new(Database::connect(scratch.url()).await.expect("connects"));
-    set_option(&db, "blogname", &json!("Menus Test")).await.unwrap();
+    set_option(&db, "blogname", &json!("Menus Test"))
+        .await
+        .unwrap();
     set_option(&db, "home", &json!(HOME)).await.unwrap();
     set_option(&db, "siteurl", &json!(HOME)).await.unwrap();
     let client = Client::tracked(rocket_with_options(
@@ -835,7 +837,10 @@ async fn screen_colours(scratch: &ScratchDatabase) {
 
     let (status, html) = get(&client, "/mc-admin/nav-menus/new").await;
     assert_eq!(status, Status::Ok);
-    assert!(html.contains("body class=\"wp-admin"), "the WordPress theme is on");
+    assert!(
+        html.contains("body class=\"wp-admin"),
+        "the WordPress theme is on"
+    );
 
     // The page is the light grey; a panel is white and differs from it.
     let page_bg = declared_background(&html, "body.wp-admin {");

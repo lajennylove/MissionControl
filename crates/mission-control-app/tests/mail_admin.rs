@@ -610,11 +610,17 @@ fn the_provider_cards_sit_in_a_grid_of_three_columns_at_desktop_width() {
                 .collect();
             assert_eq!(cards.len(), 9, "{theme}: the cards");
             for at in &cards {
-                assert!(*at > grid_open && *at < grid_close, "{theme}: a card outside the grid");
+                assert!(
+                    *at > grid_open && *at < grid_close,
+                    "{theme}: a card outside the grid"
+                );
             }
             // The grid's CSS: one column on a phone, two from 48rem, three from 64rem (desktop).
             let css = html.split("<style>").skip(1).collect::<Vec<_>>().join("");
-            assert!(css.contains(".mc-mail .mc-mail-cards {"), "{theme}: grid rule");
+            assert!(
+                css.contains(".mc-mail .mc-mail-cards {"),
+                "{theme}: grid rule"
+            );
             let desktop = css
                 .find("@media (min-width: 64rem)")
                 .unwrap_or_else(|| panic!("{theme}: no desktop query"));
@@ -625,7 +631,10 @@ fn the_provider_cards_sit_in_a_grid_of_three_columns_at_desktop_width() {
                 block.contains("repeat(3, minmax(0, 1fr))"),
                 "{theme}: three columns at desktop: {block}"
             );
-            assert!(css.contains("@media (min-width: 48rem)"), "{theme}: tablet query");
+            assert!(
+                css.contains("@media (min-width: 48rem)"),
+                "{theme}: tablet query"
+            );
         }
     });
 }
@@ -645,7 +654,9 @@ fn the_provider_cards_are_one_column_on_a_phone() {
             let base = html
                 .find(".mc-mail .mc-mail-cards {")
                 .unwrap_or_else(|| panic!("{theme}: no grid rule"));
-            let block_start = html[..base].rfind("<style>").expect("the rule is in a style");
+            let block_start = html[..base]
+                .rfind("<style>")
+                .expect("the rule is in a style");
             assert!(
                 !html[block_start..base].contains("@media"),
                 "{theme}: the base rule is inside a media query"
@@ -677,19 +688,33 @@ fn the_test_email_section_is_a_card_and_its_buttons_have_a_gap_above() {
                 .find("<section id=\"mc-mail-test\"")
                 .unwrap_or_else(|| panic!("{theme}: no test section"));
             let tag = &html[open..open + html[open..].find('>').unwrap()];
-            let card = if theme == "wordpress" { "mc-mail-card" } else { "ig-card" };
-            assert!(tag.contains(card), "{theme}: the test section is not a card: {tag}");
+            let card = if theme == "wordpress" {
+                "mc-mail-card"
+            } else {
+                "ig-card"
+            };
+            assert!(
+                tag.contains(card),
+                "{theme}: the test section is not a card: {tag}"
+            );
             // Its field and its button are inside that card.
             let close = open + html[open..].find("</section>").unwrap();
             let body = &html[open..close];
             assert!(body.contains("name=\"to\""), "{theme}: the test field");
-            assert!(body.contains("Send the test email"), "{theme}: the test button");
+            assert!(
+                body.contains("Send the test email"),
+                "{theme}: the test button"
+            );
             // Each button sits in a block with a gap above it: the Save and the test buttons.
-            let save = html.find("Save the mail settings").expect("the Save button");
+            let save = html
+                .find("Save the mail settings")
+                .expect("the Save button");
             let send = html.find("Send the test email").expect("the test button");
             for (at, name) in [(save, "Save"), (send, "Send the test email")] {
                 let before = &html[..at];
-                let wrapper = before.rfind("<p class=\"submit\"").or_else(|| before.rfind("<div class=\"mt-5"));
+                let wrapper = before
+                    .rfind("<p class=\"submit\"")
+                    .or_else(|| before.rfind("<div class=\"mt-5"));
                 assert!(wrapper.is_some(), "{theme}: {name} has no spaced wrapper");
             }
             if theme == "wordpress" {
@@ -700,7 +725,8 @@ fn the_test_email_section_is_a_card_and_its_buttons_have_a_gap_above() {
                     "{theme}: the button gap"
                 );
                 assert!(
-                    css.contains(".mc-mail .mc-mail-cards { display: grid;") && css.contains("margin: 0 0 16px;"),
+                    css.contains(".mc-mail .mc-mail-cards { display: grid;")
+                        && css.contains("margin: 0 0 16px;"),
                     "{theme}: the gap below the cards"
                 );
             }
@@ -722,7 +748,10 @@ fn the_mail_page_fields_share_one_height_and_spacing_in_wordpress() {
             .find(".mc-mail input:not([type=\"checkbox\"])")
             .unwrap_or_else(|| panic!("no shared field rule"));
         let rule = &css[at..at + css[at..].find('}').unwrap()];
-        assert!(rule.contains("select"), "the rule covers the selects: {rule}");
+        assert!(
+            rule.contains("select"),
+            "the rule covers the selects: {rule}"
+        );
         assert!(rule.contains("height: 32px"), "one height: {rule}");
         assert!(rule.contains("font-size: 14px"), "one font size: {rule}");
         assert!(rule.contains("box-sizing: border-box"), "{rule}");
@@ -731,7 +760,10 @@ fn the_mail_page_fields_share_one_height_and_spacing_in_wordpress() {
             .find(".mc-mail .form-table td")
             .unwrap_or_else(|| panic!("no row rule"));
         let row_rule = &css[row..row + css[row..].find('}').unwrap()];
-        assert!(row_rule.contains("padding: 10px"), "one row gap: {row_rule}");
+        assert!(
+            row_rule.contains("padding: 10px"),
+            "one row gap: {row_rule}"
+        );
         // No field carries an inline height of its own.
         assert!(!html.contains("style=\"height"), "an inline height");
     });
@@ -775,11 +807,16 @@ fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
             let (status, html) = get(&client, "/mc-admin/mail").await;
             assert_eq!(status, Status::Ok, "{theme}");
             // The Emailit card is one of the grid's cards, with its heading and its key.
-            let grid_open = html.find("<div class=\"mc-mail-cards\">").expect("the grid");
+            let grid_open = html
+                .find("<div class=\"mc-mail-cards\">")
+                .expect("the grid");
             let at = html
                 .find("<section id=\"mc-mail-card-emailit\"")
                 .unwrap_or_else(|| panic!("{theme}: no Emailit card"));
-            assert!(at > grid_open, "{theme}: the Emailit card is outside the grid");
+            assert!(
+                at > grid_open,
+                "{theme}: the Emailit card is outside the grid"
+            );
             let body = card_html(&html, "emailit");
             assert!(body.contains("Emailit"), "{theme}: the Emailit heading");
             assert!(
@@ -793,8 +830,15 @@ fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
             );
             // The Emailit card always has its own key box, labelled, whichever mailer is chosen
             // (here none is): one password input, named for the key, in that card.
-            assert_eq!(html.matches("name=\"EMAILIT_API_KEY\"").count(), 1, "{theme}: one key box");
-            assert!(body.contains("type=\"password\" id=\"EMAILIT_API_KEY\""), "{theme}: the key input");
+            assert_eq!(
+                html.matches("name=\"EMAILIT_API_KEY\"").count(),
+                1,
+                "{theme}: one key box"
+            );
+            assert!(
+                body.contains("type=\"password\" id=\"EMAILIT_API_KEY\""),
+                "{theme}: the key input"
+            );
             assert!(body.contains("Emailit API key"), "{theme}: the key label");
         }
         // Choose Emailit and save a key: it is stored sealed and shown by its last four only.
@@ -818,7 +862,10 @@ fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
         let (_, html) = get(&client, "/mc-admin/mail").await;
         assert!(html.contains("WXYZ"), "the last four are shown");
         assert!(!html.contains("em_fake_key"), "the key is never shown");
-        assert!(html.contains("name=\"EMAILIT_API_KEY\""), "the key box is in the Emailit card");
+        assert!(
+            html.contains("name=\"EMAILIT_API_KEY\""),
+            "the key box is in the Emailit card"
+        );
     });
 }
 
@@ -828,38 +875,45 @@ fn the_mail_page_says_when_the_mail_plugin_is_inactive_and_activates_it() {
     let plugins = dir.path().join("plugins");
     // A fresh install: the bundled Mail plugin is copied in, inactive.
     mission_control_app::install::plugins::copy_missing(&plugins).unwrap();
-    run_with_plugins("mail_plugin_notice", &plugins.clone(), |client, db| async move {
-        let (_, email) = user(&db, "ada", "administrator").await;
-        sign_in(&client, &email).await;
-        for theme in ["", "wordpress"] {
-            choose_theme(&client, theme).await;
-            let (status, html) = get(&client, "/mc-admin/mail").await;
-            assert_eq!(status, Status::Ok, "{theme}");
+    run_with_plugins(
+        "mail_plugin_notice",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            sign_in(&client, &email).await;
+            for theme in ["", "wordpress"] {
+                choose_theme(&client, theme).await;
+                let (status, html) = get(&client, "/mc-admin/mail").await;
+                assert_eq!(status, Status::Ok, "{theme}");
+                assert!(
+                    html.contains("The Mail plugin is installed but not active"),
+                    "{theme}: the notice"
+                );
+                assert!(
+                    html.contains("action=\"/mc-admin/plugins/mail/actions/activate\""),
+                    "{theme}: the Activate form"
+                );
+                assert!(
+                    html.contains("Activate the Mail plugin"),
+                    "{theme}: the Activate button"
+                );
+            }
+            // The button posts to the plugin's activate action; once active, the notice goes.
+            let csrf = token(&client).await;
+            let activated = post(
+                &client,
+                "/mc-admin/plugins/mail/actions/activate",
+                &[("_token", &csrf), ("_back", "/mc-admin/mail")],
+            )
+            .await;
+            assert_eq!(activated.status(), Status::SeeOther);
+            let went = location(&activated);
+            drop(activated);
+            let (_, html) = get(&client, "/mc-admin/mail").await;
             assert!(
-                html.contains("The Mail plugin is installed but not active"),
-                "{theme}: the notice"
+                !html.contains("installed but not active"),
+                "the notice is gone once the plugin is active (activate went to {went})"
             );
-            assert!(
-                html.contains("action=\"/mc-admin/plugins/mail/actions/activate\""),
-                "{theme}: the Activate form"
-            );
-            assert!(html.contains("Activate the Mail plugin"), "{theme}: the Activate button");
-        }
-        // The button posts to the plugin's activate action; once active, the notice goes.
-        let csrf = token(&client).await;
-        let activated = post(
-            &client,
-            "/mc-admin/plugins/mail/actions/activate",
-            &[("_token", &csrf), ("_back", "/mc-admin/mail")],
-        )
-        .await;
-        assert_eq!(activated.status(), Status::SeeOther);
-        let went = location(&activated);
-        drop(activated);
-        let (_, html) = get(&client, "/mc-admin/mail").await;
-        assert!(
-            !html.contains("installed but not active"),
-            "the notice is gone once the plugin is active (activate went to {went})"
-        );
-    });
+        },
+    );
 }

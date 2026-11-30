@@ -328,7 +328,11 @@ impl Look {
         let (class, heading, text) = if self.wordpress {
             ("mc-mail-section mc-mail-card", "", "description")
         } else {
-            ("ig-card mb-6", " class=\"text-lg font-semibold\"", "text-sm")
+            (
+                "ig-card mb-6",
+                " class=\"text-lg font-semibold\"",
+                "text-sm",
+            )
         };
         format!(
             "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
@@ -615,7 +619,11 @@ fn emailit_body(
     states: &[(String, mail_settings::SecretStatus)],
 ) -> String {
     let name = "EMAILIT_API_KEY";
-    let saved = match states.iter().find(|(n, _)| n.as_str() == name).map(|(_, s)| s) {
+    let saved = match states
+        .iter()
+        .find(|(n, _)| n.as_str() == name)
+        .map(|(_, s)| s)
+    {
         Some(mail_settings::SecretStatus::Set(masked)) => {
             look.tone(Tone::Good, &format!("<code>{}</code>", escape(masked)))
         }
@@ -629,7 +637,11 @@ fn emailit_body(
         "<input type=\"password\" id=\"{name}\" name=\"{name}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\" class=\"{}\"> <label><input type=\"checkbox\" name=\"clear_{name}\"> remove</label>",
         look.input_class()
     );
-    let class = if look.wordpress { "description" } else { "text-xs" };
+    let class = if look.wordpress {
+        "description"
+    } else {
+        "text-xs"
+    };
     let note = format!(
         "<p class=\"{class}\">Saved: {saved}. A saved value is shown only by its last four characters. It is sealed with the site secret.</p>"
     );
@@ -818,7 +830,12 @@ fn settings_form(
             "outlook",
             "Outlook",
             "Sends through your Microsoft account: the client id and secret, then connect.",
-            &oauth("outlook", "Outlook", "OUTLOOK_CLIENT_ID", "OUTLOOK_CLIENT_SECRET"),
+            &oauth(
+                "outlook",
+                "Outlook",
+                "OUTLOOK_CLIENT_ID",
+                "OUTLOOK_CLIENT_SECRET",
+            ),
         ),
         provider_card(
             look,
@@ -836,7 +853,7 @@ fn settings_form(
                 look,
                 states,
                 &others,
-                "Choose a mailer that needs a key to enter it here."
+                "Choose a mailer that needs a key to enter it here.",
             ),
         ),
     ]

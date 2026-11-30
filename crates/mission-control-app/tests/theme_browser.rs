@@ -505,7 +505,10 @@ fn the_card_button_and_the_hover_label_are_readable_in_the_wordpress_theme() {
         assert!(button >= WCAG_AA_TEXT, "button text {button:.2}:1");
         let label_backdrop = over(OVERLAY_BASE, 0.75, CARD);
         let label = contrast(BUTTON_TEXT, &label_backdrop);
-        assert!(label >= WCAG_AA_TEXT, "hover label {label:.2}:1 on {label_backdrop}");
+        assert!(
+            label >= WCAG_AA_TEXT,
+            "hover label {label:.2}:1 on {label_backdrop}"
+        );
         // The old blue link colour on the same surfaces, for comparison: it did not read.
         assert!(contrast("#2271b1", BUTTON_BG) < WCAG_AA_TEXT);
         assert!(contrast("#2271b1", &label_backdrop) < WCAG_AA_TEXT);

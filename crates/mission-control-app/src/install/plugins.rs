@@ -65,7 +65,10 @@ mod folder_tests {
                 .find(|(path, _)| *path == format!("{slug}/plugin.toml"))
                 .unwrap_or_else(|| panic!("{slug} has no plugin.toml"));
             let manifest = Manifest::parse_bytes(bytes).expect("the manifest parses");
-            assert_eq!(manifest.slug, slug, "the folder `{slug}` names another slug");
+            assert_eq!(
+                manifest.slug, slug,
+                "the folder `{slug}` names another slug"
+            );
         }
     }
 

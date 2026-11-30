@@ -10,7 +10,9 @@ mod seo_support;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
-use admin_support::{choose_theme, get as admin_get, post, run_without_site_secret, sign_in, token, user};
+use admin_support::{
+    choose_theme, get as admin_get, post, run_without_site_secret, sign_in, token, user,
+};
 use mission_control_core::seo::pagespeed;
 use rocket::http::Status;
 use seo_support::Site;
