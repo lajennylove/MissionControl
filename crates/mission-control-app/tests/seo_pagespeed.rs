@@ -156,3 +156,49 @@ async fn a_key_is_stored_sealed_and_opens_only_with_the_site_secret() {
     );
     assert!(pagespeed::save_key(site.db(), key, "").await.is_err());
 }
+
+/// A result with Chrome UX Report field data: LCP 2100 ms (FAST), CLS 0.07 (NEEDS_IMPROVEMENT),
+/// INP 210 ms (FAST).
+const FIELD_RESULT: &str = r#"{"loadingExperience":{"metrics":{"LARGEST_CONTENTFUL_PAINT_MS":{"percentile":2100,"category":"FAST"},"CUMULATIVE_LAYOUT_SHIFT_SCORE":{"percentile":7,"category":"NEEDS_IMPROVEMENT"},"INTERACTION_TO_NEXT_PAINT":{"percentile":210,"category":"FAST"}}},"lighthouseResult":{"categories":{"performance":{"score":0.9}},"audits":{"largest-contentful-paint":{"numericValue":2000},"cumulative-layout-shift":{"numericValue":0.01},"total-blocking-time":{"numericValue":50}}}}"#;
+
+#[rocket::async_test]
+async fn the_field_data_is_kept_and_a_retest_runs_each_listed_page() {
+    let site = Site::new().await;
+    let endpoint = fake_endpoint(FIELD_RESULT);
+    let stored = pagespeed::run_report(
+        site.db(),
+        &endpoint,
+        None,
+        "https://example.test/",
+        pagespeed::Strategy::Mobile,
+    )
+    .await
+    .unwrap();
+    let field = stored.field.clone().expect("the field data is read");
+    assert_eq!(field.lcp_ms, 2100);
+    assert_eq!(field.cls_milli, 70);
+    assert_eq!(field.inp_ms, 210);
+    assert_eq!(
+        field.category, "NEEDS_IMPROVEMENT",
+        "the worst category of the three"
+    );
+
+    pagespeed::save_settings(
+        site.db(),
+        &pagespeed::Settings {
+            endpoint: endpoint.clone(),
+            retest: true,
+            urls: vec![
+                "https://example.test/".to_owned(),
+                "https://example.test/two".to_owned(),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    let ran = pagespeed::retest(site.db(), None).await.unwrap();
+    assert_eq!(ran, 2);
+    let listed = pagespeed::list(site.db(), 10).await.unwrap();
+    assert_eq!(listed.len(), 3, "the first test and the two re-tests");
+    assert!(listed.iter().filter(|r| r.url.ends_with("/two")).count() == 1);
+}

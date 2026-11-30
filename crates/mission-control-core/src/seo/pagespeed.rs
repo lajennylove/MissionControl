@@ -55,12 +55,26 @@ impl Strategy {
     }
 }
 
-/// The settings: the endpoint the tests go to (the default when unset).
+/// The settings: the endpoint the tests go to (the default when unset), whether the pages in
+/// `urls` are tested every day, and those pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// The `runPagespeed` address.
     pub endpoint: String,
+    /// Whether the scheduler tests the pages in `urls` every day.
+    pub retest: bool,
+    /// The pages the scheduled tests cover (at most [`MAX_RETEST_URLS`]).
+    pub urls: Vec<String>,
 }
+
+/// The most pages a scheduled test covers.
+pub const MAX_RETEST_URLS: usize = 10;
+
+/// The action the scheduler runs for the daily re-tests.
+pub const RETEST: crate::hooks::Action<()> = crate::hooks::Action::new("mc_pagespeed_retest");
+
+/// How often the scheduled re-tests run.
+pub const RETEST_EVERY: Duration = Duration::from_secs(60 * 60 * 24);
 
 impl Settings {
     /// Reads the settings.
@@ -77,10 +91,20 @@ impl Settings {
                     .filter(|e| !e.trim().is_empty())
                     .unwrap_or(DEFAULT_ENDPOINT)
                     .to_owned(),
+                retest: value.get("retest").and_then(Json::as_bool).unwrap_or(false),
+                urls: value
+                    .get("urls")
+                    .and_then(Json::as_array)
+                    .map(|urls| {
+                        urls.iter()
+                            .filter_map(Json::as_str)
+                            .map(str::to_owned)
+                            .take(MAX_RETEST_URLS)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }),
-            Ok(None) | Err(MetaError::InvalidJson(_)) => Ok(Self {
-                endpoint: DEFAULT_ENDPOINT.to_owned(),
-            }),
+            Ok(None) | Err(MetaError::InvalidJson(_)) => Ok(Self::default()),
             Err(MetaError::Database(e)) => Err(e),
         }
     }
@@ -91,7 +115,8 @@ impl Settings {
     ///
     /// Fails with the database's error.
     pub async fn save(&self, db: &Database) -> Result<(), Error> {
-        match set_option(db, OPTION, &json!({"endpoint": self.endpoint})).await {
+        let value = json!({"endpoint": self.endpoint, "retest": self.retest, "urls": self.urls});
+        match set_option(db, OPTION, &value).await {
             Ok(()) => Ok(()),
             Err(MetaError::Database(e)) => Err(e),
             Err(MetaError::InvalidJson(e)) => Err(Error::Database(
@@ -101,8 +126,50 @@ impl Settings {
     }
 }
 
-/// The lab metrics of one test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            endpoint: DEFAULT_ENDPOINT.to_owned(),
+            retest: false,
+            urls: Vec::new(),
+        }
+    }
+}
+
+/// Stores the settings (see [`Settings::save`]).
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn save_settings(db: &Database, settings: &Settings) -> Result<(), Error> {
+    settings.save(db).await
+}
+
+/// The Chrome UX Report field data of a page: the 75th percentile of each metric, and the worst
+/// of the three categories (`FAST`, `AVERAGE` or `SLOW`, or the same words the API gives).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// Largest Contentful Paint, in milliseconds.
+    pub lcp_ms: i64,
+    /// Cumulative Layout Shift, times 1000.
+    pub cls_milli: i64,
+    /// Interaction to Next Paint, in milliseconds.
+    pub inp_ms: i64,
+    /// The worst category of the three.
+    pub category: String,
+}
+
+/// The rank of a category: higher is worse.
+fn category_rank(category: &str) -> u8 {
+    match category {
+        "FAST" | "GOOD" => 0,
+        "AVERAGE" | "NEEDS_IMPROVEMENT" | "MODERATE" => 1,
+        _ => 2,
+    }
+}
+
+/// The lab metrics of one test, and the field data when the API gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metrics {
     /// The performance score, out of 100.
     pub performance: i64,
@@ -112,6 +179,8 @@ pub struct Metrics {
     pub cls_milli: i64,
     /// Total Blocking Time, in milliseconds.
     pub tbt_ms: i64,
+    /// The field data, when the page has enough real visits to have some.
+    pub field: Option<Field>,
 }
 
 /// A stored test.
@@ -133,6 +202,8 @@ pub struct Report {
     pub tbt_ms: i64,
     /// When the test ran, in UTC.
     pub checked_at: String,
+    /// The field data of the test, when it had some.
+    pub field: Option<Field>,
 }
 
 /// Reads the metrics of a PageSpeed response body. A response with an `error` is the reason the
@@ -160,11 +231,48 @@ pub fn parse_result(body: &str) -> Result<Metrics, String> {
             .and_then(Json::as_f64)
             .unwrap_or(0.0)
     };
+    let metric = |name: &str| json.pointer(&format!("/loadingExperience/metrics/{name}"));
+    let percentile = |name: &str| {
+        metric(name)
+            .and_then(|m| m.get("percentile"))
+            .and_then(Json::as_f64)
+    };
+    let field = match (
+        percentile("LARGEST_CONTENTFUL_PAINT_MS"),
+        percentile("CUMULATIVE_LAYOUT_SHIFT_SCORE"),
+        percentile("INTERACTION_TO_NEXT_PAINT"),
+    ) {
+        (None, None, None) => None,
+        (lcp, cls, inp) => {
+            let category = [
+                "LARGEST_CONTENTFUL_PAINT_MS",
+                "CUMULATIVE_LAYOUT_SHIFT_SCORE",
+                "INTERACTION_TO_NEXT_PAINT",
+            ]
+            .iter()
+            .filter_map(|name| {
+                metric(name)
+                    .and_then(|m| m.get("category"))
+                    .and_then(Json::as_str)
+            })
+            .max_by_key(|c| category_rank(c))
+            .unwrap_or_default()
+            .to_owned();
+            Some(Field {
+                lcp_ms: lcp.unwrap_or(0.0).round() as i64,
+                // The API gives the score times 100 (7 is 0.07).
+                cls_milli: (cls.unwrap_or(0.0) * 10.0).round() as i64,
+                inp_ms: inp.unwrap_or(0.0).round() as i64,
+                category,
+            })
+        }
+    };
     Ok(Metrics {
         performance: (score * 100.0).round() as i64,
         lcp_ms: audit("largest-contentful-paint").round() as i64,
         cls_milli: (audit("cumulative-layout-shift") * 1000.0).round() as i64,
         tbt_ms: audit("total-blocking-time").round() as i64,
+        field,
     })
 }
 
@@ -227,10 +335,17 @@ pub async fn run_report(
         .trunc_subsecs(0)
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
+    let field = metrics.field.clone().unwrap_or(Field {
+        lcp_ms: 0,
+        cls_milli: 0,
+        inp_ms: 0,
+        category: String::new(),
+    });
     raw::execute(
         db,
         "INSERT INTO pagespeed_reports (url, strategy, performance, lcp_ms, cls_milli, tbt_ms, \
-         checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         checked_at, field_lcp_ms, field_cls_milli, field_inp_ms, field_category) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         &[
             url.trim().into(),
             strategy.slug().into(),
@@ -239,6 +354,10 @@ pub async fn run_report(
             metrics.cls_milli.into(),
             metrics.tbt_ms.into(),
             checked_at.clone().into(),
+            field.lcp_ms.into(),
+            field.cls_milli.into(),
+            field.inp_ms.into(),
+            field.category.clone().into(),
         ],
     )
     .await
@@ -255,6 +374,7 @@ pub async fn run_report(
         cls_milli: metrics.cls_milli,
         tbt_ms: metrics.tbt_ms,
         checked_at,
+        field: metrics.field,
     })
 }
 
@@ -289,8 +409,22 @@ fn fetch(
         .map_err(|e| format!("PageSpeed did not answer: {}", e.without_url()))
 }
 
-/// One stored test as a row: id, page, strategy, score, LCP, CLS, TBT and the time.
-type ReportRow = (i64, String, String, i64, i64, i64, i64, String);
+/// One stored test as a row: id, page, strategy, score, LCP, CLS, TBT, the time, and the field
+/// data (LCP, CLS, INP and their category, empty when the test had none).
+type ReportRow = (
+    i64,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    String,
+    i64,
+    i64,
+    i64,
+    String,
+);
 
 /// The latest `limit` tests, newest first.
 ///
@@ -300,7 +434,8 @@ type ReportRow = (i64, String, String, i64, i64, i64, i64, String);
 pub async fn list(db: &Database, limit: i64) -> Result<Vec<Report>, Error> {
     let rows: Vec<ReportRow> = raw::fetch_all(
         db,
-        "SELECT id, url, strategy, performance, lcp_ms, cls_milli, tbt_ms, checked_at \
+        "SELECT id, url, strategy, performance, lcp_ms, cls_milli, tbt_ms, checked_at, \
+         field_lcp_ms, field_cls_milli, field_inp_ms, field_category \
          FROM pagespeed_reports ORDER BY id DESC LIMIT ?",
         &[limit.into()],
     )
@@ -308,7 +443,7 @@ pub async fn list(db: &Database, limit: i64) -> Result<Vec<Report>, Error> {
     Ok(rows
         .into_iter()
         .map(
-            |(id, url, strategy, performance, lcp_ms, cls_milli, tbt_ms, checked_at)| Report {
+            |(
                 id,
                 url,
                 strategy,
@@ -317,9 +452,91 @@ pub async fn list(db: &Database, limit: i64) -> Result<Vec<Report>, Error> {
                 cls_milli,
                 tbt_ms,
                 checked_at,
+                f_lcp,
+                f_cls,
+                f_inp,
+                f_cat,
+            )| {
+                Report {
+                    id,
+                    url,
+                    strategy,
+                    performance,
+                    lcp_ms,
+                    cls_milli,
+                    tbt_ms,
+                    checked_at,
+                    field: (!f_cat.is_empty()).then_some(Field {
+                        lcp_ms: f_lcp,
+                        cls_milli: f_cls,
+                        inp_ms: f_inp,
+                        category: f_cat,
+                    }),
+                }
             },
         )
         .collect())
+}
+
+/// Runs the scheduled tests: each page in the settings is tested once, mobile, with `key`.
+/// Returns how many tests were stored (a refused page is left out, without stopping the rest).
+///
+/// # Errors
+///
+/// Fails with the database's error when the settings cannot be read.
+pub async fn retest(db: &Database, key: Option<String>) -> Result<usize, Error> {
+    let settings = Settings::load(db).await?;
+    let mut stored = 0;
+    for url in &settings.urls {
+        match run_report(db, &settings.endpoint, key.clone(), url, Strategy::Mobile).await {
+            Ok(_) => stored += 1,
+            Err(reason) => log::error!("A scheduled PageSpeed test of {url} failed: {reason}"),
+        }
+    }
+    Ok(stored)
+}
+
+/// Registers the daily re-tests: while the settings have them on, each run tests the listed
+/// pages with the saved key (opened with `site_secret`).
+pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
+    let db = std::sync::Arc::clone(scheduler.database());
+    scheduler.hooks().add_action(
+        RETEST,
+        crate::hooks::DEFAULT_PRIORITY,
+        crate::hooks::Owner::Core,
+        move |(): &()| {
+            let outcome = tokio::runtime::Handle::current().block_on(async {
+                let settings = Settings::load(&db).await?;
+                if !settings.retest {
+                    return Ok(None);
+                }
+                let key = read_key(&db, &site_secret).await.ok().flatten();
+                retest(&db, key).await.map(Some)
+            });
+            match outcome {
+                Ok(Some(n)) => log::info!("The scheduled PageSpeed tests stored {n} reports"),
+                Ok(None) => {}
+                Err(e) => log::error!("could not run the scheduled PageSpeed tests: {e}"),
+            }
+        },
+    );
+    scheduler.register(RETEST);
+}
+
+/// Schedules [`RETEST`] daily, the first run a day after the first start (as the other scheduled
+/// checks do).
+///
+/// # Errors
+///
+/// The scheduler's error, from the database.
+pub async fn schedule(
+    scheduler: &crate::scheduler::Scheduler,
+) -> Result<(), crate::scheduler::Error> {
+    let first = chrono::Utc::now().naive_utc()
+        + chrono::TimeDelta::from_std(RETEST_EVERY).unwrap_or_default();
+    scheduler
+        .schedule_recurring_from(first, RETEST_EVERY, RETEST)
+        .await
 }
 
 #[cfg(test)]
@@ -337,7 +554,8 @@ mod tests {
                 performance: 50,
                 lcp_ms: 1000,
                 cls_milli: 12,
-                tbt_ms: 0
+                tbt_ms: 0,
+                field: None,
             })
         );
     }

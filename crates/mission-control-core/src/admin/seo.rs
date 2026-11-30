@@ -478,6 +478,7 @@ fn layout(screen: SeoScreen) -> FormLayout {
         SeoScreen::PageSpeed => vec![
             Section::make("API key").schema(["api_key"]),
             Section::make("Test a page").schema(["url", "strategy", "run"]),
+            Section::make("Daily tests").schema(["retest", "retest_urls"]),
             Section::make("Endpoint").schema(["endpoint"]),
             Section::make("Tests").schema(["report"]),
         ],

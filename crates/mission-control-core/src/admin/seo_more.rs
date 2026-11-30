@@ -844,8 +844,18 @@ pub fn pagespeed_fields() -> Vec<FieldDef> {
             FieldKindDef::Checkbox,
         ),
         field(
+            "retest",
+            "Test the pages below every day (mobile, with the saved key)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "retest_urls",
+            "Pages to test every day (one address per line, at most 10)",
+            FieldKindDef::Textarea,
+        ),
+        field(
             "report",
-            "Tests, newest first: page, device, performance score, LCP, CLS and TBT",
+            "Tests, newest first: page, device, performance score, lab LCP, CLS and TBT, and the field data",
             FieldKindDef::Textarea,
         ),
     ]
@@ -863,15 +873,26 @@ pub async fn pagespeed_read(db: &Database, site_secret: &str, row: &mut Row) -> 
         .await?
         .iter()
         .map(|r| {
+            let field = match &r.field {
+                Some(f) => format!(
+                    "; field data: LCP {} ms, CLS {:.3}, INP {} ms, {}",
+                    f.lcp_ms,
+                    f.cls_milli as f64 / 1000.0,
+                    f.inp_ms,
+                    f.category
+                ),
+                None => String::new(),
+            };
             format!(
-                "{} ({}): {} performance, LCP {} ms, CLS {:.3}, TBT {} ms ({})",
+                "{} ({}): {} performance, lab LCP {} ms, CLS {:.3}, TBT {} ms ({}){}",
                 r.url,
                 r.strategy,
                 r.performance,
                 r.lcp_ms,
                 r.cls_milli as f64 / 1000.0,
                 r.tbt_ms,
-                r.checked_at
+                r.checked_at,
+                field
             )
         })
         .collect::<Vec<_>>()
@@ -881,6 +902,8 @@ pub async fn pagespeed_read(db: &Database, site_secret: &str, row: &mut Row) -> 
     row.insert("url".into(), json!(""));
     row.insert("strategy".into(), json!("mobile"));
     row.insert("run".into(), json!(false));
+    row.insert("retest".into(), json!(settings.retest));
+    row.insert("retest_urls".into(), json!(settings.urls.join("\n")));
     row.insert("report".into(), json!(format!("{key_line}\n{report}")));
     Ok(())
 }
@@ -898,6 +921,28 @@ pub async fn pagespeed_save(
         return Ok(Err(ValidationError::with_messages([("api_key", message)])));
     }
     let mut settings = crate::seo::pagespeed::Settings::load(db).await?;
+    if input.contains_key("retest_urls") || input.contains_key("retest") {
+        let urls: Vec<String> = text(input, "retest_urls")
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if urls.len() > crate::seo::pagespeed::MAX_RETEST_URLS
+            || urls
+                .iter()
+                .any(|u| !(u.starts_with("http://") || u.starts_with("https://")))
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "retest_urls",
+                "Enter at most 10 http or https addresses, one per line.",
+            )])));
+        }
+        settings.urls = urls;
+        settings.retest = flag(input, "retest").unwrap_or(false);
+        crate::seo::pagespeed::save_settings(db, &settings).await?;
+    }
     if let Some(endpoint) = text(input, "endpoint").filter(|e| !e.is_empty()) {
         if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
             return Ok(Err(ValidationError::with_messages([(
