@@ -15,10 +15,11 @@ use orbit_orm::Database;
 use serde_json::{Map, Value};
 
 use super::definition::{FieldDef, FieldKindDef};
-use super::field_storage::{delete_field, load_field, save_field};
-use super::field_value::{FieldError, FieldOptions, FieldOwner, field_for, get_field_with, top_level_fields};
+use super::field_storage::{FieldLocation, delete_field, load_field, save_field};
+use super::field_value::{
+    FieldError, FieldOptions, FieldOwner, field_for, get_field_with, top_level_fields,
+};
 use super::registry::Registry;
-use crate::content::get_post_meta;
 
 /// A field's definition and its value, as ACF's `get_field_object` gives them.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,17 +86,21 @@ impl FieldRow {
 async fn repeater_field(
     db: &Database,
     registry: &Registry,
-    post_id: i64,
+    owner: &FieldLocation,
     name: &str,
 ) -> Result<Option<FieldDef>, FieldError> {
-    Ok(field_for(db, registry, post_id, name)
+    Ok(field_for(db, registry, owner, name)
         .await?
         .filter(|def| matches!(def.kind, FieldKindDef::Repeater(_))))
 }
 
 /// The rows a repeater holds, as stored (unformatted), or none.
-async fn stored_rows(db: &Database, post_id: i64, def: &FieldDef) -> Result<Vec<Value>, FieldError> {
-    Ok(match load_field(db, post_id, def, "").await? {
+async fn stored_rows(
+    db: &Database,
+    owner: &FieldLocation,
+    def: &FieldDef,
+) -> Result<Vec<Value>, FieldError> {
+    Ok(match load_field(db, owner, def, "").await? {
         Some(Value::Array(rows)) => rows,
         _ => Vec::new(),
     })
@@ -113,19 +118,16 @@ pub async fn get_fields(
     post: impl FieldOwner,
     options: FieldOptions,
 ) -> Result<Map<String, Value>, FieldError> {
-    let post_id = post.post_id();
+    let owner = post.location();
     let mut values = Map::new();
     for field in top_level_fields(registry) {
         if values.contains_key(&field.name) {
             continue;
         }
-        if get_post_meta(db, post_id, &format!("_{}", field.name))
-            .await?
-            .is_none()
-        {
+        if owner.get(db, &format!("_{}", field.name)).await?.is_none() {
             continue;
         }
-        if let Some(value) = get_field_with(db, registry, post_id, &field.name, options).await? {
+        if let Some(value) = get_field_with(db, registry, &owner, &field.name, options).await? {
             values.insert(field.name.clone(), value);
         }
     }
@@ -145,11 +147,11 @@ pub async fn get_field_object(
     name: &str,
     options: FieldOptions,
 ) -> Result<Option<FieldObject>, FieldError> {
-    let post_id = post.post_id();
-    let Some(field) = field_for(db, registry, post_id, name).await? else {
+    let owner = post.location();
+    let Some(field) = field_for(db, registry, &owner, name).await? else {
         return Ok(None);
     };
-    let value = get_field_with(db, registry, post_id, name, options)
+    let value = get_field_with(db, registry, &owner, name, options)
         .await?
         .unwrap_or(Value::Null);
     Ok(Some(FieldObject { field, value }))
@@ -168,11 +170,11 @@ pub async fn get_rows(
     name: &str,
     options: FieldOptions,
 ) -> Result<Option<FieldRows>, FieldError> {
-    let post_id = post.post_id();
-    if repeater_field(db, registry, post_id, name).await?.is_none() {
+    let owner = post.location();
+    if repeater_field(db, registry, &owner, name).await?.is_none() {
         return Ok(None);
     }
-    let value = get_field_with(db, registry, post_id, name, options)
+    let value = get_field_with(db, registry, &owner, name, options)
         .await?
         .unwrap_or(Value::Array(Vec::new()));
     let rows = match value {
@@ -206,14 +208,14 @@ pub async fn update_field(
     name: &str,
     value: Value,
 ) -> Result<bool, FieldError> {
-    let post_id = post.post_id();
-    let Some(def) = field_for(db, registry, post_id, name).await? else {
+    let owner = post.location();
+    let Some(def) = field_for(db, registry, &owner, name).await? else {
         return Ok(false);
     };
     if value.is_null() {
-        delete_field(db, post_id, &def, "").await?;
+        delete_field(db, &owner, &def, "").await?;
     } else {
-        save_field(db, post_id, &def, "", &value).await?;
+        save_field(db, &owner, &def, "", &value).await?;
     }
     Ok(true)
 }
@@ -231,13 +233,13 @@ pub async fn add_row(
     name: &str,
     row: Value,
 ) -> Result<Option<usize>, FieldError> {
-    let post_id = post.post_id();
-    let Some(def) = repeater_field(db, registry, post_id, name).await? else {
+    let owner = post.location();
+    let Some(def) = repeater_field(db, registry, &owner, name).await? else {
         return Ok(None);
     };
-    let mut rows = stored_rows(db, post_id, &def).await?;
+    let mut rows = stored_rows(db, &owner, &def).await?;
     rows.push(row);
-    save_field(db, post_id, &def, "", &Value::Array(rows.clone())).await?;
+    save_field(db, &owner, &def, "", &Value::Array(rows.clone())).await?;
     Ok(Some(rows.len()))
 }
 
@@ -255,16 +257,16 @@ pub async fn update_row(
     index: usize,
     row: Value,
 ) -> Result<bool, FieldError> {
-    let post_id = post.post_id();
-    let Some(def) = repeater_field(db, registry, post_id, name).await? else {
+    let owner = post.location();
+    let Some(def) = repeater_field(db, registry, &owner, name).await? else {
         return Ok(false);
     };
-    let mut rows = stored_rows(db, post_id, &def).await?;
+    let mut rows = stored_rows(db, &owner, &def).await?;
     let Some(slot) = index.checked_sub(1).and_then(|i| rows.get_mut(i)) else {
         return Ok(false);
     };
     *slot = row;
-    save_field(db, post_id, &def, "", &Value::Array(rows)).await?;
+    save_field(db, &owner, &def, "", &Value::Array(rows)).await?;
     Ok(true)
 }
 
@@ -281,15 +283,15 @@ pub async fn delete_row(
     name: &str,
     index: usize,
 ) -> Result<bool, FieldError> {
-    let post_id = post.post_id();
-    let Some(def) = repeater_field(db, registry, post_id, name).await? else {
+    let owner = post.location();
+    let Some(def) = repeater_field(db, registry, &owner, name).await? else {
         return Ok(false);
     };
-    let mut rows = stored_rows(db, post_id, &def).await?;
+    let mut rows = stored_rows(db, &owner, &def).await?;
     if index == 0 || index > rows.len() {
         return Ok(false);
     }
     rows.remove(index - 1);
-    save_field(db, post_id, &def, "", &Value::Array(rows)).await?;
+    save_field(db, &owner, &def, "", &Value::Array(rows)).await?;
     Ok(true)
 }

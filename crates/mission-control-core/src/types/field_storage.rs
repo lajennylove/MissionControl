@@ -19,7 +19,11 @@
 use serde_json::{Map, Value, json};
 
 use super::definition::{FieldDef, FieldKindDef};
-use crate::content::{MetaError, delete_post_meta, get_post_meta, set_post_meta};
+use crate::content::{
+    MetaError, delete_option, delete_post_meta, delete_term_meta, delete_user_meta, get_option,
+    get_post_meta, get_term_meta, get_user_meta, set_option, set_post_meta, set_term_meta,
+    set_user_meta,
+};
 use crate::seo::meta::stored_value;
 
 /// The meta key of a field value: `prefix` (empty at the top level, `name_{i}_` in a row) plus the
@@ -41,6 +45,74 @@ fn rows_of(value: &Value) -> Vec<Value> {
 /// The number of rows a repeater's count row holds; `0` when it holds no count.
 fn row_count(stored: Option<&Value>) -> u64 {
     stored.and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The record a field's value is saved on (ACF's `$post_id` argument): a post, a user, a term, or
+/// the options page. A user's and a term's values are their meta; the options page's are options
+/// named `options_{name}`, with the reference `_options_{name}`, as ACF names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldLocation {
+    /// A post, by id.
+    Post(i64),
+    /// A user, by id (ACF's `user_5`).
+    User(i64),
+    /// A term, by `term_id` (ACF's `term_3`).
+    Term(i64),
+    /// The options page (ACF's `option`).
+    Option,
+}
+
+impl FieldLocation {
+    /// The option name a field's key (or its reference, with the `_` prefix) is stored under.
+    fn option_key(key: &str) -> String {
+        match key.strip_prefix('_') {
+            Some(rest) => format!("_options_{rest}"),
+            None => format!("options_{key}"),
+        }
+    }
+
+    /// The value stored under `key` on this location.
+    pub(crate) async fn get(
+        &self,
+        db: &orbit_orm::Database,
+        key: &str,
+    ) -> Result<Option<Value>, MetaError> {
+        match self {
+            Self::Post(id) => get_post_meta(db, *id, key).await,
+            Self::User(id) => get_user_meta(db, *id, key).await,
+            Self::Term(id) => get_term_meta(db, *id, key).await,
+            Self::Option => get_option(db, &Self::option_key(key)).await,
+        }
+    }
+
+    /// Stores `value` under `key` on this location.
+    pub(crate) async fn set(
+        &self,
+        db: &orbit_orm::Database,
+        key: &str,
+        value: &Value,
+    ) -> Result<(), MetaError> {
+        match self {
+            Self::Post(id) => set_post_meta(db, *id, key, value).await,
+            Self::User(id) => set_user_meta(db, *id, key, value).await,
+            Self::Term(id) => set_term_meta(db, *id, key, value).await,
+            Self::Option => set_option(db, &Self::option_key(key), value).await,
+        }
+    }
+
+    /// Removes `key` from this location; `true` when there was one.
+    pub(crate) async fn delete(
+        &self,
+        db: &orbit_orm::Database,
+        key: &str,
+    ) -> Result<bool, MetaError> {
+        match self {
+            Self::Post(id) => delete_post_meta(db, *id, key).await,
+            Self::User(id) => delete_user_meta(db, *id, key).await,
+            Self::Term(id) => delete_term_meta(db, *id, key).await,
+            Self::Option => delete_option(db, &Self::option_key(key)).await,
+        }
+    }
 }
 
 /// The setting that keeps a flexible content field's value as the one JSON list it was before
@@ -103,7 +175,7 @@ fn flexible_count(stored: Option<&Value>) -> u64 {
     }
 }
 
-/// Saves `value` as the field `def` of post `post_id`, with the `prefix` of its row (see
+/// Saves `value` as the field `def` of post `owner`, with the `prefix` of its row (see
 /// [`meta_name`]): the value row and the reference row, and for a repeater the count, the rows
 /// and the sub-fields of each row. Rows beyond the new count are removed first.
 ///
@@ -112,7 +184,7 @@ fn flexible_count(stored: Option<&Value>) -> u64 {
 /// The meta store's error.
 pub(crate) async fn save_field(
     db: &orbit_orm::Database,
-    post_id: i64,
+    owner: &FieldLocation,
     def: &FieldDef,
     prefix: &str,
     value: &Value,
@@ -121,17 +193,17 @@ pub(crate) async fn save_field(
     let reference = format!("_{name}");
     if let FieldKindDef::Repeater(_) = def.kind {
         let rows = rows_of(value);
-        let old = row_count(get_post_meta(db, post_id, &name).await?.as_ref());
+        let old = row_count(owner.get(db, &name).await?.as_ref());
         for index in (rows.len() as u64)..old {
-            Box::pin(delete_row(db, post_id, def, &format!("{name}_{index}_"))).await?;
+            Box::pin(delete_row(db, owner, def, &format!("{name}_{index}_"))).await?;
         }
-        set_post_meta(db, post_id, &name, &json!(rows.len())).await?;
-        set_post_meta(db, post_id, &reference, &json!(def.key)).await?;
+        owner.set(db, &name, &json!(rows.len())).await?;
+        owner.set(db, &reference, &json!(def.key)).await?;
         for (index, row) in rows.iter().enumerate() {
             for sub in &def.sub_fields {
                 let sub_value = row.get(&sub.name).cloned().unwrap_or(Value::Null);
                 let row_prefix = format!("{name}_{index}_");
-                Box::pin(save_field(db, post_id, sub, &row_prefix, &sub_value)).await?;
+                Box::pin(save_field(db, owner, sub, &row_prefix, &sub_value)).await?;
             }
         }
         return Ok(());
@@ -139,30 +211,23 @@ pub(crate) async fn save_field(
     if let FieldKindDef::Group(_) = def.kind {
         // A group has no value of its own: one saved as an object before is removed, and each
         // sub-field is saved under `name_sub`.
-        delete_post_meta(db, post_id, &name).await?;
-        delete_post_meta(db, post_id, &reference).await?;
+        owner.delete(db, &name).await?;
+        owner.delete(db, &reference).await?;
         let object = object_of(value);
         for sub in &def.sub_fields {
             let sub_value = object.get(&sub.name).cloned().unwrap_or(Value::Null);
-            Box::pin(save_field(
-                db,
-                post_id,
-                sub,
-                &format!("{name}_"),
-                &sub_value,
-            ))
-            .await?;
+            Box::pin(save_field(db, owner, sub, &format!("{name}_"), &sub_value)).await?;
         }
         return Ok(());
     }
     if is_structured_flexible(def) {
         let rows = rows_of(value);
         // The rows of the old layout are removed first, whatever layout they had.
-        let old = flexible_count(get_post_meta(db, post_id, &name).await?.as_ref());
+        let old = flexible_count(owner.get(db, &name).await?.as_ref());
         for index in 0..old {
             for layout in &def.layouts {
                 for sub in &layout.sub_fields {
-                    Box::pin(delete_field(db, post_id, sub, &format!("{name}_{index}_"))).await?;
+                    Box::pin(delete_field(db, owner, sub, &format!("{name}_{index}_"))).await?;
                 }
             }
         }
@@ -171,8 +236,8 @@ pub(crate) async fn save_field(
             .filter_map(|row| row.get("acf_fc_layout").and_then(Value::as_str))
             .map(|layout| json!(layout))
             .collect();
-        set_post_meta(db, post_id, &name, &Value::Array(names)).await?;
-        set_post_meta(db, post_id, &reference, &json!(def.key)).await?;
+        owner.set(db, &name, &Value::Array(names)).await?;
+        owner.set(db, &reference, &json!(def.key)).await?;
         for (index, row) in rows.iter().enumerate() {
             let Some(layout) = row
                 .get("acf_fc_layout")
@@ -184,26 +249,26 @@ pub(crate) async fn save_field(
             for sub in &layout.sub_fields {
                 let sub_value = row.get(&sub.name).cloned().unwrap_or(Value::Null);
                 let row_prefix = format!("{name}_{index}_");
-                Box::pin(save_field(db, post_id, sub, &row_prefix, &sub_value)).await?;
+                Box::pin(save_field(db, owner, sub, &row_prefix, &sub_value)).await?;
             }
         }
         return Ok(());
     }
     let stored = stored_value(&name, super::resource::meta_value(&def.kind, value));
-    set_post_meta(db, post_id, &name, &stored).await?;
-    set_post_meta(db, post_id, &reference, &json!(def.key)).await
+    owner.set(db, &name, &stored).await?;
+    owner.set(db, &reference, &json!(def.key)).await
 }
 
 /// Removes the row `prefix` of a repeater `def`: each sub-field's value and reference rows, and
 /// for a nested repeater its own rows.
 async fn delete_row(
     db: &orbit_orm::Database,
-    post_id: i64,
+    owner: &FieldLocation,
     def: &FieldDef,
     prefix: &str,
 ) -> Result<(), MetaError> {
     for sub in &def.sub_fields {
-        Box::pin(delete_field(db, post_id, sub, prefix)).await?;
+        Box::pin(delete_field(db, owner, sub, prefix)).await?;
     }
     Ok(())
 }
@@ -212,38 +277,37 @@ async fn delete_row(
 /// repeater, every row it holds.
 pub(crate) async fn delete_field(
     db: &orbit_orm::Database,
-    post_id: i64,
+    owner: &FieldLocation,
     def: &FieldDef,
     prefix: &str,
 ) -> Result<(), MetaError> {
     let name = meta_name(prefix, def);
     match &def.kind {
         FieldKindDef::Repeater(_) => {
-            let count = row_count(get_post_meta(db, post_id, &name).await?.as_ref());
+            let count = row_count(owner.get(db, &name).await?.as_ref());
             for index in 0..count {
-                Box::pin(delete_row(db, post_id, def, &format!("{name}_{index}_"))).await?;
+                Box::pin(delete_row(db, owner, def, &format!("{name}_{index}_"))).await?;
             }
         }
         FieldKindDef::Group(_) => {
             for sub in &def.sub_fields {
-                Box::pin(delete_field(db, post_id, sub, &format!("{name}_"))).await?;
+                Box::pin(delete_field(db, owner, sub, &format!("{name}_"))).await?;
             }
         }
         FieldKindDef::FlexibleContent(_) if is_structured_flexible(def) => {
-            let count = flexible_count(get_post_meta(db, post_id, &name).await?.as_ref());
+            let count = flexible_count(owner.get(db, &name).await?.as_ref());
             for index in 0..count {
                 for layout in &def.layouts {
                     for sub in &layout.sub_fields {
-                        Box::pin(delete_field(db, post_id, sub, &format!("{name}_{index}_")))
-                            .await?;
+                        Box::pin(delete_field(db, owner, sub, &format!("{name}_{index}_"))).await?;
                     }
                 }
             }
         }
         _ => {}
     }
-    delete_post_meta(db, post_id, &name).await?;
-    delete_post_meta(db, post_id, &format!("_{name}")).await?;
+    owner.delete(db, &name).await?;
+    owner.delete(db, &format!("_{name}")).await?;
     Ok(())
 }
 
@@ -256,26 +320,26 @@ pub(crate) async fn delete_field(
 /// The meta store's error.
 pub(crate) async fn load_field(
     db: &orbit_orm::Database,
-    post_id: i64,
+    owner: &FieldLocation,
     def: &FieldDef,
     prefix: &str,
 ) -> Result<Option<Value>, MetaError> {
     let name = meta_name(prefix, def);
     if let FieldKindDef::Group(_) = def.kind {
         // A group saved as one object before is read as it is.
-        if let Some(legacy @ Value::Object(_)) = get_post_meta(db, post_id, &name).await? {
+        if let Some(legacy @ Value::Object(_)) = owner.get(db, &name).await? {
             return Ok(Some(legacy));
         }
         let mut object = Map::new();
         for sub in &def.sub_fields {
             let row_prefix = format!("{name}_");
-            if let Some(value) = Box::pin(load_field(db, post_id, sub, &row_prefix)).await? {
+            if let Some(value) = Box::pin(load_field(db, owner, sub, &row_prefix)).await? {
                 object.insert(sub.name.clone(), value);
             }
         }
         return Ok((!object.is_empty()).then_some(Value::Object(object)));
     }
-    let Some(stored) = get_post_meta(db, post_id, &name).await? else {
+    let Some(stored) = owner.get(db, &name).await? else {
         return Ok(None);
     };
     if is_structured_flexible(def) {
@@ -294,7 +358,7 @@ pub(crate) async fn load_field(
             if let Some(layout) = def.layouts.iter().find(|l| l.name == layout_name) {
                 for sub in &layout.sub_fields {
                     let row_prefix = format!("{name}_{index}_");
-                    let value = Box::pin(load_field(db, post_id, sub, &row_prefix))
+                    let value = Box::pin(load_field(db, owner, sub, &row_prefix))
                         .await?
                         .unwrap_or(Value::Null);
                     row.insert(sub.name.clone(), value);
@@ -313,7 +377,7 @@ pub(crate) async fn load_field(
         let mut row = Map::new();
         for sub in &def.sub_fields {
             let row_prefix = format!("{name}_{index}_");
-            let value = Box::pin(load_field(db, post_id, sub, &row_prefix))
+            let value = Box::pin(load_field(db, owner, sub, &row_prefix))
                 .await?
                 .unwrap_or(Value::Null);
             row.insert(sub.name.clone(), value);

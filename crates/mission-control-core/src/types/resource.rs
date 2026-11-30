@@ -1691,9 +1691,14 @@ impl PostTypeData {
         // flexible content field as their values (see `field_storage`).
         for custom in &self.custom {
             if super::field_storage::is_structured(&custom.def) {
-                let rows = super::field_storage::load_field(db, id, &custom.def, "")
-                    .await
-                    .map_err(meta_error)?;
+                let rows = super::field_storage::load_field(
+                    db,
+                    &super::field_storage::FieldLocation::Post(id),
+                    &custom.def,
+                    "",
+                )
+                .await
+                .map_err(meta_error)?;
                 values.insert(custom.def.name.clone(), rows.unwrap_or(Value::Null));
             }
         }
@@ -2562,9 +2567,15 @@ impl PostTypeData {
             let Some(value) = input.get(&custom.field) else {
                 continue;
             };
-            super::field_storage::save_field(db, post.id, &custom.def, "", value)
-                .await
-                .map_err(meta_error)?;
+            super::field_storage::save_field(
+                db,
+                &super::field_storage::FieldLocation::Post(post.id),
+                &custom.def,
+                "",
+                value,
+            )
+            .await
+            .map_err(meta_error)?;
         }
         sync_publication(db, post).await.map_err(scheduler_error)
     }

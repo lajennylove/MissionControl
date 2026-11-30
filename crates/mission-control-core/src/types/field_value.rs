@@ -40,9 +40,9 @@ use serde_json::Value;
 use super::clones::resolve_clones;
 use super::definition::FieldDef;
 use super::field_format::{Formatting, escape_value, format_value, home_url};
-use super::field_storage::{is_structured, load_field};
+use super::field_storage::{FieldLocation, is_structured, load_field};
 use super::registry::Registry;
-use crate::content::{MetaError, Post, get_post_meta};
+use crate::content::{MetaError, Post};
 
 /// Why a field's value was not read.
 #[derive(Debug)]
@@ -105,6 +105,24 @@ impl From<MetaError> for FieldError {
 pub trait FieldOwner {
     /// The post's id.
     fn post_id(&self) -> i64;
+
+    /// The record the value is stored on: the post, unless the owner is another location.
+    fn location(&self) -> FieldLocation {
+        FieldLocation::Post(self.post_id())
+    }
+}
+
+impl FieldOwner for FieldLocation {
+    fn post_id(&self) -> i64 {
+        match self {
+            FieldLocation::Post(id) => *id,
+            _ => 0,
+        }
+    }
+
+    fn location(&self) -> FieldLocation {
+        self.clone()
+    }
 }
 
 impl FieldOwner for i64 {
@@ -122,6 +140,10 @@ impl FieldOwner for Post {
 impl<T: FieldOwner + ?Sized> FieldOwner for &T {
     fn post_id(&self) -> i64 {
         (**self).post_id()
+    }
+
+    fn location(&self) -> FieldLocation {
+        (**self).location()
     }
 }
 
@@ -200,12 +222,12 @@ pub async fn get_field_with(
         log::warn!("get_field(`{name}`): escape_html needs format_value, so there is no value");
         return Ok(None);
     }
-    let post_id = post.post_id();
-    let def = field_for(db, registry, post_id, name).await?;
+    let owner = post.location();
+    let def = field_for(db, registry, &owner, name).await?;
     let stored = match &def {
         // A repeater's rows are read from its sub-field values (see `field_storage`).
-        Some(def) if is_structured(def) => load_field(db, post_id, def, "").await?,
-        _ => get_post_meta(db, post_id, name).await?,
+        Some(def) if is_structured(def) => load_field(db, &owner, def, "").await?,
+        _ => owner.get(db, name).await?,
     };
     let value = match stored {
         Some(value) => value,
@@ -269,10 +291,10 @@ pub(crate) fn top_level_fields(registry: &Registry) -> Vec<FieldDef> {
 pub(crate) async fn field_for(
     db: &Database,
     registry: &Registry,
-    post_id: i64,
+    owner: &FieldLocation,
     name: &str,
 ) -> Result<Option<FieldDef>, FieldError> {
-    let reference = get_post_meta(db, post_id, &format!("_{name}")).await?;
+    let reference = owner.get(db, &format!("_{name}")).await?;
     if let Some(key) = reference.as_ref().and_then(Value::as_str)
         && let Some(def) = find_field(registry, |field| field.key == key)
     {

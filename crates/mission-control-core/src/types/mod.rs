@@ -31,6 +31,7 @@ pub use field_methods::{
     FieldObject, FieldRow, FieldRows, add_row, delete_row, get_field_object, get_fields, get_rows,
     update_field, update_row,
 };
+pub use field_storage::FieldLocation;
 pub use field_value::{FieldError, FieldOptions, FieldOwner, get_field, get_field_with};
 pub use location::{Rule, ScreenContext, matches};
 pub use registry::{Definition, DefinitionKind, Registry, RegistryError};
