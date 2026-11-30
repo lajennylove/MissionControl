@@ -45,6 +45,23 @@ fn config_with_plugins(database_url: &str, plugins_dir: std::path::PathBuf) -> C
     }
 }
 
+/// A fixed test value for the site secret (IGNITE_SECRET_KEY), set once before any app starts. The
+/// app refuses to start without it, and the mail screens seal secrets with it (MC-T49). It is a
+/// test value, not a real secret.
+const TEST_SITE_SECRET: &str = "dGVzdC1zaXRlLXNlY3JldC1mb3ItbWFpbC10ZXN0cy00OQ==";
+
+fn ensure_site_secret() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("IGNITE_SECRET_KEY").is_none() {
+            // SAFETY: runs once, before the first app of this test binary is built.
+            unsafe {
+                std::env::set_var("IGNITE_SECRET_KEY", TEST_SITE_SECRET);
+            }
+        }
+    });
+}
+
 /// Runs `flow` with the app on a scratch database named after `label`, and a client of it.
 pub fn run<F, Fut>(label: &str, flow: F)
 where
@@ -60,6 +77,7 @@ where
     F: FnOnce(Client, Arc<Database>) -> Fut,
     Fut: Future<Output = ()>,
 {
+    ensure_site_secret();
     run_in(
         label,
         options,

@@ -287,4 +287,11 @@ async fn a_saved_secret_is_sealed_and_shown_only_by_its_last_four() {
     )
     .await;
     assert!(refused.unwrap_err().contains("IGNITE_SECRET_KEY"));
+    // Nothing is stored: a key is never written in clear, not even when it cannot be sealed.
+    assert!(
+        get_option(db.db(), "EMAILIT_API_KEY")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
