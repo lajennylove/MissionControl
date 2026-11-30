@@ -58,6 +58,41 @@ pub async fn suggestions(
     else {
         return Ok(Vec::new());
     };
+    suggestions_for(db, post_id, &source.content, limit).await
+}
+
+/// The permalink structure and the site address (without a slash) that links are made from.
+pub(crate) async fn links_settings(db: &Database) -> Result<(PermalinkStructure, String), Error> {
+    let structure = match get_option(db, "permalink_structure").await {
+        Ok(Some(Json::String(text))) => {
+            text.parse().unwrap_or_else(|_| PermalinkStructure::plain())
+        }
+        Ok(_) | Err(MetaError::InvalidJson(_)) => PermalinkStructure::plain(),
+        Err(MetaError::Database(e)) => return Err(e),
+    };
+    let home = match get_option(db, "home").await {
+        Ok(Some(Json::String(text))) => site_address(&text),
+        Ok(_) | Err(MetaError::InvalidJson(_)) => String::new(),
+        Err(MetaError::Database(e)) => return Err(e),
+    };
+    Ok((structure, home))
+}
+
+/// The suggestions for `content` (HTML) written for post `post_id`, which is left out of them.
+/// The editor checks what is in its box, saved or not, through this.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn suggestions_for(
+    db: &Database,
+    post_id: i64,
+    content: &str,
+    limit: usize,
+) -> Result<Vec<Suggestion>, Error> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let ids: Vec<(i64,)> = raw::fetch_all(
         db,
         &format!("SELECT id FROM posts WHERE {PUBLIC} AND id <> ? ORDER BY id DESC LIMIT ?"),
@@ -74,20 +109,9 @@ pub async fn suggestions(
                 .await?,
         );
     }
-    let structure = match get_option(db, "permalink_structure").await {
-        Ok(Some(Json::String(text))) => {
-            text.parse().unwrap_or_else(|_| PermalinkStructure::plain())
-        }
-        Ok(_) | Err(MetaError::InvalidJson(_)) => PermalinkStructure::plain(),
-        Err(MetaError::Database(e)) => return Err(e),
-    };
-    let home = match get_option(db, "home").await {
-        Ok(Some(Json::String(text))) => site_address(&text),
-        Ok(_) | Err(MetaError::InvalidJson(_)) => String::new(),
-        Err(MetaError::Database(e)) => return Err(e),
-    };
+    let (structure, home) = links_settings(db).await?;
     let paths = post_links(db, &structure, &candidates).await?;
-    let text = decode_entities(&strip_all_tags(&source.content));
+    let text = decode_entities(&strip_all_tags(content));
     let mut out = Vec::new();
     for (candidate, path) in candidates.iter().zip(paths) {
         let title = decode_entities(&strip_all_tags(&candidate.title));
@@ -95,7 +119,7 @@ pub async fn suggestions(
             continue;
         }
         let url = format!("{home}{path}");
-        if already_linked(&source.content, &url, &path) {
+        if already_linked(content, &url, &path) {
             continue;
         }
         let mentions = mentions(&text, &title);

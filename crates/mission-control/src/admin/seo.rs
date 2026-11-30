@@ -43,10 +43,17 @@ const RANK: isize = -24;
 
 /// The routes, at [`RANK`].
 pub(super) fn routes() -> Vec<Route> {
+    // The same path and method as the preview, so they need their own ranks; each guard
+    // forwards the other's action.
     let mut routes = rocket::routes![schema_preview];
     for route in &mut routes {
         route.rank = RANK;
     }
+    let mut check = rocket::routes![seo_check];
+    for route in &mut check {
+        route.rank = RANK - 1;
+    }
+    routes.extend(check);
     routes
 }
 
@@ -156,6 +163,93 @@ async fn schema_preview(
     }
 }
 
+/// The SEO check action of `admin-ajax` (the post editor's redirect warning and suggestions).
+struct CheckAction;
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for CheckAction {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        match request.query_value::<&str>("action").and_then(Result::ok) {
+            Some("mc-seo-check") => Outcome::Success(Self),
+            _ => Outcome::Forward(Status::NotFound),
+        }
+    }
+}
+
+/// What the check reads from the editor.
+#[derive(FromForm)]
+struct CheckForm {
+    post_type: Option<String>,
+    post: Option<i64>,
+    content: Option<String>,
+    #[field(name = "_token")]
+    token: Option<String>,
+}
+
+/// `POST admin-ajax?action=mc-seo-check`: the warning and the suggestions for the post in the
+/// editor. The post's type decides whether the user may edit it, as the preview does.
+#[rocket::post("/admin-ajax", data = "<form>")]
+async fn seo_check(
+    _action: CheckAction,
+    form: Form<CheckForm>,
+    user: Option<AdminUser>,
+    token: CsrfToken,
+    app: App,
+) -> Result<RawJson<String>, (Status, RawJson<String>)> {
+    let Some(user) = user else {
+        return Err(answer(Status::Unauthorized, json!({"error": "signed out"})));
+    };
+    if !token_matches(&token, form.token.as_deref()) {
+        return Err(answer(Status::new(419), json!({"error": "expired"})));
+    }
+    let failed = || answer(Status::InternalServerError, json!({"error": "failed"}));
+    let db = &*app.db;
+    let Some(slug) = form.post_type.as_deref() else {
+        return Err(answer(Status::BadRequest, json!({"error": "no post type"})));
+    };
+    let Some(caps) = super::post_tools::caps_of(&app, &user).await else {
+        return Err(failed());
+    };
+    let Some(def) = app.resources.post_type(slug) else {
+        return Err(answer(
+            Status::NotFound,
+            json!({"error": "unknown post type"}),
+        ));
+    };
+    let screen = match form.post {
+        Some(id) => PostScreen::Edit(id),
+        None => PostScreen::New,
+    };
+    match authorize_post_screen(db, &caps, &def, screen).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(answer(Status::Forbidden, json!({"error": "forbidden"}))),
+        Err(e) => {
+            log::error!("Could not authorize the SEO check: {e}");
+            return Err(failed());
+        }
+    }
+    let check = mission_control_core::seo::editor_check::check(
+        db,
+        form.post,
+        form.content.as_deref().unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| {
+        log::error!("Could not check the post for SEO: {e}");
+        failed()
+    })?;
+    let suggestions: Vec<Value> = check
+        .suggestions
+        .iter()
+        .map(|s| json!({"title": s.title, "url": s.url, "mentions": s.mentions}))
+        .collect();
+    Ok(RawJson(
+        json!({"redirect": check.redirect, "suggestions": suggestions}).to_string(),
+    ))
+}
+
 /// The value of the schemas field as the panel builds it on a save, from the form's inputs
 /// (`field_mc_seo_schemas[0][type]=faq&...`): JSON text, empty when there is no row.
 fn schemas_value(encoded: &str) -> String {
@@ -244,6 +338,7 @@ pub(crate) fn with_scripts(html: &str) -> String {
         return html.to_owned();
     }
     let tags = script("schema-preview.js");
+    let tags = format!("{tags}{}", script("seo-check.js"));
     match html.rfind("</body>") {
         Some(at) => {
             let mut out = String::with_capacity(html.len() + tags.len());

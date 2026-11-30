@@ -32,6 +32,7 @@ pub mod auto;
 pub mod breadcrumbs;
 pub mod broken_links;
 pub mod context;
+pub mod editor_check;
 pub mod feeds;
 pub mod front;
 pub mod internal_links;
