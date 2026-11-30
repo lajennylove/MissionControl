@@ -12,8 +12,8 @@
 //!     select, checkbox or radio (`value : label` per line, as ACF writes them) and the
 //!     placeholder. Rows are added, removed and moved; the order is the form's. A **Repeater**
 //!     row (Ignite 0.6.8's `Repeater` kind) has its own list of **Sub Fields**, rows of the same
-//!     settings for every type but a Repeater: one level, so the row is a fixed shape for
-//!     Ignite's nested repeaters (a repeater in a repeater is refused with its message).
+//!     settings for every type. A sub field may be a Repeater (two levels of repeater, as ACF
+//!     nests them), but a repeater inside that is refused (`MAX_FIELD_DEPTH`).
 //!   - **Settings** tabs: Location Rules ("Show this field group if": rule groups joined by
 //!     "or", each a repeater of rules joined by "and", each rule's parameter, operator and a
 //!     value whose choices depend on the parameter, Ignite's dependent options), Presentation

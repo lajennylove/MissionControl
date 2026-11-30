@@ -271,3 +271,47 @@ fn the_roles_and_the_users_screens() {
         sign_out(&client).await;
     });
 }
+
+// An Administrator (delete_users) deletes another user from the list with the Delete row action
+// (`/actions/delete`, the list's form): a valid token removes the user and redirects back to the
+// list. The built-in `/delete` address stays refused: the Users screen hides the built-in Delete
+// on every row (`hide_default_delete_when`), so Delete is the row action.
+#[test]
+fn an_administrator_deletes_another_user() {
+    run("users_roles_delete", |client, db| async move {
+        let (_, admin) = user(&db, "ada", "administrator").await;
+        let (_, _author) = user(&db, "aubrey", "author").await;
+        let (_, _other) = user(&db, "avery", "author").await;
+        let victim = user_id(&db, "aubrey").await;
+        let kept = user_id(&db, "avery").await;
+        sign_in(&client, &admin).await;
+        let csrf = token(&client).await;
+
+        let built_in = post(
+            &client,
+            &format!("/mc-admin/users/{kept}/delete"),
+            &[("_token", csrf.as_str())],
+        )
+        .await;
+        assert_eq!(built_in.status(), Status::Forbidden);
+
+        let response = post(
+            &client,
+            &format!("/mc-admin/users/{victim}/actions/delete"),
+            &[("_token", csrf.as_str())],
+        )
+        .await;
+        let status = response.status();
+        let body = response.into_string().await.unwrap_or_default();
+        assert_eq!(status, Status::SeeOther, "{body}");
+        let left: i64 = raw::fetch_scalar(
+            &*db,
+            "SELECT COUNT(*) FROM users WHERE id = ?",
+            &[victim.into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "the deleted user is gone");
+        sign_out(&client).await;
+    });
+}
