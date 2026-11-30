@@ -779,6 +779,28 @@ async fn a_menu_assigned_to_the_primary_location_appears_in_the_header() {
     );
     assert!(header.contains(">Home &amp; away</a>"), "{header}");
 
+    // At phone width the menu has an Open button, as Twenty Twenty-Six's menu does: collapsed,
+    // labelled, controlling the list, with a Close button, a script, and the CSS that shows the
+    // button below 600px.
+    assert!(header.contains("aria-label=\"Open menu\""), "{header}");
+    assert!(header.contains("aria-expanded=\"false\""), "{header}");
+    assert!(header.contains("aria-label=\"Close menu\""), "{header}");
+    let controls = header
+        .split("aria-controls=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("the open button controls the list: {header}"));
+    assert!(
+        header.contains(&format!("<ul id=\"{controls}\"")),
+        "the button controls a list in the header: {header}"
+    );
+    assert!(header.contains("setAttribute('aria-expanded'"), "{header}");
+    assert!(header.contains("data-mc-menu"), "{header}");
+    assert!(
+        header.contains("@media (max-width:599px)") && header.contains("[data-mc-menu=ready]"),
+        "{header}"
+    );
+
     // Nested: Team's item is inside About's, in a sub-menu.
     let about_at = header.find(menu_li(header, about_item.id)).unwrap();
     let sub_menu = header[about_at..].find("<ul class=\"sub-menu\">").unwrap() + about_at;
