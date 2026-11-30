@@ -68,6 +68,7 @@ use super::definition::{
     DefinitionError, FieldGroupDef, LocationOperator, LocationParam, LocationRule, Origin,
     PostTypeDef, TaxonomyDef,
 };
+use crate::hooks::Hooks;
 use crate::rest::posts::{PostType, PostTypes, RestTaxonomy};
 use crate::rest::terms::Taxonomies;
 
@@ -403,6 +404,9 @@ pub struct Registry {
     /// first query until memory is updated, so the stored and the held admin definitions
     /// cannot disagree. The state lock is never held across an `.await`.
     admin_writes: Mutex<()>,
+    /// The hooks whose `the_content` filters format a wysiwyg field's value (ACF's `acf_the_content`).
+    /// `None` gives paragraphs only, with no shortcodes.
+    content_hooks: Option<Arc<Hooks>>,
 }
 
 impl Default for Registry {
@@ -421,7 +425,21 @@ impl Registry {
             taxonomies,
             state: RwLock::new(State::default()),
             admin_writes: Mutex::new(()),
+            content_hooks: None,
         }
+    }
+
+    /// This registry with `hooks`, whose `the_content` filters format wysiwyg values as
+    /// `get_field` formats them (ACF's `acf_the_content`).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: Arc<Hooks>) -> Self {
+        self.content_hooks = Some(hooks);
+        self
+    }
+
+    /// The hooks given by [`with_hooks`](Self::with_hooks), if any.
+    pub(crate) fn content_hooks(&self) -> Option<&Hooks> {
+        self.content_hooks.as_deref()
     }
 
     /// The REST post type registry this registry feeds.

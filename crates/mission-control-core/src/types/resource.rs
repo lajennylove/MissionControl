@@ -1394,6 +1394,32 @@ fn row_ids(value: &Value) -> Vec<i64> {
 /// or term id as a number, and the structured kinds (link, relationship, gallery, repeater,
 /// group, flexible content) as their JSON. A cleared value is `null`.
 pub(crate) fn meta_value(kind: &FieldKindDef, value: &Value) -> Value {
+    // A list of ids (a multiple select, relationship or gallery) is stored as numbers, whatever
+    // text the form sent them as.
+    if let Value::Array(items) = value
+        && matches!(
+            kind,
+            FieldKindDef::Image
+                | FieldKindDef::File
+                | FieldKindDef::PostObject
+                | FieldKindDef::Relationship
+                | FieldKindDef::Gallery
+                | FieldKindDef::Taxonomy
+                | FieldKindDef::User
+        )
+    {
+        return Value::Array(
+            items
+                .iter()
+                .map(
+                    |item| match item.as_str().map(|t| t.trim().parse::<i64>()) {
+                        Some(Ok(id)) => Value::from(id),
+                        _ => item.clone(),
+                    },
+                )
+                .collect(),
+        );
+    }
     let Value::String(text) = value else {
         // Null, a number (number, decimal) or a boolean (checkbox): stored as it is.
         return value.clone();

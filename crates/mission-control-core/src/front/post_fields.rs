@@ -9,9 +9,9 @@
 //! `html` with `{!! !!}` and labels with `{{ }}`. A repeater is listed by its rows, each row by
 //! its sub-fields. Fields without a value are not listed (`get_fields` gives none for them).
 //!
-//! Not built: `the_field`'s per-kind output of a relationship's posts, a taxonomy's terms, a
-//! user's name, a file's link, and a gallery's images (they are shown as their stored value, or
-//! not at all); a repeater nested more than two levels deep is shown as text inside its row.
+//! A relationship prints its posts' titles, a taxonomy its term names, a user its display name, a
+//! file a link to it and a gallery its images (as their formatted values give them). Not built: a
+//! repeater nested more than two levels deep is shown as text inside its row.
 
 use orbit_orm::Database;
 use serde::Serialize;
@@ -82,17 +82,21 @@ pub(crate) async fn field_groups(
     for group in registry.groups_for(&context) {
         let mut fields = Vec::new();
         for def in &group.fields {
-            let value = match get_field_with(db, registry, post_id, &def.name, FieldOptions::default())
-                .await
-            {
-                Ok(Some(value)) => value,
-                Ok(None) => continue,
-                Err(FieldError::Database(e)) => return Err(e.into()),
-                Err(e) => {
-                    log::warn!("the field `{}` of post {post_id} is unreadable: {e}", def.name);
-                    continue;
-                }
-            };
+            let value =
+                match get_field_with(db, registry, post_id, &def.name, FieldOptions::default())
+                    .await
+                {
+                    Ok(Some(value)) => value,
+                    Ok(None) => continue,
+                    Err(FieldError::Database(e)) => return Err(e.into()),
+                    Err(e) => {
+                        log::warn!(
+                            "the field `{}` of post {post_id} is unreadable: {e}",
+                            def.name
+                        );
+                        continue;
+                    }
+                };
             if let Some(view) = field_view(def, value) {
                 fields.push(view);
             }
@@ -151,7 +155,8 @@ fn row_view(def: &FieldDef, row: &Value) -> Option<RowView> {
     (!cells.is_empty()).then_some(RowView { cells })
 }
 
-/// The escaped HTML of `value` for `def`, or `None` when there is nothing to print.
+/// The escaped HTML of `value` for `def`, or `None` when there is nothing to print. An array of
+/// items (other than a repeater's rows) prints each item, joined with ", ".
 fn html_of(def: &FieldDef, value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -175,59 +180,147 @@ fn html_of(def: &FieldDef, value: &Value) -> Option<String> {
                 (!rows.is_empty()).then(|| rows.join("; "))
             }
             _ => {
-                let texts: Vec<String> = items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Value::String(text) => Some(kses_post(text)),
-                        Value::Object(object) => object
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .map(kses_post),
-                        _ => None,
-                    })
-                    .collect();
+                let texts: Vec<String> =
+                    items.iter().filter_map(|item| html_of(def, item)).collect();
                 (!texts.is_empty()).then(|| texts.join(", "))
             }
         },
-        Value::Object(object) => {
-            if object.contains_key("target") {
-                // A link: its address (already made safe) and its text.
-                let url = object.get("url").and_then(Value::as_str).unwrap_or_default();
-                let title = object.get("title").and_then(Value::as_str).unwrap_or_default();
-                if url.is_empty() {
-                    return (!title.is_empty()).then(|| kses_post(title));
-                }
-                let text = if title.is_empty() { url } else { title };
-                let target = object
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .filter(|t| !t.is_empty())
-                    .map(|t| format!(" target=\"{}\"", escape_html(t)))
-                    .unwrap_or_default();
-                Some(format!(
-                    "<a href=\"{}\"{target}>{}</a>",
-                    escape_html(url),
-                    kses_post(text)
-                ))
-            } else if object.contains_key("mime_type") {
-                // An image from the media library: its address, alt text and size.
-                let url = object.get("url").and_then(Value::as_str).unwrap_or_default();
-                if url.is_empty() {
-                    return None;
-                }
-                let alt = object.get("alt").and_then(Value::as_str).unwrap_or_default();
-                Some(format!(
-                    "<img src=\"{}\" alt=\"{}\">",
-                    escape_html(url),
-                    escape_html(alt)
-                ))
-            } else {
-                object
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .filter(|label| !label.is_empty())
-                    .map(kses_post)
-            }
+        Value::Object(object) => object_html(object),
+    }
+}
+
+/// The escaped HTML of one object a field formats to: a link, an attachment (an image, or a file's
+/// link), a post's or a term's title or name, a user's name, or a choice's label. `None` for an
+/// object of none of these shapes.
+fn object_html(object: &serde_json::Map<String, Value>) -> Option<String> {
+    let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or_default();
+    if object.contains_key("target") {
+        // A link: its address (already made safe) and its text.
+        let url = text("url");
+        let title = text("title");
+        if url.is_empty() {
+            return (!title.is_empty()).then(|| kses_post(title));
         }
+        let shown = if title.is_empty() { url } else { title };
+        let target = object
+            .get("target")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(|t| format!(" target=\"{}\"", escape_html(t)))
+            .unwrap_or_default();
+        return Some(format!(
+            "<a href=\"{}\"{target}>{}</a>",
+            escape_html(url),
+            kses_post(shown)
+        ));
+    }
+    if let Some(mime) = object.get("mime_type").and_then(Value::as_str) {
+        // An attachment from the media library: an image by its address and alt text, any other
+        // file as a link to it.
+        let url = text("url");
+        if url.is_empty() {
+            return None;
+        }
+        if mime.starts_with("image/") {
+            return Some(format!(
+                "<img src=\"{}\" alt=\"{}\">",
+                escape_html(url),
+                escape_html(text("alt"))
+            ));
+        }
+        let shown = [text("title"), text("filename")]
+            .into_iter()
+            .find(|t| !t.is_empty())
+            .unwrap_or(url);
+        return Some(format!(
+            "<a href=\"{}\">{}</a>",
+            escape_html(url),
+            kses_post(shown)
+        ));
+    }
+    if object.contains_key("post_title") {
+        return (!text("post_title").is_empty()).then(|| kses_post(text("post_title")));
+    }
+    if object.contains_key("term_id") {
+        return (!text("name").is_empty()).then(|| kses_post(text("name")));
+    }
+    if object.contains_key("user_login") {
+        let shown = [text("display_name"), text("user_login")]
+            .into_iter()
+            .find(|t| !t.is_empty())?;
+        return Some(kses_post(shown));
+    }
+    object
+        .get("label")
+        .and_then(Value::as_str)
+        .filter(|label| !label.is_empty())
+        .map(kses_post)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn def(kind: FieldKindDef) -> FieldDef {
+        FieldDef::new("field_x", "x", "X", kind)
+    }
+
+    #[test]
+    fn a_relationship_prints_its_post_titles_joined() {
+        let posts = json!([
+            {"ID": 1, "post_title": "Dune"},
+            {"ID": 2, "post_title": "Emma"},
+        ]);
+        assert_eq!(
+            html_of(&def(FieldKindDef::Relationship), &posts).as_deref(),
+            Some("Dune, Emma")
+        );
+    }
+
+    #[test]
+    fn a_taxonomy_term_prints_its_name_and_a_user_its_display_name() {
+        let term = json!({"term_id": 3, "name": "Science Fiction", "slug": "sf"});
+        assert_eq!(
+            html_of(&def(FieldKindDef::Taxonomy), &term).as_deref(),
+            Some("Science Fiction")
+        );
+        let user = json!({"ID": 1, "user_login": "ada", "display_name": "Ada"});
+        assert_eq!(
+            html_of(&def(FieldKindDef::User), &user).as_deref(),
+            Some("Ada")
+        );
+    }
+
+    #[test]
+    fn a_file_prints_a_link_and_an_image_an_img() {
+        let file = json!({"url": "https://x.test/a.pdf", "title": "Guide", "mime_type": "application/pdf"});
+        assert_eq!(
+            html_of(&def(FieldKindDef::File), &file).as_deref(),
+            Some("<a href=\"https://x.test/a.pdf\">Guide</a>")
+        );
+        let gallery = json!([
+            {"url": "https://x.test/a.jpg", "alt": "A", "mime_type": "image/jpeg"},
+            {"url": "https://x.test/b.png", "alt": "B", "mime_type": "image/png"},
+        ]);
+        assert_eq!(
+            html_of(&def(FieldKindDef::Gallery), &gallery).as_deref(),
+            Some(
+                "<img src=\"https://x.test/a.jpg\" alt=\"A\">, <img src=\"https://x.test/b.png\" alt=\"B\">"
+            )
+        );
+    }
+
+    #[test]
+    fn a_wysiwyg_value_is_escaped_as_the_content_is_kept() {
+        assert_eq!(
+            html_of(
+                &def(FieldKindDef::Wysiwyg),
+                &json!("<p>Hi <script>x</script></p>")
+            )
+            .as_deref(),
+            Some(kses_post("<p>Hi <script>x</script></p>").as_str())
+        );
     }
 }

@@ -39,7 +39,7 @@ use serde_json::Value;
 
 use super::clones::resolve_clones;
 use super::definition::{FieldDef, FieldKindDef};
-use super::field_format::{escape_value, format_value, home_url};
+use super::field_format::{Formatting, escape_value, format_value, home_url};
 use super::field_storage::load_field;
 use super::registry::Registry;
 use crate::content::{MetaError, Post, get_post_meta};
@@ -225,7 +225,16 @@ pub async fn get_field_with(
     let value = match &def {
         Some(def) => {
             let home = home_url(db).await?;
-            format_value(db, &home, def, value).await?
+            let cx = Formatting {
+                db,
+                home: &home,
+                hooks: registry.content_hooks(),
+            };
+            match format_value(&cx, def, value).await? {
+                // A post, term or user that is gone has no value.
+                Value::Null => return Ok(None),
+                formatted => formatted,
+            }
         }
         None => value,
     };

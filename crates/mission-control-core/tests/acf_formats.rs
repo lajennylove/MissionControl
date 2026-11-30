@@ -11,13 +11,15 @@ use std::sync::Arc;
 
 use common::{post_type, setup};
 use ignite_core::FieldKindDef;
-use mission_control_core::content::{NewPost, NewTerm, Post, PostStatus, Shortcodes, Taxonomy, Term, get_post_meta, set_post_meta};
+use mission_control_core::content::{
+    NewPost, NewTerm, Post, PostStatus, Shortcodes, Taxonomy, Term, get_post_meta, set_post_meta,
+};
 use mission_control_core::hooks::{Hooks, Owner};
+use mission_control_core::types::FieldOptions;
 use mission_control_core::types::{
     FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule, Origin, Registry,
     create_auto_draft, get_field, get_field_with, update_field,
 };
-use mission_control_core::types::FieldOptions;
 use mission_control_testing::database;
 use orbit_orm::Database;
 use serde_json::{Value, json};
@@ -35,18 +37,56 @@ fn field(key: &str, name: &str, kind: FieldKindDef, settings: &[(&str, Value)]) 
 fn register_fields(registry: &Registry, slug: &str) {
     let fields = vec![
         field("field_body", "body", FieldKindDef::Wysiwyg, &[]),
-        field("field_lines", "lines", FieldKindDef::Textarea, &[("new_lines", json!("wpautop"))]),
+        field(
+            "field_lines",
+            "lines",
+            FieldKindDef::Textarea,
+            &[("new_lines", json!("wpautop"))],
+        ),
         field("field_book", "book", FieldKindDef::PostObject, &[]),
-        field("field_book_id", "book_id", FieldKindDef::PostObject, &[("return_format", json!("id"))]),
+        field(
+            "field_book_id",
+            "book_id",
+            FieldKindDef::PostObject,
+            &[("return_format", json!("id"))],
+        ),
         field("field_related", "related", FieldKindDef::Relationship, &[]),
-        field("field_related_ids", "related_ids", FieldKindDef::Relationship, &[("return_format", json!("id"))]),
-        field("field_genre", "genre", FieldKindDef::Taxonomy, &[("taxonomy", json!("genre"))]),
-        field("field_genre_obj", "genre_obj", FieldKindDef::Taxonomy, &[("taxonomy", json!("genre")), ("return_format", json!("object"))]),
+        field(
+            "field_related_ids",
+            "related_ids",
+            FieldKindDef::Relationship,
+            &[("return_format", json!("id"))],
+        ),
+        field(
+            "field_genre",
+            "genre",
+            FieldKindDef::Taxonomy,
+            &[("taxonomy", json!("genre"))],
+        ),
+        field(
+            "field_genre_obj",
+            "genre_obj",
+            FieldKindDef::Taxonomy,
+            &[
+                ("taxonomy", json!("genre")),
+                ("return_format", json!("object")),
+            ],
+        ),
         field("field_reader", "reader", FieldKindDef::User, &[]),
         field("field_guide", "guide", FieldKindDef::File, &[]),
-        field("field_guide_url", "guide_url", FieldKindDef::File, &[("return_format", json!("url"))]),
+        field(
+            "field_guide_url",
+            "guide_url",
+            FieldKindDef::File,
+            &[("return_format", json!("url"))],
+        ),
         field("field_pictures", "pictures", FieldKindDef::Gallery, &[]),
-        field("field_picture_urls", "picture_urls", FieldKindDef::Gallery, &[("return_format", json!("url"))]),
+        field(
+            "field_picture_urls",
+            "picture_urls",
+            FieldKindDef::Gallery,
+            &[("return_format", json!("url"))],
+        ),
     ];
     registry
         .register(FieldGroupDef {
@@ -109,20 +149,34 @@ async fn a_wysiwyg_field_is_formatted_as_the_the_content_filters_format_it() {
     registry.register(post_type("rs_fmt")).unwrap();
     register_fields(&registry, "rs_fmt");
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "body", &json!("One\n\n[hello]")).await.unwrap();
+    set_post_meta(db, draft.id, "body", &json!("One\n\n[hello]"))
+        .await
+        .unwrap();
 
     // acf_the_content: wpautop, then shortcodes (the_content's default filters). A shortcode alone
     // in its paragraph is taken out of it, as shortcode_unautop does.
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "body").await.unwrap().unwrap(),
+        get_field::<String>(db, &registry, draft.id, "body")
+            .await
+            .unwrap()
+            .unwrap(),
         "<p>One</p>\nHELLO\n"
     );
     // format_value off gives the stored HTML.
     assert_eq!(
-        get_field_with(db, &registry, draft.id, "body", FieldOptions { format: false, escape: false })
-            .await
-            .unwrap()
-            .unwrap(),
+        get_field_with(
+            db,
+            &registry,
+            draft.id,
+            "body",
+            FieldOptions {
+                format: false,
+                escape: false
+            }
+        )
+        .await
+        .unwrap()
+        .unwrap(),
         json!("One\n\n[hello]")
     );
 }
@@ -136,16 +190,26 @@ async fn a_wysiwyg_field_without_hooks_gets_paragraphs_only() {
     registry.register(post_type("rs_fmt")).unwrap();
     register_fields(&registry, "rs_fmt");
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "body", &json!("One\n\nTwo")).await.unwrap();
+    set_post_meta(db, draft.id, "body", &json!("One\n\nTwo"))
+        .await
+        .unwrap();
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "body").await.unwrap().unwrap(),
+        get_field::<String>(db, &registry, draft.id, "body")
+            .await
+            .unwrap()
+            .unwrap(),
         "<p>One</p>\n<p>Two</p>\n"
     );
     // Block markup is left to its blocks, as `do_blocks` removes wpautop.
     let blocks = "<!-- wp:paragraph -->\n<p>Hi</p>\n<!-- /wp:paragraph -->";
-    set_post_meta(db, draft.id, "body", &json!(blocks)).await.unwrap();
+    set_post_meta(db, draft.id, "body", &json!(blocks))
+        .await
+        .unwrap();
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "body").await.unwrap().unwrap(),
+        get_field::<String>(db, &registry, draft.id, "body")
+            .await
+            .unwrap()
+            .unwrap(),
         blocks
     );
 }
@@ -159,9 +223,14 @@ async fn a_textarea_with_new_lines_wpautop_makes_paragraphs() {
     registry.register(post_type("rs_fmt")).unwrap();
     register_fields(&registry, "rs_fmt");
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "lines", &json!("One\n\nTwo\nlines")).await.unwrap();
+    set_post_meta(db, draft.id, "lines", &json!("One\n\nTwo\nlines"))
+        .await
+        .unwrap();
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "lines").await.unwrap().unwrap(),
+        get_field::<String>(db, &registry, draft.id, "lines")
+            .await
+            .unwrap()
+            .unwrap(),
         "<p>One</p>\n<p>Two<br />\nlines</p>\n"
     );
 }
@@ -176,22 +245,38 @@ async fn a_post_object_is_the_post_by_default_and_its_id_on_request() {
     register_fields(&registry, "rs_fmt");
     let book = post(db, author, "rs_fmt", "Dune").await;
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "book", &json!(book.id)).await.unwrap();
-    set_post_meta(db, draft.id, "book_id", &json!(book.id)).await.unwrap();
+    set_post_meta(db, draft.id, "book", &json!(book.id))
+        .await
+        .unwrap();
+    set_post_meta(db, draft.id, "book_id", &json!(book.id))
+        .await
+        .unwrap();
 
-    let object = get_field::<Value>(db, &registry, draft.id, "book").await.unwrap().unwrap();
+    let object = get_field::<Value>(db, &registry, draft.id, "book")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(object["ID"], json!(book.id));
     assert_eq!(object["post_title"], json!("Dune"));
     assert_eq!(object["post_type"], json!("rs_fmt"));
     assert_eq!(object["post_name"], json!(book.slug));
     assert_eq!(
-        get_field::<i64>(db, &registry, draft.id, "book_id").await.unwrap(),
+        get_field::<i64>(db, &registry, draft.id, "book_id")
+            .await
+            .unwrap(),
         Some(book.id)
     );
 
     // A post that no longer exists gives no value.
-    set_post_meta(db, draft.id, "book", &json!(987_654)).await.unwrap();
-    assert_eq!(get_field::<Value>(db, &registry, draft.id, "book").await.unwrap(), None);
+    set_post_meta(db, draft.id, "book", &json!(987_654))
+        .await
+        .unwrap();
+    assert_eq!(
+        get_field::<Value>(db, &registry, draft.id, "book")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -207,10 +292,17 @@ async fn a_relationship_is_its_posts_by_default_and_their_ids_on_request() {
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
     // The third id is a post that was deleted: it is left out.
     let stored = json!([dune.id, emma.id, 987_654]);
-    set_post_meta(db, draft.id, "related", &stored).await.unwrap();
-    set_post_meta(db, draft.id, "related_ids", &stored).await.unwrap();
+    set_post_meta(db, draft.id, "related", &stored)
+        .await
+        .unwrap();
+    set_post_meta(db, draft.id, "related_ids", &stored)
+        .await
+        .unwrap();
 
-    let posts = get_field::<Value>(db, &registry, draft.id, "related").await.unwrap().unwrap();
+    let posts = get_field::<Value>(db, &registry, draft.id, "related")
+        .await
+        .unwrap()
+        .unwrap();
     let titles: Vec<&str> = posts
         .as_array()
         .unwrap()
@@ -219,15 +311,27 @@ async fn a_relationship_is_its_posts_by_default_and_their_ids_on_request() {
         .collect();
     assert_eq!(titles, ["Dune", "Emma"]);
     assert_eq!(
-        get_field::<Vec<i64>>(db, &registry, draft.id, "related_ids").await.unwrap().unwrap(),
+        get_field::<Vec<i64>>(db, &registry, draft.id, "related_ids")
+            .await
+            .unwrap()
+            .unwrap(),
         vec![dune.id, emma.id]
     );
     // The stored value is the ids, as a save writes them.
     assert_eq!(
-        get_field_with(db, &registry, draft.id, "related", FieldOptions { format: false, escape: false })
-            .await
-            .unwrap()
-            .unwrap(),
+        get_field_with(
+            db,
+            &registry,
+            draft.id,
+            "related",
+            FieldOptions {
+                format: false,
+                escape: false
+            }
+        )
+        .await
+        .unwrap()
+        .unwrap(),
         stored
     );
 }
@@ -245,16 +349,27 @@ async fn a_taxonomy_is_its_term_id_by_default_and_the_term_on_request() {
         hierarchical: false,
         object_types: Cow::Borrowed(&[]),
     };
-    let sf = Term::create(db, &genre, NewTerm::new("Science Fiction")).await.unwrap();
+    let sf = Term::create(db, &genre, NewTerm::new("Science Fiction"))
+        .await
+        .unwrap();
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "genre", &json!(sf.term_id)).await.unwrap();
-    set_post_meta(db, draft.id, "genre_obj", &json!(sf.term_id)).await.unwrap();
+    set_post_meta(db, draft.id, "genre", &json!(sf.term_id))
+        .await
+        .unwrap();
+    set_post_meta(db, draft.id, "genre_obj", &json!(sf.term_id))
+        .await
+        .unwrap();
 
     assert_eq!(
-        get_field::<i64>(db, &registry, draft.id, "genre").await.unwrap(),
+        get_field::<i64>(db, &registry, draft.id, "genre")
+            .await
+            .unwrap(),
         Some(sf.term_id)
     );
-    let object = get_field::<Value>(db, &registry, draft.id, "genre_obj").await.unwrap().unwrap();
+    let object = get_field::<Value>(db, &registry, draft.id, "genre_obj")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(object["term_id"], json!(sf.term_id));
     assert_eq!(object["name"], json!("Science Fiction"));
     assert_eq!(object["slug"], json!("science-fiction"));
@@ -270,11 +385,20 @@ async fn a_user_field_is_the_user_as_an_array_by_default() {
     registry.register(post_type("rs_fmt")).unwrap();
     register_fields(&registry, "rs_fmt");
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "reader", &json!(author)).await.unwrap();
+    set_post_meta(db, draft.id, "reader", &json!(author))
+        .await
+        .unwrap();
 
-    let user = get_field::<Value>(db, &registry, draft.id, "reader").await.unwrap().unwrap();
+    let user = get_field::<Value>(db, &registry, draft.id, "reader")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(user["ID"], json!(author));
-    assert!(user["user_login"].as_str().is_some_and(|login| !login.is_empty()));
+    assert!(
+        user["user_login"]
+            .as_str()
+            .is_some_and(|login| !login.is_empty())
+    );
     assert_eq!(user["display_name"], user["user_login"]);
     assert!(user["user_email"].is_string());
 }
@@ -289,16 +413,26 @@ async fn a_file_field_is_the_attachment_as_an_array_by_default_and_its_url_on_re
     register_fields(&registry, "rs_fmt");
     let guide = attachment(db, author, "Guide", "application/pdf", "2026/11/guide.pdf").await;
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "guide", &json!(guide.id)).await.unwrap();
-    set_post_meta(db, draft.id, "guide_url", &json!(guide.id)).await.unwrap();
+    set_post_meta(db, draft.id, "guide", &json!(guide.id))
+        .await
+        .unwrap();
+    set_post_meta(db, draft.id, "guide_url", &json!(guide.id))
+        .await
+        .unwrap();
 
-    let file = get_field::<Value>(db, &registry, draft.id, "guide").await.unwrap().unwrap();
+    let file = get_field::<Value>(db, &registry, draft.id, "guide")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(file["ID"], json!(guide.id));
     assert_eq!(file["title"], json!("Guide"));
     assert_eq!(file["mime_type"], json!("application/pdf"));
     assert_eq!(file["filename"], json!("guide.pdf"));
     assert!(file["url"].as_str().unwrap().ends_with("2026/11/guide.pdf"));
-    let url = get_field::<String>(db, &registry, draft.id, "guide_url").await.unwrap().unwrap();
+    let url = get_field::<String>(db, &registry, draft.id, "guide_url")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(url.ends_with("2026/11/guide.pdf"));
 }
 
@@ -314,10 +448,17 @@ async fn a_gallery_is_its_images_as_arrays_by_default_and_their_urls_on_request(
     let second = attachment(db, author, "Moon", "image/png", "2026/11/moon.png").await;
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
     let stored = json!([first.id, second.id]);
-    set_post_meta(db, draft.id, "pictures", &stored).await.unwrap();
-    set_post_meta(db, draft.id, "picture_urls", &stored).await.unwrap();
+    set_post_meta(db, draft.id, "pictures", &stored)
+        .await
+        .unwrap();
+    set_post_meta(db, draft.id, "picture_urls", &stored)
+        .await
+        .unwrap();
 
-    let pictures = get_field::<Value>(db, &registry, draft.id, "pictures").await.unwrap().unwrap();
+    let pictures = get_field::<Value>(db, &registry, draft.id, "pictures")
+        .await
+        .unwrap()
+        .unwrap();
     let titles: Vec<&str> = pictures
         .as_array()
         .unwrap()
