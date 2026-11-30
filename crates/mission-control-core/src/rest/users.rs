@@ -24,7 +24,7 @@
 //!   empty list.
 //!
 //! Until Mission Control's profile layer (design 5.6, Task 8.1), Ruling R59: `slug` is the
-//! user's name through [`make_slug`] (WordPress's `user_nicename`); `link` is the author archive
+//! user's stored nicename, unique as WordPress's `user_nicename` (`users::nicename`); `link` is the author archive
 //! by id (`{home}/?author={id}`); `username` is the email, which is what a user signs in with;
 //! `url` is empty. `first_name`, `last_name`, `nickname`, `description` and `locale` are the
 //! user meta WordPress keeps them in, when set (`locale` falls back to the `WPLANG` option, then
@@ -53,8 +53,8 @@ use super::shared::{
     read_context, read_envelope,
 };
 use super::{Endpoint, RestError, RestResponse, RestRoutes, RouteSpec};
-use crate::content::make_slug;
 use crate::front::escape_like;
+use crate::users::nicename::nicenames;
 use crate::users::{RoleAssignment, UserCaps, UserRoles, has_cap};
 
 /// How many ids one `IN (...)` binds.
@@ -521,9 +521,10 @@ impl UsersController<'_> {
         )
         .await
         .map_err(|e| database_error(&e))?;
+        let names = nicenames(self.db).await.map_err(|e| database_error(&e))?;
         let mut matched: Vec<(i64, String)> = Vec::new();
-        for (id, name) in candidates {
-            let slug = make_slug(&name);
+        for (id, _name) in candidates {
+            let slug = names.get(&id).cloned().unwrap_or_default();
             if !list.slug.is_empty() && !list.slug.contains(&slug) {
                 continue;
             }
@@ -617,6 +618,7 @@ impl UsersController<'_> {
             MetaValues::default()
         };
         let avatars = Avatars::load(self.db).await?;
+        let names = nicenames(self.db).await.map_err(|e| database_error(&e))?;
         let site_locale = match option(self.db, "WPLANG").await? {
             Some(Value::String(locale)) if !locale.trim().is_empty() => locale,
             _ => "en_US".to_owned(),
@@ -628,7 +630,8 @@ impl UsersController<'_> {
                     .cloned()
                     .unwrap_or_default()
             };
-            let mut item = base_item(site, row, &avatars, &text("description"));
+            let slug = names.get(&row.id).map_or("", String::as_str);
+            let mut item = base_item(site, row, &avatars, &text("description"), slug);
             item.insert("meta".into(), registered.json(row.id));
             if context == Context::Edit {
                 let assignment = self.assignment(row.id).await?;
@@ -856,6 +859,7 @@ fn base_item(
     row: &UserRow,
     avatars: &Avatars,
     description: &str,
+    slug: &str,
 ) -> Map<String, Value> {
     let mut item = Map::new();
     item.insert("id".into(), json!(row.id));
@@ -866,7 +870,7 @@ fn base_item(
         "link".into(),
         json!(format!("{}/?author={}", site.home, row.id)),
     );
-    item.insert("slug".into(), json!(make_slug(&row.name)));
+    item.insert("slug".into(), json!(slug));
     if avatars.show {
         item.insert("avatar_urls".into(), avatars.urls(&row.email));
     }
@@ -938,6 +942,7 @@ pub(crate) async fn embed_authors(
     let rows = user_rows(db, ids).await?;
     let meta = user_meta(db, ids).await?;
     let avatars = Avatars::load(db).await?;
+    let names = nicenames(db).await.map_err(|e| database_error(&e))?;
     let mut embeds = HashMap::new();
     for row in &rows {
         if !sees_everyone && row.id != reader.id() && !published.contains(&row.id) {
@@ -953,7 +958,8 @@ pub(crate) async fn embed_authors(
             .get(&(row.id, "description".to_owned()))
             .cloned()
             .unwrap_or_default();
-        let mut item = base_item(site, row, &avatars, &description);
+        let slug = names.get(&row.id).map_or("", String::as_str);
+        let mut item = base_item(site, row, &avatars, &description, slug);
         item.remove("meta");
         item.insert("_links".to_owned(), links(site, row.id));
         embeds.insert(row.id, Value::Object(item));

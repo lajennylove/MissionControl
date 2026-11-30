@@ -5,7 +5,7 @@
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime};
 use mission_control_core::content::{
     NewPost, NewTerm, PermalinkContext, PermalinkStructure, Post, PostStatus, Taxonomy, Term,
-    page_ancestors, permalink, set_option,
+    make_slug, page_ancestors, permalink, set_option,
 };
 use mission_control_core::front::{Archive, Query, Resolved, resolve};
 use mission_control_core::migrations::migrator;
@@ -228,15 +228,18 @@ async fn an_author_segment_in_a_post_link_is_matched_but_not_checked() {
     post.slug = "renamed".into();
     post.save(db).await.unwrap();
     assert_eq!(get(db, &s, "/ann/hello-world/").await, Resolved::NotFound);
-    // The author base resolves the lowest user id whose name makes that nicename (a shared
-    // server database may hold an older "Ann").
-    let lowest: i64 = raw::fetch_scalar(
-        db,
-        "SELECT MIN(id) FROM users WHERE name = ?",
-        &["Ann".into()],
-    )
-    .await
-    .unwrap();
+    // The author base resolves the lowest user id whose name makes that nicename. A shared
+    // server database may hold older users whose names make it too ("Ann", "Ann <b>"), so the
+    // expectation uses the same rule (`make_slug`), not an SQL match on the name.
+    let users: Vec<(i64, String)> =
+        raw::fetch_all(db, "SELECT id, name FROM users ORDER BY id", &[])
+            .await
+            .unwrap();
+    let lowest = users
+        .iter()
+        .find(|(_, name)| make_slug(name) == "ann")
+        .map(|(id, _)| *id)
+        .expect("a user makes the nicename");
     assert_eq!(
         get(db, &PermalinkStructure::post_name(), "/author/ann/").await,
         archive(Archive::Author(lowest), 1)

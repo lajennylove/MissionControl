@@ -16,6 +16,7 @@ use mission_control_core::content::{
 use mission_control_core::migrations::migrator;
 use mission_control_core::types::Definition;
 use mission_control_core::types::code::PostType;
+use mission_control_core::users::nicename::nicenames;
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
 use orbit_orm::{Database, raw};
 use rocket::http::Status;
@@ -32,6 +33,16 @@ fn shipped_themes() -> PathBuf {
 struct Site {
     test: TestDatabase,
     author: i64,
+}
+
+/// The author's nicename. The shared test database holds earlier users of the same name, so the
+/// nicename is read from the database, not assumed (`users::nicename`).
+async fn nicename_of(site: &Site) -> String {
+    nicenames(site.db())
+        .await
+        .unwrap()
+        .remove(&site.author)
+        .expect("the author has a nicename")
 }
 
 impl Site {
@@ -527,19 +538,20 @@ async fn an_author_id_redirects_to_the_author_link() {
         .await;
     let client = site.client(Vec::new()).await;
 
+    let nicename = nicename_of(&site).await;
     assert_moved(
         &client,
         &format!("/?author={}", site.author),
-        "https://example.test/author/e2eadmin/",
+        &format!("https://example.test/author/{nicename}/"),
     )
     .await;
     assert_moved(
         &client,
         &format!("/?author={}&utm=1", site.author),
-        "https://example.test/author/e2eadmin/?utm=1",
+        &format!("https://example.test/author/{nicename}/?utm=1"),
     )
     .await;
-    assert_status(&client, "/author/e2eadmin/", Status::Ok).await;
+    assert_status(&client, &format!("/author/{nicename}/"), Status::Ok).await;
     // An author with no published post is not redirected: the archive answers where it is
     // (WordPress checks for a published post before it redirects).
     raw::execute(

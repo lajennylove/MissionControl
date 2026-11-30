@@ -214,6 +214,13 @@ async fn run_core(
             (Ok(_), Err(e)) => return Err(InstallError::History(e)),
         }
     }
+    // The nicename rows of existing users, with the -2, -3 suffixes for duplicate names. Reads
+    // also sync them, so a failure here is logged, not fatal.
+    if applied.is_ok()
+        && let Err(e) = mission_control_core::users::nicename::sync_nicenames(db).await
+    {
+        log::error!("The author nicenames could not be set: {e}");
+    }
     applied.map_err(InstallError::CoreMigrations)
 }
 

@@ -17,6 +17,7 @@ use mission_control_core::config::{Config, Environment, TrustedProxies};
 use mission_control_core::content::{NewPost, Post, PostStatus, set_option, set_user_meta};
 use mission_control_core::migrations::migrator;
 use mission_control_core::users::app_password::{self, PlainPassword};
+use mission_control_core::users::nicename::nicenames;
 use mission_control_core::users::{
     ADMINISTRATOR, AUTHOR, CONTRIBUTOR, EDITOR, InMemoryUserRoles, RoleAssignment, UserRoles,
 };
@@ -328,7 +329,7 @@ async fn a_user_has_wordpresss_view_fields() {
     let (status, user) = body(site.get(&format!("/mc-json/mc/v2/users/{id}"), None).await).await;
     assert_eq!(status, Status::Ok, "{user}");
     assert_eq!(keys(&user), set(&[VIEW_KEYS]));
-    assert_eq!(user["slug"], "ann-author");
+    assert_eq!(user["slug"], json!(nicename_of(&site, id).await));
     assert_eq!(user["link"], json!(format!("{HOME}/?author={id}")));
     assert_eq!(user["url"], "");
     assert_eq!(user["description"], "Writes things.");
@@ -386,7 +387,7 @@ async fn a_user_has_wordpresss_view_fields() {
             .await,
     )
     .await;
-    assert_eq!(few, json!({"id": id, "slug": "ann-author"}));
+    assert_eq!(few, json!({"id": id, "slug": nicename_of(&site, id).await}));
 
     // A user's own capabilities are their extra capabilities.
     let other = site.id("author2");
@@ -549,11 +550,14 @@ async fn administrators_list_filter_and_page_every_user() {
         .collect();
     assert_eq!(found, expected);
 
+    let slugs = format!(
+        "{},{}",
+        nicename_of(&site, site.id("contributor")).await,
+        nicename_of(&site, site.id("editor")).await
+    );
     let (_, by_slug) = body(
         site.get(
-            &format!(
-                "/mc-json/mc/v2/users?{include}&slug=cy-contributor,ed-editor&orderby=include_slugs"
-            ),
+            &format!("/mc-json/mc/v2/users?{include}&slug={slugs}&orderby=include_slugs"),
             Some("admin"),
         )
         .await,
@@ -592,7 +596,10 @@ async fn an_embedded_post_author_is_the_users_embed() {
     assert_eq!(status, Status::Ok);
     let author = &item["_embedded"]["author"][0];
     assert_eq!(author["id"], json!(site.id("author")));
-    assert_eq!(author["slug"], "ann-author");
+    assert_eq!(
+        author["slug"],
+        json!(nicename_of(&site, site.id("author")).await)
+    );
     assert_eq!(
         keys(author),
         set(&[&[
@@ -633,4 +640,14 @@ async fn an_embedded_author_without_published_posts_needs_list_users() {
             "{reader}"
         );
     }
+}
+
+/// A user's nicename, read from the database. The shared test database holds earlier users of
+/// the same name, so the suffixes (`-2`, `-3`, ...) are not assumed (`users::nicename`).
+async fn nicename_of(site: &Site, id: i64) -> String {
+    nicenames(site.db())
+        .await
+        .unwrap()
+        .remove(&id)
+        .expect("the user has a nicename")
 }

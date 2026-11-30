@@ -83,9 +83,7 @@ use super::{
     Archive, ArchiveRules, MainQuery, Query, Resolved, author_link, canonical_slash, post_links,
     query_posts, resolve_with_archives, term_links_with,
 };
-use crate::content::{
-    MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta, make_slug,
-};
+use crate::content::{MetaError, PermalinkStructure, Post, Taxonomy, Term, get_post_meta};
 use crate::hooks::names::{MC_HEAD, MC_ROBOTS, MC_TEMPLATE_REDIRECT};
 use crate::hooks::{Hooks, Owner};
 use crate::media::get_attachment;
@@ -98,6 +96,7 @@ use crate::theme::{
     NavMenu, PageRequest, SidebarView, Theme, ThemeError, ThemeLoader, font_faces,
     global_stylesheet, load_theme, templates_for, theme_json, theme_menus, theme_sidebars,
 };
+use crate::users::nicename::nicenames;
 use crate::users::profile::display_names;
 
 /// The front-end theme used when no theme is active or the active one cannot be loaded, as
@@ -1500,31 +1499,25 @@ async fn author_names(db: &Database, posts: &[Post]) -> Result<HashMap<i64, Stri
     author_names_by_id(db, &ids).await
 }
 
-/// The author archive address of each post's author, by user id (`get_author_posts_url`); a user
-/// with no nicename (the name through `make_slug`, Ruling R59, until the profile layer stores
-/// one) has none.
+/// The author archive address of each post's author, by user id (`get_author_posts_url`), from the
+/// user's stored nicename (`users::nicename`).
 async fn author_urls(
     db: &Database,
     options: &Options,
     posts: &[Post],
 ) -> Result<HashMap<i64, String>, FrontError> {
-    let mut ids: Vec<i64> = posts.iter().map(|post| post.author_id).collect();
-    ids.sort_unstable();
-    ids.dedup();
+    let names = nicenames(db).await?;
     let mut urls = HashMap::new();
-    for chunk in ids.chunks(500) {
-        let marks = vec!["?"; chunk.len()].join(", ");
-        let binds: Vec<orbit_orm::Value> = chunk.iter().map(|id| (*id).into()).collect();
-        let users: Vec<(i64, String)> = raw::fetch_all(
-            db,
-            &format!("SELECT id, name FROM users WHERE id IN ({marks})"),
-            &binds,
-        )
-        .await?;
-        for (id, name) in users {
-            if let Some(path) = author_link(&options.structure, id, &make_slug(&name)) {
-                urls.insert(id, format!("{}{path}", options.home));
-            }
+    for post in posts {
+        let id = post.author_id;
+        if urls.contains_key(&id) {
+            continue;
+        }
+        if let Some(path) = names
+            .get(&id)
+            .and_then(|nicename| author_link(&options.structure, id, nicename))
+        {
+            urls.insert(id, format!("{}{path}", options.home));
         }
     }
     Ok(urls)
