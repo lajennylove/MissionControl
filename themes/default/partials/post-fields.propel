@@ -1,0 +1,27 @@
+{{-- Block `post-fields` for `post`: the ACF fields of the post's field groups, group by group, as
+     `the_field` prints them. The values are escaped in the context (`html` is HTML already); a
+     repeater prints each row, and a row's repeater its inner rows, two levels deep. Nothing when
+     no group has a value. --}}
+@if ($post.field_groups)
+<div class="post-fields">
+  @foreach (group in post.field_groups)
+  <section class="post-fields__group">
+    <h2>{{ $group.title }}</h2>
+    <dl>
+      @foreach (field in group.fields)
+      <div class="post-fields__field">
+        <dt>{{ $field.label }}</dt>
+        @if ($field.rows)
+        @foreach (row in field.rows)
+        <dd class="post-fields__row">@foreach (cell in row.cells)<span class="post-fields__cell"><b>{{ $cell.label }}</b> {!! $cell.html !!}@foreach (inner in cell.rows)<span class="post-fields__row">@foreach (sub in inner.cells)<span class="post-fields__cell"><b>{{ $sub.label }}</b> {!! $sub.html !!}</span> @endforeach</span>@endforeach</span> @endforeach</dd>
+        @endforeach
+        @else
+        <dd>{!! $field.html !!}</dd>
+        @endif
+      </div>
+      @endforeach
+    </dl>
+  </section>
+  @endforeach
+</div>
+@endif
