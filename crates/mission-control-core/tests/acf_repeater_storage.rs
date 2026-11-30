@@ -26,7 +26,12 @@ fn register_chapters(registry: &Registry, slug: &str) {
     )
     .with_sub_fields(vec![
         FieldDef::new("field_chapter_title", "title", "Title", FieldKindDef::Text),
-        FieldDef::new("field_chapter_pages", "pages", "Pages", FieldKindDef::Number),
+        FieldDef::new(
+            "field_chapter_pages",
+            "pages",
+            "Pages",
+            FieldKindDef::Number,
+        ),
     ]);
     registry
         .register(FieldGroupDef {
@@ -78,11 +83,15 @@ async fn a_repeater_is_stored_as_acf_stores_it() {
         Some(json!(2))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_0_title").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_0_title")
+            .await
+            .unwrap(),
         Some(json!("One"))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_1_pages").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_1_pages")
+            .await
+            .unwrap(),
         Some(json!(12))
     );
     // The reference rows: the field's key on the name, and the sub-field's key on each value.
@@ -91,7 +100,9 @@ async fn a_repeater_is_stored_as_acf_stores_it() {
         Some(json!("field_chapters"))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "_chapters_1_pages").await.unwrap(),
+        get_post_meta(db, draft.id, "_chapters_1_pages")
+            .await
+            .unwrap(),
         Some(json!("field_chapter_pages"))
     );
 }
@@ -144,12 +155,16 @@ async fn a_smaller_repeater_removes_the_rows_it_no_longer_has() {
         Some(json!(1))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_1_title").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_1_title")
+            .await
+            .unwrap(),
         None,
         "row 1 is gone"
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "_chapters_1_pages").await.unwrap(),
+        get_post_meta(db, draft.id, "_chapters_1_pages")
+            .await
+            .unwrap(),
         None,
         "and its reference rows"
     );
@@ -165,23 +180,37 @@ async fn a_repeater_saved_as_one_json_row_is_read_and_converted_on_the_next_save
     register_chapters(&registry, "rs_book");
     let draft = create_auto_draft(db, "rs_book", author).await.unwrap();
     // The layout before this change: the whole list in the name's row.
-    set_post_meta(db, draft.id, "chapters", &json!([{"title": "Old", "pages": 3}]))
-        .await
-        .unwrap();
+    set_post_meta(
+        db,
+        draft.id,
+        "chapters",
+        &json!([{"title": "Old", "pages": 3}]),
+    )
+    .await
+    .unwrap();
 
     let legacy = get_field::<Value>(db, &registry, draft.id, "chapters")
         .await
         .unwrap();
     assert_eq!(legacy, Some(json!([{"title": "Old", "pages": 3}])));
 
-    save_chapters(db, &registry, "rs_book", draft.id, r#"[{"title":"Old","pages":3}]"#).await;
+    save_chapters(
+        db,
+        &registry,
+        "rs_book",
+        draft.id,
+        r#"[{"title":"Old","pages":3}]"#,
+    )
+    .await;
     assert_eq!(
         get_post_meta(db, draft.id, "chapters").await.unwrap(),
         Some(json!(1)),
         "the list is now a row count"
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_0_title").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_0_title")
+            .await
+            .unwrap(),
         Some(json!("Old"))
     );
 }
@@ -204,7 +233,9 @@ async fn an_empty_repeater_stores_no_rows() {
         Some(json!(0))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_0_title").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_0_title")
+            .await
+            .unwrap(),
         None
     );
 }
@@ -212,13 +243,18 @@ async fn an_empty_repeater_stores_no_rows() {
 /// A group on `slug` with a repeater `chapters`, each row with a `title` and a repeater `notes`
 /// of `text` rows: ACF names the inner rows by concatenating the names (`chapters_0_notes_1_text`).
 fn register_nested(registry: &Registry, slug: &str) {
-    let notes = FieldDef::new("field_notes", "notes", "Notes", FieldKindDef::Repeater(Vec::new()))
-        .with_sub_fields(vec![FieldDef::new(
-            "field_note_text",
-            "text",
-            "Text",
-            FieldKindDef::Text,
-        )]);
+    let notes = FieldDef::new(
+        "field_notes",
+        "notes",
+        "Notes",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![FieldDef::new(
+        "field_note_text",
+        "text",
+        "Text",
+        FieldKindDef::Text,
+    )]);
     let chapters = FieldDef::new(
         "field_chapters",
         "chapters",
@@ -263,15 +299,21 @@ async fn a_repeater_inside_a_repeater_is_named_as_acf_names_it() {
     .await;
 
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_0_notes").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_0_notes")
+            .await
+            .unwrap(),
         Some(json!(2))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_0_notes_1_text").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_0_notes_1_text")
+            .await
+            .unwrap(),
         Some(json!("b"))
     );
     assert_eq!(
-        get_post_meta(db, draft.id, "_chapters_0_notes_1_text").await.unwrap(),
+        get_post_meta(db, draft.id, "_chapters_0_notes_1_text")
+            .await
+            .unwrap(),
         Some(json!("field_note_text"))
     );
     assert_eq!(
@@ -291,7 +333,9 @@ async fn a_repeater_inside_a_repeater_is_named_as_acf_names_it() {
     )
     .await;
     assert_eq!(
-        get_post_meta(db, draft.id, "chapters_0_notes_1_text").await.unwrap(),
+        get_post_meta(db, draft.id, "chapters_0_notes_1_text")
+            .await
+            .unwrap(),
         None
     );
 }

@@ -1030,13 +1030,23 @@ fn details_group() -> FieldGroupDef {
     )
     .with_sub_fields(vec![
         FieldDef::new("field_chapter_title", "title", "Title", FieldKindDef::Text),
-        FieldDef::new("field_chapter_pages", "pages", "Pages", FieldKindDef::Number),
+        FieldDef::new(
+            "field_chapter_pages",
+            "pages",
+            "Pages",
+            FieldKindDef::Number,
+        ),
     ]);
     FieldGroupDef {
         origin: Origin::Code,
         fields: vec![
             FieldDef::new("field_subtitle", "subtitle", "Subtitle", FieldKindDef::Text),
-            FieldDef::new("field_published", "published", "Published", FieldKindDef::Date),
+            FieldDef::new(
+                "field_published",
+                "published",
+                "Published",
+                FieldKindDef::Date,
+            ),
             chapters,
             FieldDef::new("field_cover", "cover", "Cover", FieldKindDef::Image),
             FieldDef::new("field_website", "website", "Website", FieldKindDef::Link),
@@ -1066,9 +1076,15 @@ async fn a_single_prints_each_field_of_its_groups_that_has_a_value() {
     update_field(site.db(), &registry, book.id, "subtitle", json!("Messiah"))
         .await
         .unwrap();
-    update_field(site.db(), &registry, book.id, "published", json!("20261115"))
-        .await
-        .unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        book.id,
+        "published",
+        json!("20261115"),
+    )
+    .await
+    .unwrap();
     update_field(
         site.db(),
         &registry,

@@ -9,8 +9,8 @@ use common::{post_type, setup};
 use ignite_core::FieldKindDef;
 use mission_control_core::types::{
     FieldDef, FieldGroupDef, FieldOptions, LocationOperator, LocationParam, LocationRule, Origin,
-    Registry, create_auto_draft, get_field, get_field_object, get_fields, get_rows,
-    add_row, delete_row, update_field, update_row,
+    Registry, add_row, create_auto_draft, delete_row, get_field, get_field_object, get_fields,
+    get_rows, update_field, update_row,
 };
 use mission_control_testing::database;
 use serde_json::{Value, json};
@@ -28,7 +28,9 @@ fn register(registry: &Registry, slug: &str) {
         "Shelf",
         FieldKindDef::Select(choices.clone()),
     );
-    shelf.settings.insert("return_format".to_owned(), json!("label"));
+    shelf
+        .settings
+        .insert("return_format".to_owned(), json!("label"));
     let chapters = FieldDef::new(
         "field_chapters",
         "chapters",
@@ -37,13 +39,23 @@ fn register(registry: &Registry, slug: &str) {
     )
     .with_sub_fields(vec![
         FieldDef::new("field_chapter_title", "title", "Title", FieldKindDef::Text),
-        FieldDef::new("field_chapter_pages", "pages", "Pages", FieldKindDef::Number),
+        FieldDef::new(
+            "field_chapter_pages",
+            "pages",
+            "Pages",
+            FieldKindDef::Number,
+        ),
     ]);
     registry
         .register(FieldGroupDef {
             origin: Origin::Code,
             fields: vec![
-                FieldDef::new("field_publisher", "publisher", "Publisher", FieldKindDef::Text),
+                FieldDef::new(
+                    "field_publisher",
+                    "publisher",
+                    "Publisher",
+                    FieldKindDef::Text,
+                ),
                 FieldDef::new(
                     "field_format",
                     "format",
@@ -73,12 +85,16 @@ async fn get_fields_gives_every_field_the_post_has_a_value_for() {
     register(&registry, "rs_methods");
     let draft = create_auto_draft(db, "rs_methods", author).await.unwrap();
 
-    assert!(update_field(db, &registry, draft.id, "publisher", json!("Penguin"))
-        .await
-        .unwrap());
-    assert!(update_field(db, &registry, draft.id, "shelf", json!("paperback"))
-        .await
-        .unwrap());
+    assert!(
+        update_field(db, &registry, draft.id, "publisher", json!("Penguin"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        update_field(db, &registry, draft.id, "shelf", json!("paperback"))
+            .await
+            .unwrap()
+    );
 
     let all = get_fields(db, &registry, draft.id, FieldOptions::default())
         .await
@@ -89,7 +105,10 @@ async fn get_fields_gives_every_field_the_post_has_a_value_for() {
         Some(&json!("Paperback")),
         "formatted, as get_field does"
     );
-    assert!(!all.contains_key("format"), "no value, no reference: {all:?}");
+    assert!(
+        !all.contains_key("format"),
+        "no value, no reference: {all:?}"
+    );
     assert!(!all.contains_key("chapters"), "{all:?}");
 }
 
@@ -151,10 +170,16 @@ async fn rows_are_numbered_from_one_and_read_by_sub_field() {
     assert_eq!(rows.rows()[0].get_sub_field("pages"), Some(&json!(10)));
 
     assert!(
-        get_rows(db, &registry, draft.id, "publisher", FieldOptions::default())
-            .await
-            .unwrap()
-            .is_none(),
+        get_rows(
+            db,
+            &registry,
+            draft.id,
+            "publisher",
+            FieldOptions::default()
+        )
+        .await
+        .unwrap()
+        .is_none(),
         "have_rows on a field that is not a repeater has no rows"
     );
 }
@@ -179,20 +204,45 @@ async fn add_update_and_delete_rows_use_acf_row_numbers() {
     .unwrap();
 
     assert_eq!(
-        add_row(db, &registry, draft.id, "chapters", json!({"title": "Three", "pages": 3}))
-            .await
-            .unwrap(),
+        add_row(
+            db,
+            &registry,
+            draft.id,
+            "chapters",
+            json!({"title": "Three", "pages": 3})
+        )
+        .await
+        .unwrap(),
         Some(3),
         "add_row gives the new count"
     );
     assert!(
-        update_row(db, &registry, draft.id, "chapters", 1, json!({"title": "Uno", "pages": 11}))
+        update_row(
+            db,
+            &registry,
+            draft.id,
+            "chapters",
+            1,
+            json!({"title": "Uno", "pages": 11})
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        delete_row(db, &registry, draft.id, "chapters", 2)
             .await
             .unwrap()
     );
-    assert!(delete_row(db, &registry, draft.id, "chapters", 2).await.unwrap());
-    assert!(!delete_row(db, &registry, draft.id, "chapters", 9).await.unwrap());
-    assert!(!delete_row(db, &registry, draft.id, "chapters", 0).await.unwrap());
+    assert!(
+        !delete_row(db, &registry, draft.id, "chapters", 9)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !delete_row(db, &registry, draft.id, "chapters", 0)
+            .await
+            .unwrap()
+    );
 
     let titles: Vec<Value> = get_field::<Value>(db, &registry, draft.id, "chapters")
         .await
@@ -205,7 +255,9 @@ async fn add_update_and_delete_rows_use_acf_row_numbers() {
         .collect();
     assert_eq!(titles, vec![json!("Uno"), json!("Three")]);
     assert_eq!(
-        add_row(db, &registry, draft.id, "publisher", json!({})).await.unwrap(),
+        add_row(db, &registry, draft.id, "publisher", json!({}))
+            .await
+            .unwrap(),
         None,
         "a field that is not a repeater takes no rows"
     );

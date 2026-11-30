@@ -34,7 +34,6 @@ pub use manifest::{
     MANIFEST_FILE, MAX_AREA_ID, MAX_MANIFEST_BYTES, MAX_TEMPLATE_NAME, Manifest, MenuLocation,
     PageTemplate, Sidebar, Support, ThemeImageSize,
 };
-pub(crate) use menus::{auto_add_page_in, safe_url};
 pub use menus::{
     MAX_MENU_DEPTH, MAX_MENU_ITEMS, MenuError, MenuItemInput, MenuItemObject, MenuLocationChanges,
     NAV_MENU_ITEM, NAV_MENU_LOCATIONS, NAV_MENU_OPTIONS, NavMenu, NavMenuItem, NewMenuItem,
@@ -42,6 +41,7 @@ pub use menus::{
     menu_items, menu_locations, nav_menu, rename_nav_menu, save_menu_items, save_nav_menu,
     save_nav_menu_with, set_menu_location, theme_menus, theme_mods_option,
 };
+pub(crate) use menus::{auto_add_page_in, safe_url};
 pub use request::PageRequest;
 pub use widgets::{
     INACTIVE_AREA, MAX_RECENT_POSTS, RESERVED_AREAS, SIDEBARS_WIDGETS, SidebarView, WIDGET_TYPES,

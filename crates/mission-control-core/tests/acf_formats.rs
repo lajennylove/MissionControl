@@ -471,7 +471,9 @@ async fn an_image_array_carries_filesize_sizes_author_and_link_as_acf_does() {
     .await
     .unwrap();
     let draft = create_auto_draft(db, "rs_fmt", author).await.unwrap();
-    set_post_meta(db, draft.id, "guide", &json!(picture.id)).await.unwrap();
+    set_post_meta(db, draft.id, "guide", &json!(picture.id))
+        .await
+        .unwrap();
 
     let array = get_field::<Value>(db, &registry, draft.id, "guide")
         .await
@@ -488,8 +490,16 @@ async fn an_image_array_carries_filesize_sizes_author_and_link_as_acf_does() {
     );
     assert_eq!(array["sizes"]["thumbnail"]["width"], json!(150));
     assert_eq!(array["sizes"]["thumbnail"]["height"], json!(150));
-    assert_eq!(array["sizes"]["thumbnail"]["orientation"], json!("landscape"));
-    assert!(array["sizes"]["thumbnail"]["url"].as_str().unwrap().ends_with("2026/11/rocket-150x150.jpg"));
+    assert_eq!(
+        array["sizes"]["thumbnail"]["orientation"],
+        json!("landscape")
+    );
+    assert!(
+        array["sizes"]["thumbnail"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("2026/11/rocket-150x150.jpg")
+    );
     assert_eq!(array["sizes"]["full"]["width"], json!(800));
 }
 

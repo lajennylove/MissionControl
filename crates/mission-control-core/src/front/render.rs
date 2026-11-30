@@ -73,12 +73,12 @@ use propel_runtime::{AssetSource, Assets, RenderError, render_with_assets};
 use serde::Serialize;
 
 use super::feed;
-use super::post_fields::{self, FieldGroupView};
 use super::helpers::{
     HeadArgs, PageInfo, TemplateRedirect, TitleParts, mc_body_class, mc_body_open,
     mc_document_title, mc_footer, mc_get_title_rss, mc_head, mc_post_class, mc_the_content,
     mc_the_excerpt, mc_the_title, mc_title_rss,
 };
+use super::post_fields::{self, FieldGroupView};
 use super::route::{option, text};
 use super::{
     Archive, ArchiveRules, MainQuery, Query, Resolved, author_link, canonical_slash, post_links,

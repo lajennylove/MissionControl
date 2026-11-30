@@ -7,8 +7,8 @@
 //! [`resource`] makes each post type's admin screens: an Ignite runtime resource.
 
 pub mod clones;
-pub mod conditions;
 pub mod code;
+pub mod conditions;
 pub mod definition;
 pub(crate) mod field_format;
 pub mod field_methods;

@@ -21,9 +21,9 @@ use mission_control_core::rest::RestRoutes;
 use mission_control_core::rest::meta_routes::MetaRoutesController;
 use mission_control_core::theme::PageTemplate;
 use mission_control_core::types::{
-    FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule, MAX_OPTIONS, Origin,
-    PostTypeDef, PostTypeResources, Registry, Support, TaxonomyDef, builtin_post_types,
-    FieldOptions, create_auto_draft, get_field, get_field_with, post_type_resource,
+    FieldDef, FieldGroupDef, FieldOptions, LocationOperator, LocationParam, LocationRule,
+    MAX_OPTIONS, Origin, PostTypeDef, PostTypeResources, Registry, Support, TaxonomyDef,
+    builtin_post_types, create_auto_draft, get_field, get_field_with, post_type_resource,
     post_type_resource_with_templates,
 };
 use mission_control_core::users::{ADMINISTRATOR, IgniteUserRoles, UserCaps, UserRoles, has_cap};

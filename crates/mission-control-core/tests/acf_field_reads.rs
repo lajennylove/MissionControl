@@ -35,21 +35,46 @@ fn with_format(mut field: FieldDef, format: &str) -> FieldDef {
 /// A group on `slug` with one field of each formatted kind.
 fn register_fields(registry: &Registry, slug: &str) {
     let fields = vec![
-        FieldDef::new("field_format", "format", "Format", FieldKindDef::Select(choices())),
+        FieldDef::new(
+            "field_format",
+            "format",
+            "Format",
+            FieldKindDef::Select(choices()),
+        ),
         with_format(
-            FieldDef::new("field_shelf", "shelf", "Shelf", FieldKindDef::Select(choices())),
+            FieldDef::new(
+                "field_shelf",
+                "shelf",
+                "Shelf",
+                FieldKindDef::Select(choices()),
+            ),
             "label",
         ),
         with_format(
-            FieldDef::new("field_pack", "pack", "Pack", FieldKindDef::Select(choices())),
+            FieldDef::new(
+                "field_pack",
+                "pack",
+                "Pack",
+                FieldKindDef::Select(choices()),
+            ),
             "array",
         ),
-        FieldDef::new("field_published", "published", "Published", FieldKindDef::Date),
+        FieldDef::new(
+            "field_published",
+            "published",
+            "Published",
+            FieldKindDef::Date,
+        ),
         with_format(
             FieldDef::new("field_opens", "opens", "Opens", FieldKindDef::Date),
             "Y-m-d",
         ),
-        FieldDef::new("field_in_stock", "in_stock", "In stock", FieldKindDef::Checkbox),
+        FieldDef::new(
+            "field_in_stock",
+            "in_stock",
+            "In stock",
+            FieldKindDef::Checkbox,
+        ),
         FieldDef::new(
             "field_features",
             "features",
@@ -67,9 +92,7 @@ fn register_fields(registry: &Registry, slug: &str) {
         ),
         {
             let mut notes = FieldDef::new("field_notes", "notes", "Notes", FieldKindDef::Textarea);
-            notes
-                .settings
-                .insert("new_lines".to_owned(), json!("br"));
+            notes.settings.insert("new_lines".to_owned(), json!("br"));
             notes
         },
     ];
