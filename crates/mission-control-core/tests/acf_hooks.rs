@@ -223,3 +223,72 @@ async fn the_filter_arguments_name_the_field_and_its_location() {
     assert_eq!(key, "field_motto");
     assert_eq!(location, draft.id.to_string());
 }
+
+/// Gap 3: `mc_acf_update_value` runs for each sub-field value of a row that `add_row` and
+/// `update_row` write (ACF's `acf/update_value` runs for each sub-field's value there), with the
+/// sub-field's name, key and the post's location.
+#[tokio::test]
+async fn the_update_filter_runs_for_each_sub_value_of_add_row_and_update_row() {
+    use mission_control_core::types::{add_row, get_rows, update_row};
+
+    let test = database().await;
+    let db = test.db();
+    let author = setup(db).await;
+    let hooks = Arc::new(Hooks::new());
+    hooks.mc_add_filter_as::<Value, FieldFilterArgs, _, _>(
+        Owner::Core,
+        MC_ACF_UPDATE_VALUE,
+        |value, args| async move {
+            if args.name == "tag" {
+                json!(value.as_str().unwrap_or_default().to_uppercase())
+            } else {
+                value
+            }
+        },
+        10,
+    );
+    let registry = Registry::default().with_hooks(Arc::clone(&hooks));
+    registry.register(post_type("rs_rows")).unwrap();
+    registry
+        .register(FieldGroupDef {
+            origin: Origin::Code,
+            fields: vec![
+                FieldDef::new(
+                    "field_tags",
+                    "tags",
+                    "Tags",
+                    FieldKindDef::Repeater(Vec::new()),
+                )
+                .with_sub_fields(vec![FieldDef::new(
+                    "field_tag",
+                    "tag",
+                    "Tag",
+                    FieldKindDef::Text,
+                )]),
+            ],
+            location: vec![vec![LocationRule {
+                param: LocationParam::PostType,
+                operator: LocationOperator::Is,
+                value: "rs_rows".into(),
+            }]],
+            ..FieldGroupDef::new("group_rows", "Rows")
+        })
+        .unwrap();
+    let post = create_auto_draft(db, "rs_rows", author).await.unwrap();
+
+    add_row(db, &registry, post.id, "tags", json!({"tag": "go"}))
+        .await
+        .unwrap();
+    assert!(
+        update_row(db, &registry, post.id, "tags", 1, json!({"tag": "stop"}))
+            .await
+            .unwrap()
+    );
+
+    let rows = get_rows(db, &registry, post.id, "tags", FieldOptions::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.rows()[0].get_sub_field("tag"), Some(&json!("STOP")));
+}
