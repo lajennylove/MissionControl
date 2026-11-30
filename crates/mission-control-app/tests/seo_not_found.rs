@@ -6,12 +6,14 @@
 mod admin_support;
 mod seo_support;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use admin_support::{choose_theme, get as admin_get, post, run, sidebar, sign_in, token, user};
-use ignite_panel::RecordingMailer;
 use mission_control::AppOptions;
 use mission_control_core::content::set_option;
+use mission_control_core::hooks::{Hooks, Owner};
+use mission_control_core::mail::{MAIL_TRANSPORT, MailMessage, MailTransport};
 use mission_control_core::seo::not_found::{self, OPTION};
 use mission_control_core::seo::redirects;
 use rocket::http::Status;
@@ -123,20 +125,35 @@ async fn the_automatic_redirect_catches_every_404() {
     assert_eq!(not_found::all(site.db()).await.unwrap().len(), 2);
 }
 
+/// A fake mail transport: it keeps each message it is given and answers with an id, as a mail
+/// plugin does. Returns what it kept.
+fn recording_transport(client: &Client) -> Arc<Mutex<Vec<MailMessage>>> {
+    let hooks = Arc::clone(client.rocket().state::<Arc<Hooks>>().expect("hooks are managed"));
+    let sent: Arc<Mutex<Vec<MailMessage>>> = Arc::default();
+    let seen = Arc::clone(&sent);
+    hooks.add_filter(
+        MAIL_TRANSPORT,
+        10,
+        Owner::Core,
+        move |mut transport: MailTransport| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(transport.message.clone());
+            transport.id = Some(format!("fake-{}", seen.len()));
+            transport
+        },
+    );
+    sent
+}
+
 #[rocket::async_test]
-async fn a_new_404_is_emailed_through_the_mailer_at_most_once_in_a_while() {
+async fn a_new_404_is_emailed_through_the_mail_transport_at_most_once_in_a_while() {
     let site = Site::new().await;
-    let mailer = RecordingMailer::new();
-    let client = site
-        .client_with(AppOptions {
-            mailer: Some(std::sync::Arc::new(mailer.clone())),
-            ..AppOptions::default()
-        })
-        .await;
+    let client = site.client_with(AppOptions::default()).await;
+    let sent = recording_transport(&client);
     // Off by default.
     get(&client, "/quiet/").await;
     tokio_sleep().await;
-    assert!(mailer.sent().is_empty());
+    assert!(sent.lock().unwrap().is_empty());
     set_option(
         site.db(),
         OPTION,
@@ -146,20 +163,21 @@ async fn a_new_404_is_emailed_through_the_mailer_at_most_once_in_a_while() {
     .unwrap();
     get(&client, "/loud/").await;
     for _ in 0..40 {
-        if !mailer.sent().is_empty() {
+        if !sent.lock().unwrap().is_empty() {
             break;
         }
         tokio_sleep().await;
     }
-    let sent = mailer.sent();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].to, "owner@example.test");
-    assert!(sent[0].subject.contains("Test Site") && sent[0].subject.contains("/loud/"));
-    assert!(sent[0].text.contains("https://example.test/loud/"));
+    let mails = sent.lock().unwrap().clone();
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert_eq!(mails[0].to, ["owner@example.test"]);
+    assert!(mails[0].subject.contains("Test Site") && mails[0].subject.contains("/loud/"));
+    let text = mails[0].text.clone().unwrap_or_default();
+    assert!(text.contains("https://example.test/loud/"), "{text}");
     // A second new address within the interval is logged, not emailed.
     get(&client, "/louder/").await;
     tokio_sleep().await;
-    assert_eq!(mailer.sent().len(), 1);
+    assert_eq!(sent.lock().unwrap().len(), 1);
     assert_eq!(not_found::all(site.db()).await.unwrap().len(), 3);
 }
 
