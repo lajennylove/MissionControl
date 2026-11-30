@@ -103,6 +103,28 @@ impl<'r> Responder<'r, 'static> for Page {
     }
 }
 
+/// The visitor's `Referer` and `User-Agent` headers, for the hooks (empty when a request has none).
+struct VisitorHeaders(mission_control_core::front::Visitor);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for VisitorHeaders {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        let header = |name: &str| {
+            request
+                .headers()
+                .get_one(name)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Outcome::Success(Self(mission_control_core::front::Visitor {
+            referrer: header("Referer"),
+            user_agent: header("User-Agent"),
+        }))
+    }
+}
+
 /// Any path: resolved as WordPress resolves a URL, and rendered with the theme's template.
 /// HEAD requests are answered by this route too, without the body.
 #[rocket::get("/<_..>")]
@@ -112,6 +134,7 @@ async fn front(
     db: &State<Arc<Database>>,
     preview: Preview,
     theme_preview: ThemePreview,
+    visitor: VisitorHeaders,
 ) -> Result<Page, Status> {
     let path = origin.path().as_str();
     let query = origin.query().map_or("", |query| query.as_str());
@@ -126,7 +149,7 @@ async fn front(
         .map_or(frontend.inner().as_ref(), |(front, _)| front);
     let answer = match preview {
         Some(id) => front.respond_preview(path, query, id).await,
-        None => front.respond(path, query).await,
+        None => front.respond_visitor(path, query, visitor.0).await,
     };
     match answer {
         Ok(mut response) => {

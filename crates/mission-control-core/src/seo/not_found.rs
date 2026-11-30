@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::redirects::{self, NewRedirect};
 use crate::content::{MetaError, get_option, set_option};
-use crate::front::TemplateRedirect;
+use crate::front::{TemplateRedirect, Visitor};
 use crate::hooks::names::MC_TEMPLATE_REDIRECT;
 use crate::hooks::{Hooks, Owner};
 
@@ -221,14 +221,30 @@ pub struct NotFound {
     pub first_seen_at: NaiveDateTime,
     /// The last request (UTC).
     pub last_seen_at: NaiveDateTime,
+    /// The `Referer` of the last request (empty when it had none).
+    pub referrer: String,
+    /// The `User-Agent` of the last request (empty when it had none).
+    pub user_agent: String,
 }
 
-type Row = (i64, String, i64, String, NaiveDateTime, NaiveDateTime);
+/// One logged address as a row: id, url, hits, redirect target, first and last request, the last
+/// referrer and the last user agent.
+type Row = (
+    i64,
+    String,
+    i64,
+    String,
+    NaiveDateTime,
+    NaiveDateTime,
+    String,
+    String,
+);
 
-const COLUMNS: &str = "id, url, hits, redirect_to, first_seen_at, last_seen_at";
+const COLUMNS: &str = "id, url, hits, redirect_to, first_seen_at, last_seen_at, last_referrer, \
+     last_user_agent";
 
 fn of(row: Row) -> NotFound {
-    let (id, url, hits, redirect_to, first_seen_at, last_seen_at) = row;
+    let (id, url, hits, redirect_to, first_seen_at, last_seen_at, referrer, user_agent) = row;
     NotFound {
         id,
         url,
@@ -236,6 +252,8 @@ fn of(row: Row) -> NotFound {
         redirect_to,
         first_seen_at,
         last_seen_at,
+        referrer,
+        user_agent,
     }
 }
 
@@ -256,13 +274,32 @@ fn hash(url: &str) -> String {
 /// # Errors
 ///
 /// Fails with the database's error.
-pub async fn record(db: &Database, url: &str, max_logs: i64) -> Result<bool, Error> {
+pub async fn record(
+    db: &Database,
+    url: &str,
+    visitor: &Visitor,
+    max_logs: i64,
+) -> Result<bool, Error> {
     let url: String = url.chars().take(2000).collect();
     let key = hash(&url);
+    let referrer: String = visitor.referrer.chars().take(2000).collect();
+    let agent: String = visitor.user_agent.chars().take(255).collect();
+    // A visit without a header keeps the one the last visit brought.
+    let mut sets = String::from("hits = hits + 1, last_seen_at = ?");
+    let mut params: Vec<Value> = vec![now()];
+    if !referrer.is_empty() {
+        sets.push_str(", last_referrer = ?");
+        params.push(referrer.clone().into());
+    }
+    if !agent.is_empty() {
+        sets.push_str(", last_user_agent = ?");
+        params.push(agent.clone().into());
+    }
+    params.push(key.clone().into());
     let touched = raw::execute(
         db,
-        "UPDATE not_found_logs SET hits = hits + 1, last_seen_at = ? WHERE url_hash = ?",
-        &[now(), key.clone().into()],
+        &format!("UPDATE not_found_logs SET {sets} WHERE url_hash = ?"),
+        &params,
     )
     .await?;
     if touched > 0 {
@@ -271,8 +308,15 @@ pub async fn record(db: &Database, url: &str, max_logs: i64) -> Result<bool, Err
     raw::execute(
         db,
         "INSERT INTO not_found_logs (url, url_hash, hits, redirect_to, first_seen_at, \
-         last_seen_at) VALUES (?, ?, 1, '', ?, ?)",
-        &[url.into(), key.into(), now(), now()],
+         last_seen_at, last_referrer, last_user_agent) VALUES (?, ?, 1, '', ?, ?, ?, ?)",
+        &[
+            url.into(),
+            key.into(),
+            now(),
+            now(),
+            referrer.into(),
+            agent.into(),
+        ],
     )
     .await?;
     prune(db, max_logs).await?;
@@ -528,7 +572,7 @@ pub fn register(hooks: &Hooks, db: Arc<Database>, notifier: Option<Arc<dyn Notif
                     format!("{}?{}", args.page.path, args.page.query)
                 };
                 if settings.log {
-                    match record(&db, &url, settings.max_logs).await {
+                    match record(&db, &url, &args.page.visitor, settings.max_logs).await {
                         Ok(true) if settings.notify => {
                             if let Some(notifier) = notifier.clone() {
                                 let db = Arc::clone(&db);
