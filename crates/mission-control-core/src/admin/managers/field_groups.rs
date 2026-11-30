@@ -144,6 +144,38 @@ const APPEARANCE_CHOICES: &[(&str, &str)] = &[
 
 /// ACF's type-specific settings the editor shows, each only for the types that have it (ACF's
 /// own settings screen). A checkbox is a boolean; a select stores its value; the rest are text.
+/// ACF's return formats, one select per group of types: the values each returns (ACF's
+/// `return_format` choices). The stored setting is `return_format` for each.
+const RETURN_LIST: &[(&str, &str)] = &[
+    ("value", "Value"),
+    ("label", "Label"),
+    ("array", "Both (Array)"),
+];
+const RETURN_ATTACHMENT: &[(&str, &str)] = &[("array", "Array"), ("url", "URL"), ("id", "ID")];
+const RETURN_LINK: &[(&str, &str)] = &[("array", "Link Array"), ("url", "Link URL")];
+const RETURN_POST: &[(&str, &str)] = &[("object", "Post Object"), ("id", "Post ID")];
+const RETURN_TAXONOMY: &[(&str, &str)] = &[("id", "Term ID"), ("object", "Term Object")];
+const RETURN_USER: &[(&str, &str)] = &[("array", "User Array"), ("id", "User ID")];
+const RETURN_DATE: &[(&str, &str)] = &[
+    ("Ymd", "20260131"),
+    ("d/m/Y", "31/01/2026"),
+    ("m/d/Y", "01/31/2026"),
+    ("F j, Y", "January 31, 2026"),
+    ("Y-m-d", "2026-01-31"),
+    ("j F Y", "31 January 2026"),
+];
+const RETURN_DATE_TIME: &[(&str, &str)] = &[
+    ("Y-m-d H:i:s", "2026-01-31 14:30:00"),
+    ("d/m/Y g:i a", "31/01/2026 2:30 pm"),
+    ("m/d/Y g:i a", "01/31/2026 2:30 pm"),
+    ("F j, Y g:i a", "January 31, 2026 2:30 pm"),
+];
+const RETURN_TIME: &[(&str, &str)] = &[
+    ("H:i:s", "14:30:00"),
+    ("H:i", "14:30"),
+    ("g:i a", "2:30 pm"),
+];
+
 const SETTINGS: &[Setting] = &[
     Setting {
         field: "min",
@@ -329,28 +361,67 @@ const SETTINGS: &[Setting] = &[
         types: &["color_picker"],
     },
     Setting {
-        field: "return_format",
+        field: "return_format_list",
         key: "return_format",
         label: "Return Format",
-        control: Control::Text,
-        types: &[
-            "select",
-            "checkbox",
-            "radio",
-            "button_group",
-            "date_picker",
-            "date_time_picker",
-            "time_picker",
-            "color_picker",
-            "link",
-            "image",
-            "file",
-            "gallery",
-            "post_object",
-            "relationship",
-            "taxonomy",
-            "user",
-        ],
+        control: Control::Select(RETURN_LIST),
+        types: &["select", "checkbox", "radio", "button_group"],
+    },
+    Setting {
+        field: "return_format_attachment",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_ATTACHMENT),
+        types: &["image", "file", "gallery"],
+    },
+    Setting {
+        field: "return_format_link",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_LINK),
+        types: &["link"],
+    },
+    Setting {
+        field: "return_format_post",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_POST),
+        types: &["post_object", "relationship"],
+    },
+    Setting {
+        field: "return_format_taxonomy",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_TAXONOMY),
+        types: &["taxonomy"],
+    },
+    Setting {
+        field: "return_format_user",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_USER),
+        types: &["user"],
+    },
+    Setting {
+        field: "return_format_date",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_DATE),
+        types: &["date_picker"],
+    },
+    Setting {
+        field: "return_format_date_time",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_DATE_TIME),
+        types: &["date_time_picker"],
+    },
+    Setting {
+        field: "return_format_time",
+        key: "return_format",
+        label: "Return Format",
+        control: Control::Select(RETURN_TIME),
+        types: &["time_picker"],
     },
     Setting {
         field: "width",
@@ -648,6 +719,15 @@ fn types_at(depth: usize) -> Vec<(&'static str, &'static str)> {
         .copied()
         .filter(|(value, _)| depth < MAX_FIELD_DEPTH || !CONTAINER_TYPES.contains(value))
         .collect()
+}
+
+/// The setting that holds a return format for `acf_type`, if its type has one (ACF's
+/// `return_format`, offered as a select of the formats the type returns).
+#[cfg(test)]
+fn return_format_setting(acf_type: &str) -> Option<&'static Setting> {
+    SETTINGS
+        .iter()
+        .find(|s| s.key == "return_format" && s.types.contains(&acf_type))
 }
 
 /// The settings a field of ACF type `acf_type` shows, by the editor's field name (the tests read
@@ -1567,13 +1647,18 @@ fn field_at(
         }
     }
     for setting in SETTINGS {
-        // A setting the row does not send (its type does not show it) keeps its stored value.
-        if !row.contains_key(setting.field) {
+        // The row names a setting by its editor field, or by its ACF key for an import (ACF's
+        // `return_format` is one of several editor fields). A setting the row does not send (its
+        // type does not show it) keeps its stored value.
+        let Some(source) = [setting.field, setting.key]
+            .into_iter()
+            .find(|name| row.contains_key(*name))
+        else {
             continue;
-        }
+        };
         match setting.control {
             Control::Checkbox => {
-                if matches!(row.get(setting.field), Some(Value::Bool(true))) {
+                if matches!(row.get(source), Some(Value::Bool(true))) {
                     field
                         .settings
                         .insert(setting.key.to_owned(), Value::Bool(true));
@@ -1581,7 +1666,7 @@ fn field_at(
                     field.settings.remove(setting.key);
                 }
             }
-            Control::Text | Control::Select(_) => match get(setting.field) {
+            Control::Text | Control::Select(_) => match get(source) {
                 text if text.is_empty() => {
                     field.settings.remove(setting.key);
                 }
@@ -1948,6 +2033,38 @@ mod tests {
         assert_eq!(field.settings["max"], "9");
         let unknown = json!({"label": "X", "name": "x", "type": "not_an_acf_type"});
         assert!(field_of(unknown.as_object().unwrap(), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn the_return_format_is_a_select_of_the_options_acf_offers_for_each_type() {
+        // ACF's return formats: a select of the values its type returns, not free text (gap 7).
+        let cases: [(&str, &[&str]); 9] = [
+            ("select", &["value", "label", "array"]),
+            ("image", &["array", "url", "id"]),
+            ("file", &["array", "url", "id"]),
+            ("gallery", &["array", "url", "id"]),
+            ("link", &["array", "url"]),
+            ("post_object", &["object", "id"]),
+            ("relationship", &["object", "id"]),
+            ("taxonomy", &["id", "object"]),
+            ("user", &["array", "id"]),
+        ];
+        for (acf_type, values) in cases {
+            let setting = return_format_setting(acf_type)
+                .unwrap_or_else(|| panic!("{acf_type} has a return format"));
+            assert_eq!(setting.key, "return_format", "{acf_type}");
+            let Control::Select(choices) = setting.control else {
+                panic!("{acf_type}'s return format is not a select");
+            };
+            let got: Vec<&str> = choices.iter().map(|(value, _)| *value).collect();
+            assert_eq!(got, values, "{acf_type}");
+        }
+        // A date picker offers ACF's date formats, and a text field has no return format.
+        let Control::Select(dates) = return_format_setting("date_picker").unwrap().control else {
+            panic!("the date picker's return format is not a select");
+        };
+        assert!(dates.iter().any(|(value, _)| *value == "Y-m-d"));
+        assert!(return_format_setting("text").is_none());
     }
 
     #[test]
