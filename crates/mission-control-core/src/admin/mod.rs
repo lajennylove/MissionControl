@@ -17,6 +17,7 @@ pub mod managers;
 pub mod media;
 pub mod menus;
 pub mod navigation;
+pub mod options_pages;
 pub mod post_tools;
 pub mod posts;
 pub mod seo;

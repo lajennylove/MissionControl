@@ -23,9 +23,9 @@ pub use definition::{
     CapabilityType, DefinitionError, FieldDef, FieldGroupDef, FieldKindDef, HasArchive,
     HideOnScreen, LayoutDef, LocationOperator, LocationParam, LocationRule, MAX_CHOICES,
     MAX_FIELD_DEPTH, MAX_FIELDS, MAX_ICON_LEN, MAX_JSON_BYTES, MAX_KEY_LEN, MAX_LAYOUTS,
-    MAX_LIST_ITEMS, MAX_LOCATION_RULES, MAX_TEXT_LEN, Origin, Position, PostTypeCapabilities,
-    PostTypeDef, PostTypeLabels, Rewrite, RewriteRules, ShowInMenu, Support, TaxonomyCapabilities,
-    TaxonomyDef, TaxonomyLabels,
+    MAX_LIST_ITEMS, MAX_LOCATION_RULES, MAX_TEXT_LEN, OptionsPageDef, Origin, Position,
+    PostTypeCapabilities, PostTypeDef, PostTypeLabels, Rewrite, RewriteRules, ShowInMenu, Support,
+    TaxonomyCapabilities, TaxonomyDef, TaxonomyLabels,
 };
 pub use field_methods::{
     FieldObject, FieldRow, FieldRows, add_row, delete_row, get_field_object, get_fields, get_rows,

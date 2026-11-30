@@ -38,7 +38,9 @@ fn an_options_page_cannot_be_made_in_the_admin() {
 
 #[test]
 fn a_group_located_on_the_page_matches_the_page_screen() {
-    use mission_control_core::types::{FieldGroupDef, LocationOperator, LocationParam, LocationRule};
+    use mission_control_core::types::{
+        FieldGroupDef, LocationOperator, LocationParam, LocationRule,
+    };
     let registry = Registry::default();
     registry
         .register(OptionsPageDef {
@@ -59,6 +61,10 @@ fn a_group_located_on_the_page_matches_the_page_screen() {
         .unwrap();
     let groups = registry.groups_for(&ScreenContext::options_page("site-settings"));
     assert_eq!(groups.len(), 1);
-    assert!(registry.groups_for(&ScreenContext::options_page("other")).is_empty());
+    assert!(
+        registry
+            .groups_for(&ScreenContext::options_page("other"))
+            .is_empty()
+    );
     let _ = Definition::from(OptionsPageDef::new("x", "X"));
 }
