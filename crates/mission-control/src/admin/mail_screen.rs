@@ -285,9 +285,13 @@ const WP_STYLE: &str = "<style>\
     .mc-mail .mc-mail-section h3 { color: #1d2327; font-size: 1.1em; margin: 1.5em 0 0.3em; }\
     .mc-mail .form-table { margin-top: 0.5em; }\
     .mc-mail .form-table th { width: 200px; }\
+    .mc-mail .form-table td { padding: 10px; vertical-align: top; }\
+    .mc-mail .form-table th { padding: 10px; vertical-align: top; text-align: left; }\
+    .mc-mail input:not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"submit\"]):not([type=\"hidden\"]), .mc-mail select { box-sizing: border-box; height: 32px; min-height: 32px; margin: 0; padding: 0 8px; font-size: 14px; line-height: 2; }\
     .mc-mail .mc-mail-card { background: #fff; border: 1px solid #c3c4c7; border-radius: 4px; padding: 0.25em 1.25em 1em; margin: 0 0 16px; }\
     .mc-mail .mc-mail-card h3 { color: #1d2327; font-size: 1.1em; margin: 0.9em 0 0.2em; }\
     .mc-mail p.submit { margin: 16px 0 0; padding: 0; }\
+    body.wp-admin .mc-mail .button, body.wp-admin .mc-mail a.button, body.wp-admin .mc-mail button { margin-top: 8px; margin-bottom: 8px; }\
     </style>";
 
 impl Look {

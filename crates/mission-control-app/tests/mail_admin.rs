@@ -705,3 +705,60 @@ fn the_test_email_section_is_a_card_and_its_buttons_have_a_gap_above() {
         }
     });
 }
+
+#[test]
+fn the_mail_page_fields_share_one_height_and_spacing_in_wordpress() {
+    run("mail_fields", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        choose_theme(&client, "wordpress").await;
+        let (status, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(status, Status::Ok);
+        let css = html.split("<style>").skip(1).collect::<Vec<_>>().join("");
+        // One rule gives every text input, password box and select the same height and font.
+        let at = css
+            .find(".mc-mail input:not([type=\"checkbox\"])")
+            .unwrap_or_else(|| panic!("no shared field rule"));
+        let rule = &css[at..at + css[at..].find('}').unwrap()];
+        assert!(rule.contains("select"), "the rule covers the selects: {rule}");
+        assert!(rule.contains("height: 32px"), "one height: {rule}");
+        assert!(rule.contains("font-size: 14px"), "one font size: {rule}");
+        assert!(rule.contains("box-sizing: border-box"), "{rule}");
+        // The rows of every card have the same gap: one rule for the label and the field.
+        let row = css
+            .find(".mc-mail .form-table td")
+            .unwrap_or_else(|| panic!("no row rule"));
+        let row_rule = &css[row..row + css[row..].find('}').unwrap()];
+        assert!(row_rule.contains("padding: 10px"), "one row gap: {row_rule}");
+        // No field carries an inline height of its own.
+        assert!(!html.contains("style=\"height"), "an inline height");
+    });
+}
+
+#[test]
+fn every_mail_page_button_has_a_gap_above_and_below_in_wordpress() {
+    run("mail_buttons", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        choose_theme(&client, "wordpress").await;
+        let (status, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(status, Status::Ok);
+        // The buttons on the page: Save, the test email, and the connect buttons.
+        for label in [
+            "Save the mail settings",
+            "Send the test email",
+            "Connect Gmail",
+            "Connect Outlook",
+        ] {
+            assert!(html.contains(label), "the {label} button is on the page");
+        }
+        // One rule gives every button a gap above and below, so no text touches it.
+        let css = html.split("<style>").skip(1).collect::<Vec<_>>().join("");
+        let at = css
+            .find("body.wp-admin .mc-mail .button, body.wp-admin .mc-mail a.button, body.wp-admin .mc-mail button {")
+            .unwrap_or_else(|| panic!("no button rule"));
+        let rule = &css[at..at + css[at..].find('}').unwrap()];
+        assert!(rule.contains("margin-top: 8px"), "a gap above: {rule}");
+        assert!(rule.contains("margin-bottom: 8px"), "a gap below: {rule}");
+    });
+}
