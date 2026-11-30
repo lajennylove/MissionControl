@@ -948,7 +948,7 @@ mod tests {
             "{}",
             field.key
         );
-        let bad = json!({"label": "X", "name": "x", "type": "gallery"});
+        let bad = json!({"label": "X", "name": "x", "type": "not_an_acf_type"});
         assert!(field_of(bad.as_object().unwrap(), &HashMap::new()).is_err());
     }
 
@@ -999,6 +999,111 @@ mod tests {
         });
         let refused = field_of(stray.as_object().unwrap(), &HashMap::new()).unwrap_err();
         assert!(refused.contains("only for a Repeater"), "{refused}");
+    }
+
+    #[test]
+    fn the_editor_offers_the_acf_types_the_kinds_can_store() {
+        for expected in [
+            ("range", "Range"),
+            ("button_group", "Button Group"),
+            ("oembed", "oEmbed"),
+            ("time_picker", "Time Picker"),
+            ("page_link", "Page Link"),
+            ("google_map", "Google Map"),
+            ("icon_picker", "Icon Picker"),
+            ("gallery", "Gallery"),
+        ] {
+            assert!(PHASE_ONE_TYPES.contains(&expected), "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn a_range_row_is_a_number_that_keeps_its_min_max_and_step() {
+        let row = json!({"label": "Stars", "name": "stars", "type": "range",
+            "min": "0", "max": "5", "step": "1"});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::Number);
+        assert_eq!(field.settings["min"], "0");
+        assert_eq!(field.settings["max"], "5");
+        assert_eq!(field.settings["step"], "1");
+        assert_eq!(acf_type(&field), "range", "the type reads back as ACF's");
+        let shown = field_row_of(&field);
+        assert_eq!(shown["type"], "range");
+        assert_eq!(shown["min"], "0");
+        assert_eq!(shown["step"], "1");
+    }
+
+    #[test]
+    fn a_page_link_row_is_a_post_object_with_its_post_type_and_multiple() {
+        let row = json!({"label": "Related", "name": "related", "type": "page_link",
+            "post_type": "book", "multiple": true});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::PostObject);
+        assert_eq!(field.settings["post_type"], "book");
+        assert_eq!(field.settings["multiple"], true);
+        assert_eq!(acf_type(&field), "page_link");
+        let off = json!({"label": "Related", "name": "related", "type": "page_link"});
+        let field = field_of(off.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert!(!field.settings.contains_key("multiple"), "an unchecked box is not kept");
+    }
+
+    #[test]
+    fn a_button_group_row_is_a_radio_with_its_choices() {
+        let row = json!({"label": "Size", "name": "size", "type": "button_group",
+            "choices": "s : Small\nl : Large"});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(
+            field.kind,
+            FieldKindDef::Radio(vec![
+                ("s".to_owned(), "Small".to_owned()),
+                ("l".to_owned(), "Large".to_owned()),
+            ])
+        );
+        assert_eq!(acf_type(&field), "button_group");
+        assert_eq!(field_row_of(&field)["choices"], "s : Small\nl : Large");
+    }
+
+    #[test]
+    fn the_text_and_url_mapped_types_keep_their_own_settings() {
+        let time = json!({"label": "Start", "name": "start", "type": "time_picker",
+            "display_format": "H:i", "return_format": "H:i:s"});
+        let field = field_of(time.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::Text);
+        assert_eq!(field.settings["display_format"], "H:i");
+        assert_eq!(acf_type(&field), "time_picker");
+
+        let embed = json!({"label": "Video", "name": "video", "type": "oembed",
+            "width": "640", "height": "360"});
+        let field = field_of(embed.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::Url);
+        assert_eq!(field.settings["width"], "640");
+        assert_eq!(acf_type(&field), "oembed");
+
+        let map = json!({"label": "Place", "name": "place", "type": "google_map",
+            "center_lat": "51.5", "center_lng": "-0.1", "zoom": "8", "height": "400"});
+        let field = field_of(map.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::Text);
+        assert_eq!(field.settings["zoom"], "8");
+        assert_eq!(acf_type(&field), "google_map");
+
+        let icon = json!({"label": "Icon", "name": "icon", "type": "icon_picker",
+            "tabs": "dashicons", "return_format": "string"});
+        let field = field_of(icon.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::Text);
+        assert_eq!(field.settings["tabs"], "dashicons");
+        assert_eq!(acf_type(&field), "icon_picker");
+    }
+
+    #[test]
+    fn a_gallery_row_is_a_gallery_with_its_return_format() {
+        let row = json!({"label": "Photos", "name": "photos", "type": "gallery",
+            "return_format": "url", "min": "1", "max": "9"});
+        let field = field_of(row.as_object().unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(field.kind, FieldKindDef::Gallery);
+        assert_eq!(field.settings["return_format"], "url");
+        assert_eq!(field.settings["max"], "9");
+        let unknown = json!({"label": "X", "name": "x", "type": "not_an_acf_type"});
+        assert!(field_of(unknown.as_object().unwrap(), &HashMap::new()).is_err());
     }
 
     #[test]
