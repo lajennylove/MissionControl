@@ -140,6 +140,41 @@ async fn the_tester_names_the_rule_a_visitor_meets() {
     assert!(redirects::describe(none.as_ref()).starts_with("No redirect"));
 }
 
+#[rocket::async_test]
+async fn htaccess_lines_import_and_export_as_apache_writes_them() {
+    let site = Site::new().await;
+    let htaccess = "RewriteEngine On\n\
+                    Redirect 301 /old-page /new-page/\n\
+                    RedirectMatch gone ^/removed/?$\n\
+                    Redirect seeother /x /y\n\
+                    RedirectMatch 302 ^/blog/(.*)$ /news/$1\n";
+    let report = redirects::import_htaccess(site.db(), htaccess)
+        .await
+        .unwrap();
+    assert_eq!(report.added, 3, "{}", report.summary());
+    assert_eq!(report.ignored, 1, "{}", report.summary());
+    assert_eq!(report.errors.len(), 1, "{}", report.summary());
+    let all = redirects::all(site.db()).await.unwrap();
+    let exported = redirects::to_htaccess(&all);
+    assert!(
+        exported.contains("RedirectMatch 301 ^/old-page/?$ /new-page/"),
+        "{exported}"
+    );
+    assert!(
+        exported.contains("RedirectMatch gone ^/removed/?$"),
+        "{exported}"
+    );
+    assert!(
+        exported.contains("RedirectMatch 302 ^/blog/(.*)$ /news/$1"),
+        "{exported}"
+    );
+    let again = redirects::import_htaccess(site.db(), &exported)
+        .await
+        .unwrap();
+    assert_eq!(again.added, 0, "an export imports to the same rules");
+    assert_eq!(again.skipped, 3);
+}
+
 #[test]
 fn the_screens_render_in_both_themes_and_manage_the_rules() {
     run("seo_redirects", |client, db| async move {
@@ -172,7 +207,13 @@ fn the_screens_render_in_both_themes_and_manage_the_rules() {
             }
             let (status, html) = admin_get(&client, "/mc-admin/seo-redirect-tools/1/edit").await;
             assert_eq!(status, Status::Ok, "{theme}: {html}");
-            for name in ["test_url", "import_csv", "export_csv"] {
+            for name in [
+                "test_url",
+                "import_csv",
+                "export_csv",
+                "import_htaccess",
+                "export_htaccess",
+            ] {
                 assert!(
                     html.contains(&format!("data-ignite-field=\"{name}\"")),
                     "{theme}: {name}"

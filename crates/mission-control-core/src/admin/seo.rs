@@ -467,8 +467,8 @@ fn layout(screen: SeoScreen) -> FormLayout {
         SeoScreen::NotFound => vec![Section::make("404 error").schema(["url", "redirect_to"])],
         SeoScreen::RedirectTools => vec![
             Section::make("URL tester").schema(["test_url", "test_result"]),
-            Section::make("Import").schema(["import_csv", "import_result"]),
-            Section::make("Export").schema(["export_csv"]),
+            Section::make("Import").schema(["import_csv", "import_htaccess", "import_result"]),
+            Section::make("Export").schema(["export_csv", "export_htaccess"]),
             Section::make("404 monitoring").schema([
                 "log_404",
                 "max_404",

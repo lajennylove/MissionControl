@@ -452,10 +452,20 @@ pub fn tools_fields() -> Vec<FieldDef> {
             "Import: paste CSV rows (source,target,status,match,category,enabled)",
             FieldKindDef::Textarea,
         ),
+        field(
+            "import_htaccess",
+            "Import: paste .htaccess lines (Redirect, RedirectPermanent, RedirectTemp, RedirectMatch)",
+            FieldKindDef::Textarea,
+        ),
         field("import_result", "Last import", FieldKindDef::Textarea),
         field(
             "export_csv",
             "Export: every redirect as CSV",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "export_htaccess",
+            "Export: every redirect as .htaccess lines (RedirectMatch)",
             FieldKindDef::Textarea,
         ),
         field(
@@ -513,6 +523,7 @@ pub async fn tools_read(db: &Database, row: &mut Row) -> Result<(), Error> {
     row.insert("test_url".into(), json!(url));
     row.insert("test_result".into(), json!(result));
     row.insert("import_csv".into(), json!(""));
+    row.insert("import_htaccess".into(), json!(""));
     row.insert(
         "import_result".into(),
         json!(stored["import_result"].as_str().unwrap_or_default()),
@@ -520,6 +531,10 @@ pub async fn tools_read(db: &Database, row: &mut Row) -> Result<(), Error> {
     row.insert(
         "export_csv".into(),
         json!(redirects::to_csv(&redirects::all(db).await?)),
+    );
+    row.insert(
+        "export_htaccess".into(),
+        json!(redirects::to_htaccess(&redirects::all(db).await?)),
     );
     let settings = not_found::Settings::load(db).await?;
     row.insert("log_404".into(), json!(settings.log));
@@ -575,6 +590,13 @@ pub async fn tools_save(db: &Database, input: &Row) -> Result<Result<(), Validat
         .filter(|c| !c.trim().is_empty())
     {
         stored["import_result"] = json!(redirects::import(db, csv).await?.summary());
+    }
+    if let Some(lines) = input
+        .get("import_htaccess")
+        .and_then(Value::as_str)
+        .filter(|c| !c.trim().is_empty())
+    {
+        stored["import_result"] = json!(redirects::import_htaccess(db, lines).await?.summary());
     }
     set_option(db, TOOLS_OPTION, &stored)
         .await
