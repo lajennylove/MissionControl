@@ -54,7 +54,9 @@ fn resolve_fields(
         stack.pop();
         if setting(field, "display") == Some("group") {
             let mut group = field.clone();
-            group.kind = FieldKindDef::Clone(cloned.iter().map(FieldDef::to_ignite).collect());
+            // ACF's `group` display makes the clone a group of the reused fields: stored and read
+            // as a group (each sub-value under `{name}_{sub}`).
+            group.kind = FieldKindDef::Group(cloned.iter().map(FieldDef::to_ignite).collect());
             group.sub_fields = cloned;
             out.push(group);
         } else {

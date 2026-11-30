@@ -118,7 +118,9 @@ async fn a_group_clone_stores_its_fields_as_a_group_under_its_own_name() {
 
     // Stored as ACF's group: each sub-value under `place_{sub}` with its reference row, and no
     // value of its own under `place`.
-    let draft = create_auto_draft(db, "rs_clone_group", author).await.unwrap();
+    let draft = create_auto_draft(db, "rs_clone_group", author)
+        .await
+        .unwrap();
     assert!(
         update_field(
             db,
@@ -140,7 +142,9 @@ async fn a_group_clone_stores_its_fields_as_a_group_under_its_own_name() {
     );
     assert_eq!(get_post_meta(db, draft.id, "place").await.unwrap(), None);
     assert_eq!(
-        get_field::<Value>(db, &registry, draft.id, "place").await.unwrap(),
+        get_field::<Value>(db, &registry, draft.id, "place")
+            .await
+            .unwrap(),
         Some(json!({"city": "Paris", "zip": "75001"}))
     );
 }
