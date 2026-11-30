@@ -530,6 +530,14 @@ async fn ignite(
     if let Err(e) = mission_control_core::seo::broken_links::schedule(&scheduler).await {
         log::error!("The broken link check was not scheduled: {e}");
     }
+    // The daily keyword rank check (SEO > Insights), while the tracker is set up.
+    mission_control_core::seo::insights::register(
+        &scheduler,
+        std::env::var("IGNITE_SECRET_KEY").unwrap_or_default(),
+    );
+    if let Err(e) = mission_control_core::seo::insights::schedule(&scheduler).await {
+        log::error!("The SEO rank check was not scheduled: {e}");
+    }
 
     let frontend =
         Frontend::new(Arc::clone(&db), hooks, theme).with_registry(Arc::clone(&types.registry));

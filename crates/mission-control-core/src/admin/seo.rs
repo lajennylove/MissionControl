@@ -75,11 +75,13 @@ pub enum SeoScreen {
     Google,
     /// llms.txt: the text served at `/llms.txt`, and what it serves now.
     Llms,
+    /// SEOPress Insights: the keyword rank tracker (feature 22). It needs no licence.
+    Insights,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -97,6 +99,7 @@ impl SeoScreen {
         Self::Ai,
         Self::Google,
         Self::Llms,
+        Self::Insights,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -125,6 +128,7 @@ impl SeoScreen {
             Self::Ai => "seo-ai",
             Self::Google => "seo-google",
             Self::Llms => "seo-llms",
+            Self::Insights => "seo-insights",
         }
     }
 
@@ -153,6 +157,7 @@ impl SeoScreen {
             Self::Ai => "AI SEO",
             Self::Google => "Google",
             Self::Llms => "llms.txt",
+            Self::Insights => "Insights",
         }
     }
 
@@ -171,6 +176,7 @@ impl SeoScreen {
             Self::Ai => super::seo_more::AI_OPTION,
             Self::Google => super::seo_more::GOOGLE_OPTION,
             Self::Llms => crate::seo::llms::OPTION,
+            Self::Insights => crate::seo::insights::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -289,6 +295,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::Ai => super::seo_more::ai_fields(),
         SeoScreen::Google => super::seo_more::google_fields(),
         SeoScreen::Llms => super::seo_more::llms_fields(),
+        SeoScreen::Insights => super::seo_more::insights_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -512,6 +519,24 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Provider").schema(["provider", "model", "endpoint"]),
             Section::make("Key").schema(["api_key", "keys"]),
             Section::make("Bulk fill").schema(["post_ids", "run", "result"]),
+        ],
+        SeoScreen::Insights => vec![
+            Section::make("Keywords").schema(["domain", "location", "keywords", "run"]),
+            Section::make("Rank provider").schema(["rank_endpoint", "rank_key"]),
+            Section::make("Positions").schema(["report", "export"]),
+            Section::make("Competitors").schema(["competitors", "competitors_report"]),
+            Section::make("Google Trends").schema([
+                "trends_endpoint",
+                "trends_key",
+                "trends_report",
+            ]),
+            Section::make("Backlinks").schema([
+                "backlinks_endpoint",
+                "backlinks_key",
+                "backlinks_run",
+                "backlinks_report",
+            ]),
+            Section::make("Alerts").schema(["alert_email", "slack_key"]),
         ],
         SeoScreen::PageSpeed => vec![
             Section::make("API key").schema(["api_key"]),
@@ -748,6 +773,9 @@ impl SeoData {
             }
             SeoScreen::Google => super::seo_more::google_read(db, &mut row).await?,
             SeoScreen::Llms => super::seo_more::llms_read(db, &mut row).await?,
+            SeoScreen::Insights => {
+                super::seo_more::insights_read(db, &self.services.site_secret, &mut row).await?;
+            }
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -863,6 +891,12 @@ impl SeoData {
             SeoScreen::PageSpeed => {
                 let secret = self.services.site_secret.clone();
                 if let Err(refusal) = super::seo_more::pagespeed_save(db, &secret, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::Insights => {
+                let secret = self.services.site_secret.clone();
+                if let Err(refusal) = super::seo_more::insights_save(db, &secret, &input).await? {
                     return Ok(Err(refusal));
                 }
             }
