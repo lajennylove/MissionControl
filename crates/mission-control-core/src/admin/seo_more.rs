@@ -2070,6 +2070,16 @@ pub fn insights_fields() -> Vec<FieldDef> {
             FieldKindDef::Textarea,
         ),
         field(
+            "alert_email",
+            "Alert recipient (a rank drop of 5 places or more, or a keyword out of the top 100; empty turns the mail off)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "slack_key",
+            "Slack webhook URL (leave blank to keep the saved one; sealed in the database; drops are posted to it)",
+            FieldKindDef::Text,
+        ),
+        field(
             "report",
             "Positions: each keyword's last two checks",
             FieldKindDef::Textarea,
@@ -2174,6 +2184,8 @@ pub async fn insights_read(db: &Database, site_secret: &str, row: &mut Row) -> R
     }
     row.insert("trends_endpoint".into(), json!(settings.trends_endpoint));
     row.insert("trends_key".into(), json!(""));
+    row.insert("alert_email".into(), json!(settings.alert_email));
+    row.insert("slack_key".into(), json!(""));
     row.insert("trends_report".into(), json!(trend_lines.join("\n")));
     Ok(())
 }
@@ -2241,6 +2253,24 @@ pub async fn insights_save(
             "The rank provider endpoint is an http or https address.",
         )])));
     }
+    if let Some(key) = text(input, "slack_key").filter(|k| !k.is_empty())
+        && let Err(message) = insights::save_key(db, "slack", &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "slack_key",
+            message,
+        )])));
+    }
+    let alert_email = text(input, "alert_email")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !alert_email.is_empty() && !crate::content::is_email(&alert_email) {
+        return Ok(Err(ValidationError::with_messages([(
+            "alert_email",
+            "The alert recipient is an email address.",
+        )])));
+    }
     if let Some(key) = text(input, "trends_key").filter(|k| !k.is_empty())
         && let Err(message) = insights::save_key(db, "trends", &key, site_secret).await
     {
@@ -2300,6 +2330,7 @@ pub async fn insights_save(
         competitors,
         backlinks_endpoint,
         trends_endpoint,
+        alert_email,
     };
     insights::save_settings(db, &settings).await?;
     if flag(input, "run").unwrap_or(false)

@@ -543,6 +543,7 @@ fn layout(screen: SeoScreen) -> FormLayout {
                 "backlinks_run",
                 "backlinks_report",
             ]),
+            Section::make("Alerts").schema(["alert_email", "slack_key"]),
         ],
         SeoScreen::Licence => vec![
             Section::make("Key").schema(["api_key"]),

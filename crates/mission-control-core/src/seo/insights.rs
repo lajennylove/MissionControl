@@ -19,7 +19,12 @@ use serde_json::{Value as Json, json};
 
 use super::licence;
 use crate::content::{MetaError, get_option, set_option};
+use crate::hooks::Hooks;
+use crate::mail::{MailMessage, mc_send_mail};
 use crate::secrets;
+
+/// A rank drop worth an alert: this many places down, or out of the top results.
+pub const ALERT_DROP: i64 = 5;
 
 /// The option of the settings: the domain, the location, the keywords and the rank endpoint.
 pub const OPTION: &str = "mc_seo_insights";
@@ -118,6 +123,8 @@ pub struct Settings {
     pub backlinks_endpoint: String,
     /// The Google Trends provider's endpoint.
     pub trends_endpoint: String,
+    /// The address the drop alerts are mailed to; empty turns the mail off.
+    pub alert_email: String,
 }
 
 impl Default for Settings {
@@ -130,6 +137,7 @@ impl Default for Settings {
             competitors: Vec::new(),
             backlinks_endpoint: String::new(),
             trends_endpoint: String::new(),
+            alert_email: String::new(),
         }
     }
 }
@@ -219,6 +227,7 @@ pub async fn load_settings(db: &Database) -> Result<Settings, Error> {
         competitors: list("competitors"),
         backlinks_endpoint: text("backlinks_endpoint"),
         trends_endpoint: text("trends_endpoint"),
+        alert_email: text("alert_email"),
         domain: text("domain"),
         location: if location.is_empty() {
             Settings::default().location
@@ -253,6 +262,7 @@ pub async fn save_settings(db: &Database, settings: &Settings) -> Result<(), Err
         "competitors": settings.competitors,
         "backlinks_endpoint": settings.backlinks_endpoint,
         "trends_endpoint": settings.trends_endpoint,
+        "alert_email": settings.alert_email,
     });
     match set_option(db, OPTION, &value).await {
         Ok(()) => Ok(()),
@@ -382,13 +392,16 @@ fn request(endpoint: &str, key: &str, query: &[(&str, String)]) -> Result<String
         .map_err(|e| format!("the rank provider did not answer: {}", e.without_url()))
 }
 
-/// What a run checked: the keywords, and how many of them the site ranks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a run checked: the keywords, how many of them the site ranks for, and the drops since the
+/// previous check.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankRun {
     /// The keywords checked.
     pub checked: usize,
     /// The keywords the site is in the top [`RESULTS`] for.
     pub found: usize,
+    /// One line per keyword that fell by [`ALERT_DROP`] places or more, or out of the top results.
+    pub drops: Vec<String>,
 }
 
 fn now() -> String {
@@ -430,7 +443,13 @@ pub async fn run_ranks(
         .ok_or_else(|| "No rank provider key is saved.".to_owned())?;
     let checked_at = now();
     let mut found = 0;
+    let mut drops = Vec::new();
     for keyword in &settings.keywords {
+        let previous = history(db, keyword, &settings.location)
+            .await
+            .map_err(|e| e.to_string())?
+            .first()
+            .map(|(position, _, _)| *position);
         let endpoint = settings.rank_endpoint.clone();
         let key = key.clone();
         let query = vec![
@@ -449,6 +468,13 @@ pub async fn run_ranks(
             }
             None => (0, String::new()),
         };
+        if let Some(before) = previous.filter(|before| *before > 0) {
+            if position == 0 {
+                drops.push(format!("{keyword} left the top {RESULTS} (was {before})"));
+            } else if position as i64 - before >= ALERT_DROP {
+                drops.push(format!("{keyword} dropped from {before} to {position}"));
+            }
+        }
         for competitor in &settings.competitors {
             let position = position_of(competitor, &urls).unwrap_or(0);
             let url = if position == 0 {
@@ -490,6 +516,7 @@ pub async fn run_ranks(
     Ok(RankRun {
         checked: settings.keywords.len(),
         found,
+        drops,
     })
 }
 
@@ -654,6 +681,83 @@ pub async fn latest_trend(
     )
     .await?;
     Ok(rows.first().map(|(value,)| *value))
+}
+
+/// Sends the drops of a run: mailed to the alert address through the mail transport, and posted
+/// to the Slack webhook (the key `slack`). Returns whether it was mailed and whether it was
+/// posted. Nothing is sent when there is no drop.
+///
+/// # Errors
+///
+/// The mail could not be sent, or the webhook refused the post.
+pub async fn send_alerts(
+    db: &Database,
+    hooks: &Hooks,
+    site_secret: &str,
+    run: &RankRun,
+) -> Result<(bool, bool), String> {
+    if run.drops.is_empty() {
+        return Ok((false, false));
+    }
+    let settings = load_settings(db)
+        .await
+        .map_err(|_| "the settings could not be read".to_owned())?;
+    let text = format!(
+        "SEO rank drops for {} ({}):\n{}",
+        settings.domain,
+        settings.location,
+        run.drops.join("\n")
+    );
+    let mailed = if settings.alert_email.is_empty() {
+        false
+    } else {
+        let message = MailMessage::text(
+            settings.alert_email.clone(),
+            format!("SEO rank drops for {}", settings.domain),
+            text.clone(),
+        );
+        mc_send_mail(db, hooks, message)
+            .await
+            .map_err(|_| "the alert mail could not be sent".to_owned())?;
+        true
+    };
+    let posted = match read_key(db, "slack", site_secret).await? {
+        None => false,
+        Some(webhook) => {
+            let body = text.clone();
+            tokio::task::spawn_blocking(move || post_webhook(&webhook, &body))
+                .await
+                .map_err(|e| e.to_string())??;
+            true
+        }
+    };
+    Ok((mailed, posted))
+}
+
+/// Posts `text` to a Slack incoming webhook. Its errors keep no address: the webhook is the key.
+fn post_webhook(webhook: &str, text: &str) -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.without_url().to_string())?;
+    let response = client
+        .post(webhook)
+        .header("Content-Type", "application/json")
+        .body(json!({ "text": text }).to_string())
+        .send()
+        .map_err(|e| {
+            format!(
+                "the Slack webhook could not be reached: {}",
+                e.without_url()
+            )
+        })?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "the Slack webhook answered {}",
+            response.status().as_u16()
+        ));
+    }
+    Ok(())
 }
 
 /// The latest position of `domain` for `keyword` in `location` (0 when it was not in the top
@@ -856,6 +960,7 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
     let db = std::sync::Arc::clone(scheduler.database());
     let weekly_db = std::sync::Arc::clone(scheduler.database());
     let weekly_secret = site_secret.clone();
+    let alert_hooks = std::sync::Arc::clone(scheduler.hooks());
     scheduler.hooks().add_action(
         WEEKLY,
         crate::hooks::DEFAULT_PRIORITY,
@@ -888,11 +993,23 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
             let outcome =
                 tokio::runtime::Handle::current().block_on(run_daily(&db, &site_secret, today));
             match outcome {
-                Ok(Some(run)) => log::info!(
-                    "The scheduled SEO rank check checked {} keywords, {} ranked",
-                    run.checked,
-                    run.found
-                ),
+                Ok(Some(run)) => {
+                    log::info!(
+                        "The scheduled SEO rank check checked {} keywords, {} ranked, {} drops",
+                        run.checked,
+                        run.found,
+                        run.drops.len()
+                    );
+                    let sent = tokio::runtime::Handle::current().block_on(send_alerts(
+                        &db,
+                        &alert_hooks,
+                        &site_secret,
+                        &run,
+                    ));
+                    if let Err(e) = sent {
+                        log::error!("The SEO rank drop alerts were not sent: {e}");
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => log::error!("The scheduled SEO rank check failed: {e}"),
             }
