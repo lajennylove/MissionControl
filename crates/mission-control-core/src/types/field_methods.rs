@@ -214,7 +214,24 @@ pub async fn update_field(
     let Some(def) = field_for(db, registry, &owner, name).await? else {
         return Ok(false);
     };
-    let value = match registry.hooks() {
+    let value = update_filter(registry.hooks(), &def, &owner, value).await;
+    if value.is_null() {
+        delete_field(db, &owner, &def, "").await?;
+    } else {
+        save_field(db, &owner, &def, "", &value).await?;
+    }
+    Ok(true)
+}
+
+/// Runs `mc_acf_update_value` (ACF's `acf/update_value`) on `value`, the value field `def` of
+/// `owner` is about to be saved with, and gives the value to save. `hooks` `None` gives `value`.
+pub(crate) async fn update_filter(
+    hooks: Option<&crate::hooks::Hooks>,
+    def: &FieldDef,
+    owner: &FieldLocation,
+    value: Value,
+) -> Value {
+    match hooks {
         Some(hooks) => {
             let args = FieldFilterArgs::new(&def.name, &def.key, &owner.acf_id());
             hooks
@@ -222,13 +239,27 @@ pub async fn update_field(
                 .await
         }
         None => value,
-    };
-    if value.is_null() {
-        delete_field(db, &owner, &def, "").await?;
-    } else {
-        save_field(db, &owner, &def, "", &value).await?;
     }
-    Ok(true)
+}
+
+/// The sub-field values of `row` through `mc_acf_update_value`, each as its sub-field: ACF runs
+/// the filter on each sub-field's value when a row is written.
+async fn update_row_filter(
+    hooks: Option<&crate::hooks::Hooks>,
+    def: &FieldDef,
+    owner: &FieldLocation,
+    row: Value,
+) -> Value {
+    let Value::Object(mut map) = row else {
+        return row;
+    };
+    for sub in &def.sub_fields {
+        if let Some(value) = map.remove(&sub.name) {
+            let value = update_filter(hooks, sub, owner, value).await;
+            map.insert(sub.name.clone(), value);
+        }
+    }
+    Value::Object(map)
 }
 
 /// Appends `row` to the repeater `name` of `post` (ACF's `add_row`). Gives the new row count, or
@@ -248,6 +279,7 @@ pub async fn add_row(
     let Some(def) = repeater_field(db, registry, &owner, name).await? else {
         return Ok(None);
     };
+    let row = update_row_filter(registry.hooks(), &def, &owner, row).await;
     let mut rows = stored_rows(db, &owner, &def).await?;
     rows.push(row);
     save_field(db, &owner, &def, "", &Value::Array(rows.clone())).await?;
@@ -272,6 +304,7 @@ pub async fn update_row(
     let Some(def) = repeater_field(db, registry, &owner, name).await? else {
         return Ok(false);
     };
+    let row = update_row_filter(registry.hooks(), &def, &owner, row).await;
     let mut rows = stored_rows(db, &owner, &def).await?;
     let Some(slot) = index.checked_sub(1).and_then(|i| rows.get_mut(i)) else {
         return Ok(false);

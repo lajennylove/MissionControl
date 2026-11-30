@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ignite_core::{FormInput, Row, RuntimeResource, register_runtime, runtime_resource, unregister_runtime};
+use ignite_core::{
+    FormInput, Row, RuntimeResource, register_runtime, runtime_resource, unregister_runtime,
+};
 use mission_control_core::migrations::migrator;
 use mission_control_core::types::{Origin, PostTypeDef, Support};
 use mission_control_testing::{create_users_table, unique_email};

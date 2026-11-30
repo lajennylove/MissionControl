@@ -2578,15 +2578,19 @@ impl PostTypeData {
             } else {
                 value
             };
-            super::field_storage::save_field(
-                db,
-                &super::field_storage::FieldLocation::Post(post.id),
+            // `mc_acf_update_value` runs on each field the post screens save (ACF's
+            // `acf/update_value`), before the value is stored.
+            let location = super::field_storage::FieldLocation::Post(post.id);
+            let value = super::field_methods::update_filter(
+                self.access.hooks.as_deref(),
                 &custom.def,
-                "",
-                value,
+                &location,
+                value.clone(),
             )
-            .await
-            .map_err(meta_error)?;
+            .await;
+            super::field_storage::save_field(db, &location, &custom.def, "", &value)
+                .await
+                .map_err(meta_error)?;
         }
         sync_publication(db, post).await.map_err(scheduler_error)
     }
