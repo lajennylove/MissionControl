@@ -10,10 +10,10 @@ use ignite_core::FieldKindDef;
 use mission_control_core::content::get_post_meta;
 use mission_control_core::types::{
     FieldDef, FieldGroupDef, LocationOperator, LocationParam, LocationRule, Origin, Registry,
-    ScreenContext, create_auto_draft, post_type_resource,
+    ScreenContext, create_auto_draft, get_field, post_type_resource, update_field,
 };
 use mission_control_testing::database;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn on(slug: &str) -> Vec<Vec<LocationRule>> {
     vec![vec![LocationRule {
@@ -100,7 +100,7 @@ async fn a_seamless_clone_shows_and_stores_the_fields_it_reuses_as_its_group_doe
 }
 
 #[tokio::test]
-async fn a_group_clone_stores_its_fields_as_one_group_under_its_own_name() {
+async fn a_group_clone_stores_its_fields_as_a_group_under_its_own_name() {
     let test = database().await;
     let db = test.db();
     let author = setup(db).await;
@@ -108,30 +108,39 @@ async fn a_group_clone_stores_its_fields_as_one_group_under_its_own_name() {
     registry.register(post_type("rs_clone_group")).unwrap();
     register(&registry, "rs_clone_group", Some("group"));
 
+    // The clone stays one field, a group of the reused fields, as ACF's `group` display is.
     let screen = registry.groups_for(&ScreenContext::post("rs_clone_group"));
     let event = screen.iter().find(|g| g.key == "group_event").unwrap();
     assert_eq!(event.fields.len(), 1, "the clone stays one field");
     let place = &event.fields[0];
     assert_eq!(place.name, "place");
-    assert!(matches!(place.kind, FieldKindDef::Clone(ref fields) if fields.len() == 2));
+    assert!(matches!(place.kind, FieldKindDef::Group(ref fields) if fields.len() == 2));
 
-    let draft = create_auto_draft(db, "rs_clone_group", author)
+    // Stored as ACF's group: each sub-value under `place_{sub}` with its reference row, and no
+    // value of its own under `place`.
+    let draft = create_auto_draft(db, "rs_clone_group", author).await.unwrap();
+    assert!(
+        update_field(
+            db,
+            &registry,
+            draft.id,
+            "place",
+            json!({"city": "Paris", "zip": "75001"}),
+        )
         .await
-        .unwrap();
-    let def = post_type("rs_clone_group");
-    let resource = post_type_resource(&def, &registry);
-    let input = validated(
-        post_type_resource(&def, &registry),
-        &[
-            ("title", "Hall"),
-            ("status", "draft"),
-            ("date", ""),
-            ("field_place", r#"{"city":"Paris","zip":"75001"}"#),
-        ],
+        .unwrap()
     );
-    resource.data.update(db, draft.id, input).await.unwrap();
     assert_eq!(
-        get_post_meta(db, draft.id, "place").await.unwrap(),
+        get_post_meta(db, draft.id, "place_city").await.unwrap(),
+        Some(json!("Paris"))
+    );
+    assert_eq!(
+        get_post_meta(db, draft.id, "place_zip").await.unwrap(),
+        Some(json!("75001"))
+    );
+    assert_eq!(get_post_meta(db, draft.id, "place").await.unwrap(), None);
+    assert_eq!(
+        get_field::<Value>(db, &registry, draft.id, "place").await.unwrap(),
         Some(json!({"city": "Paris", "zip": "75001"}))
     );
 }
