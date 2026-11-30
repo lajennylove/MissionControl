@@ -837,6 +837,16 @@ pub fn feeds_fields() -> Vec<FieldDef> {
             "Print the feed link tags (RSS 2.0, comments, Atom and RDF) in the page head",
             FieldKindDef::Checkbox,
         ),
+        field(
+            "item_before",
+            "HTML before the text of each item (every format)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "item_after",
+            "HTML after the text of each item (every format)",
+            FieldKindDef::Textarea,
+        ),
     ]
 }
 
@@ -872,10 +882,10 @@ pub async fn feeds_read(db: &Database, row: &mut Row) -> Result<(), Error> {
         "rss_use_excerpt".into(),
         json!(if excerpt { "1" } else { "0" }),
     );
-    row.insert(
-        "links".into(),
-        json!(feeds::Settings::load(db).await?.links),
-    );
+    let item_text = feeds::Settings::load(db).await?;
+    row.insert("links".into(), json!(item_text.links));
+    row.insert("item_before".into(), json!(item_text.before));
+    row.insert("item_after".into(), json!(item_text.after));
     Ok(())
 }
 
@@ -899,10 +909,22 @@ pub async fn feeds_save(db: &Database, input: &Row) -> Result<Result<(), Validat
             .await
             .map_err(meta_error)?;
     }
-    feeds::Settings {
+    let current = feeds::Settings::load(db).await?;
+    let settings = feeds::Settings {
         links: flag(input, "links").unwrap_or(false),
+        before: input
+            .get("item_before")
+            .and_then(Value::as_str)
+            .map_or(current.before, str::to_owned),
+        after: input
+            .get("item_after")
+            .and_then(Value::as_str)
+            .map_or(current.after, str::to_owned),
+    };
+    let problems = settings.problems();
+    if !problems.is_empty() {
+        return Ok(Err(ValidationError::with_messages(problems)));
     }
-    .save(db)
-    .await?;
+    settings.save(db).await?;
     Ok(Ok(()))
 }

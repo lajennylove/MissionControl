@@ -641,6 +641,9 @@ impl Frontend {
         let excerpts = option(db, "rss_use_excerpt")
             .await?
             .is_some_and(|v| is_truthy(&v));
+        // The text before and after each item (SEO > RSS feeds), in every format.
+        let text = crate::seo::feeds::Settings::load(db).await?;
+        let wrap = |body: &str| crate::seo::feeds::item_body(&text.before, body, &text.after);
         let mut items = Vec::new();
         for (post, view) in main.posts.iter().zip(&views) {
             let mut categories: Vec<String> = Vec::new();
@@ -662,12 +665,12 @@ impl Frontend {
                 pub_date: when.format("%a, %d %b %Y %H:%M:%S +0000").to_string(),
                 categories,
                 guid: format!("{}/?p={}", options.home, post.id),
-                description: view.excerpt.clone(),
+                description: wrap(&view.excerpt),
                 content: (!excerpts).then(|| {
                     if view.password_required {
-                        String::new()
+                        wrap("")
                     } else {
-                        view.content.replace("]]>", "]]&gt;")
+                        wrap(&view.content)
                     }
                 }),
                 published: when.format("%Y-%m-%dT%H:%M:%SZ").to_string(),

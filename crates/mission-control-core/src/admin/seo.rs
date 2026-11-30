@@ -450,6 +450,7 @@ fn layout(screen: SeoScreen) -> FormLayout {
         SeoScreen::Feeds => vec![
             Section::make("Feed items").schema(["posts_per_rss", "rss_use_excerpt"]),
             Section::make("Feed links").schema(["links"]),
+            Section::make("Item text").schema(["item_before", "item_after"]),
         ],
         SeoScreen::Robots => vec![
             Section::make("robots.txt").schema(["robots_txt"]),
