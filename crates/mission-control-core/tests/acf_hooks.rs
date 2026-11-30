@@ -11,7 +11,9 @@ use std::sync::Arc;
 use common::{post_type, setup};
 use ignite_core::FieldKindDef;
 use mission_control_core::content::{get_post_meta, set_post_meta};
-use mission_control_core::hooks::names::{MC_ACF_FORMAT_VALUE, MC_ACF_LOAD_VALUE, MC_ACF_UPDATE_VALUE};
+use mission_control_core::hooks::names::{
+    MC_ACF_FORMAT_VALUE, MC_ACF_LOAD_VALUE, MC_ACF_UPDATE_VALUE,
+};
 use mission_control_core::hooks::payloads::FieldFilterArgs;
 use mission_control_core::hooks::{Hooks, Owner};
 use mission_control_core::types::{
@@ -62,23 +64,40 @@ async fn the_load_filter_changes_the_stored_value_before_it_is_read() {
     registry.register(post_type("rs_hook")).unwrap();
     register_fields(&registry, "rs_hook");
     let draft = create_auto_draft(db, "rs_hook", author).await.unwrap();
-    set_post_meta(db, draft.id, "motto", &json!("Go")).await.unwrap();
-    set_post_meta(db, draft.id, "title", &json!("Plain")).await.unwrap();
+    set_post_meta(db, draft.id, "motto", &json!("Go"))
+        .await
+        .unwrap();
+    set_post_meta(db, draft.id, "title", &json!("Plain"))
+        .await
+        .unwrap();
 
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "motto").await.unwrap(),
+        get_field::<String>(db, &registry, draft.id, "motto")
+            .await
+            .unwrap(),
         Some("Go (loaded)".to_owned())
     );
     // A field the filter leaves alone reads as stored.
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "title").await.unwrap(),
+        get_field::<String>(db, &registry, draft.id, "title")
+            .await
+            .unwrap(),
         Some("Plain".to_owned())
     );
     // The filter runs with format off too: it is a load, not a format.
     assert_eq!(
-        get_field_with(db, &registry, draft.id, "motto", FieldOptions { format: false, escape: false })
-            .await
-            .unwrap(),
+        get_field_with(
+            db,
+            &registry,
+            draft.id,
+            "motto",
+            FieldOptions {
+                format: false,
+                escape: false
+            }
+        )
+        .await
+        .unwrap(),
         Some(json!("Go (loaded)"))
     );
 }
@@ -105,17 +124,30 @@ async fn the_format_filter_changes_the_formatted_value() {
     registry.register(post_type("rs_hook")).unwrap();
     register_fields(&registry, "rs_hook");
     let draft = create_auto_draft(db, "rs_hook", author).await.unwrap();
-    set_post_meta(db, draft.id, "motto", &json!("go")).await.unwrap();
+    set_post_meta(db, draft.id, "motto", &json!("go"))
+        .await
+        .unwrap();
 
     assert_eq!(
-        get_field::<String>(db, &registry, draft.id, "motto").await.unwrap(),
+        get_field::<String>(db, &registry, draft.id, "motto")
+            .await
+            .unwrap(),
         Some("GO".to_owned())
     );
     // Not formatted: the filter does not run, and the stored value comes back.
     assert_eq!(
-        get_field_with(db, &registry, draft.id, "motto", FieldOptions { format: false, escape: false })
-            .await
-            .unwrap(),
+        get_field_with(
+            db,
+            &registry,
+            draft.id,
+            "motto",
+            FieldOptions {
+                format: false,
+                escape: false
+            }
+        )
+        .await
+        .unwrap(),
         Some(json!("go"))
     );
 }
@@ -143,7 +175,9 @@ async fn the_update_filter_changes_the_value_before_it_is_saved() {
     register_fields(&registry, "rs_hook");
     let draft = create_auto_draft(db, "rs_hook", author).await.unwrap();
 
-    update_field(db, &registry, draft.id, "title", json!("  Padded  ")).await.unwrap();
+    update_field(db, &registry, draft.id, "title", json!("  Padded  "))
+        .await
+        .unwrap();
     assert_eq!(
         get_post_meta(db, draft.id, "title").await.unwrap(),
         Some(json!("Padded"))
@@ -177,8 +211,12 @@ async fn the_filter_arguments_name_the_field_and_its_location() {
     registry.register(post_type("rs_hook")).unwrap();
     register_fields(&registry, "rs_hook");
     let draft = create_auto_draft(db, "rs_hook", author).await.unwrap();
-    set_post_meta(db, draft.id, "motto", &json!("Go")).await.unwrap();
-    get_field::<String>(db, &registry, draft.id, "motto").await.unwrap();
+    set_post_meta(db, draft.id, "motto", &json!("Go"))
+        .await
+        .unwrap();
+    get_field::<String>(db, &registry, draft.id, "motto")
+        .await
+        .unwrap();
 
     let (name, key, location) = seen.lock().unwrap().clone().expect("the load filter ran");
     assert_eq!(name, "motto");

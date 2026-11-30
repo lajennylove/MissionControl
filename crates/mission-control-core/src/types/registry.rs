@@ -404,9 +404,10 @@ pub struct Registry {
     /// first query until memory is updated, so the stored and the held admin definitions
     /// cannot disagree. The state lock is never held across an `.await`.
     admin_writes: Mutex<()>,
-    /// The hooks whose `the_content` filters format a wysiwyg field's value (ACF's `acf_the_content`).
-    /// `None` gives paragraphs only, with no shortcodes.
-    content_hooks: Option<Arc<Hooks>>,
+    /// The hooks the field value filters run on (`mc_acf_load_value` and the others) and whose
+    /// `the_content` filters format a wysiwyg value (ACF's `acf_the_content`). `None` runs no
+    /// filter, and gives paragraphs only for a wysiwyg value.
+    hooks: Option<Arc<Hooks>>,
 }
 
 impl Default for Registry {
@@ -425,7 +426,7 @@ impl Registry {
             taxonomies,
             state: RwLock::new(State::default()),
             admin_writes: Mutex::new(()),
-            content_hooks: None,
+            hooks: None,
         }
     }
 
@@ -433,13 +434,13 @@ impl Registry {
     /// `get_field` formats them (ACF's `acf_the_content`).
     #[must_use]
     pub fn with_hooks(mut self, hooks: Arc<Hooks>) -> Self {
-        self.content_hooks = Some(hooks);
+        self.hooks = Some(hooks);
         self
     }
 
     /// The hooks given by [`with_hooks`](Self::with_hooks), if any.
-    pub(crate) fn content_hooks(&self) -> Option<&Hooks> {
-        self.content_hooks.as_deref()
+    pub(crate) fn hooks(&self) -> Option<&Hooks> {
+        self.hooks.as_deref()
     }
 
     /// The REST post type registry this registry feeds.

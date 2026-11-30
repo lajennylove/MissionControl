@@ -43,6 +43,8 @@ use super::field_format::{Formatting, escape_value, format_value, home_url};
 use super::field_storage::{FieldLocation, is_structured, load_field};
 use super::registry::Registry;
 use crate::content::{MetaError, Post};
+use crate::hooks::names::{MC_ACF_FORMAT_VALUE, MC_ACF_LOAD_VALUE};
+use crate::hooks::payloads::FieldFilterArgs;
 
 /// Why a field's value was not read.
 #[derive(Debug)]
@@ -236,6 +238,13 @@ pub async fn get_field_with(
             None => return Ok(None),
         },
     };
+    let value = match (&def, registry.hooks()) {
+        (Some(def), Some(hooks)) => {
+            let args = FieldFilterArgs::new(&def.name, &def.key, &owner.acf_id());
+            hooks.mc_apply_filter(MC_ACF_LOAD_VALUE, value, args).await
+        }
+        _ => value,
+    };
     if value.is_null() {
         return Ok(None);
     }
@@ -248,7 +257,7 @@ pub async fn get_field_with(
             let cx = Formatting {
                 db,
                 home: &home,
-                hooks: registry.content_hooks(),
+                hooks: registry.hooks(),
             };
             match format_value(&cx, def, value).await? {
                 // A post, term or user that is gone has no value.
@@ -257,6 +266,15 @@ pub async fn get_field_with(
             }
         }
         None => value,
+    };
+    let value = match (&def, registry.hooks()) {
+        (Some(def), Some(hooks)) => {
+            let args = FieldFilterArgs::new(&def.name, &def.key, &owner.acf_id());
+            hooks
+                .mc_apply_filter(MC_ACF_FORMAT_VALUE, value, args)
+                .await
+        }
+        _ => value,
     };
     Ok(Some(match (&def, options.escape) {
         (Some(def), true) => escape_value(def, value),

@@ -20,6 +20,8 @@ use super::field_value::{
     FieldError, FieldOptions, FieldOwner, field_for, get_field_with, top_level_fields,
 };
 use super::registry::Registry;
+use crate::hooks::names::MC_ACF_UPDATE_VALUE;
+use crate::hooks::payloads::FieldFilterArgs;
 
 /// A field's definition and its value, as ACF's `get_field_object` gives them.
 #[derive(Debug, Clone, PartialEq)]
@@ -211,6 +213,15 @@ pub async fn update_field(
     let owner = post.location();
     let Some(def) = field_for(db, registry, &owner, name).await? else {
         return Ok(false);
+    };
+    let value = match registry.hooks() {
+        Some(hooks) => {
+            let args = FieldFilterArgs::new(&def.name, &def.key, &owner.acf_id());
+            hooks
+                .mc_apply_filter(MC_ACF_UPDATE_VALUE, value, args)
+                .await
+        }
+        None => value,
     };
     if value.is_null() {
         delete_field(db, &owner, &def, "").await?;

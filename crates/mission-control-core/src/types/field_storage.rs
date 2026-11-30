@@ -63,6 +63,16 @@ pub enum FieldLocation {
 }
 
 impl FieldLocation {
+    /// The location as ACF names it: a post's id, `user_5`, `term_3`, or `option`.
+    pub fn acf_id(&self) -> String {
+        match self {
+            Self::Post(id) => id.to_string(),
+            Self::User(id) => format!("user_{id}"),
+            Self::Term(id) => format!("term_{id}"),
+            Self::Option => "option".to_owned(),
+        }
+    }
+
     /// The option name a field's key (or its reference, with the `_` prefix) is stored under.
     fn option_key(key: &str) -> String {
         match key.strip_prefix('_') {
