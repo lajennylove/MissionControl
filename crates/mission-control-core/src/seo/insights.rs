@@ -25,6 +25,8 @@ use crate::secrets;
 pub const OPTION: &str = "mc_seo_insights";
 /// The most keywords a site tracks.
 pub const MAX_KEYWORDS: usize = 50;
+/// The most competitor domains a site tracks.
+pub const MAX_COMPETITORS: usize = 10;
 /// The results read for each keyword: the top 100.
 pub const RESULTS: usize = 100;
 /// The message every refused Insights action gives while the licence is not valid.
@@ -110,6 +112,10 @@ pub struct Settings {
     pub keywords: Vec<String>,
     /// The rank provider's endpoint.
     pub rank_endpoint: String,
+    /// The competitors' domains, at most [`MAX_COMPETITORS`]; ranked from the same results.
+    pub competitors: Vec<String>,
+    /// The backlink provider's endpoint.
+    pub backlinks_endpoint: String,
 }
 
 impl Default for Settings {
@@ -119,8 +125,39 @@ impl Default for Settings {
             location: "us".to_owned(),
             keywords: Vec::new(),
             rank_endpoint: String::new(),
+            competitors: Vec::new(),
+            backlinks_endpoint: String::new(),
         }
     }
+}
+
+/// The competitors of a form: one domain per line, lowercase, blank lines and repeats dropped.
+///
+/// # Errors
+///
+/// A line is not a bare domain, or there are more than [`MAX_COMPETITORS`].
+pub fn parse_domains(text: &str) -> Result<Vec<String>, String> {
+    let mut domains: Vec<String> = Vec::new();
+    for line in text
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+    {
+        if line.contains(['/', ':', ' ']) {
+            return Err(format!(
+                "{line} is not a domain: enter the domain only, such as example.com."
+            ));
+        }
+        if !domains.contains(&line) {
+            domains.push(line);
+        }
+    }
+    if domains.len() > MAX_COMPETITORS {
+        return Err(format!(
+            "Enter at most {MAX_COMPETITORS} competitor domains, one per line."
+        ));
+    }
+    Ok(domains)
 }
 
 /// The keywords of a form: one per line, trimmed, blank lines and repeats dropped.
@@ -163,7 +200,21 @@ pub async fn load_settings(db: &Database) -> Result<Settings, Error> {
             .to_owned()
     };
     let location = text("location");
+    let list = |name: &str| -> Vec<String> {
+        value
+            .get(name)
+            .and_then(Json::as_array)
+            .map(|k| {
+                k.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     Ok(Settings {
+        competitors: list("competitors"),
+        backlinks_endpoint: text("backlinks_endpoint"),
         domain: text("domain"),
         location: if location.is_empty() {
             Settings::default().location
@@ -195,6 +246,8 @@ pub async fn save_settings(db: &Database, settings: &Settings) -> Result<(), Err
         "location": settings.location,
         "keywords": settings.keywords,
         "rank_endpoint": settings.rank_endpoint,
+        "competitors": settings.competitors,
+        "backlinks_endpoint": settings.backlinks_endpoint,
     });
     match set_option(db, OPTION, &value).await {
         Ok(()) => Ok(()),
@@ -391,6 +444,29 @@ pub async fn run_ranks(
             }
             None => (0, String::new()),
         };
+        for competitor in &settings.competitors {
+            let position = position_of(competitor, &urls).unwrap_or(0);
+            let url = if position == 0 {
+                String::new()
+            } else {
+                urls[position - 1].clone()
+            };
+            raw::execute(
+                db,
+                "INSERT INTO insights_competitor_ranks (domain, keyword, location, position, url, \
+                 checked_at) VALUES (?, ?, ?, ?, ?, ?)",
+                &[
+                    competitor.clone().into(),
+                    keyword.clone().into(),
+                    settings.location.clone().into(),
+                    (position as i64).into(),
+                    url.into(),
+                    checked_at.clone().into(),
+                ],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         raw::execute(
             db,
             "INSERT INTO insights_ranks (keyword, location, position, url, checked_at) \
@@ -459,6 +535,152 @@ pub async fn history(
     .await
 }
 
+/// The latest position of `domain` for `keyword` in `location` (0 when it was not in the top
+/// results), or `None` when it has not been checked.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn competitor_position(
+    db: &Database,
+    domain: &str,
+    keyword: &str,
+    location: &str,
+) -> Result<Option<i64>, Error> {
+    let rows: Vec<(i64,)> = raw::fetch_all(
+        db,
+        "SELECT position FROM insights_competitor_ranks \
+         WHERE domain = ? AND keyword = ? AND location = ? ORDER BY id DESC LIMIT 1",
+        &[domain.into(), keyword.into(), location.into()],
+    )
+    .await?;
+    Ok(rows.first().map(|(position,)| *position))
+}
+
+/// One backlink check: the links to the site, and the domains they come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BacklinkCheck {
+    /// The backlinks counted.
+    pub backlinks: i64,
+    /// The referring domains counted.
+    pub referring_domains: i64,
+}
+
+/// Reads a backlink provider's answer: `{"backlinks": N, "referring_domains": M}`.
+///
+/// # Errors
+///
+/// The body is not JSON, or either count is missing or not a whole number.
+pub fn parse_backlinks(body: &str) -> Result<BacklinkCheck, String> {
+    let json: Json = serde_json::from_str(body)
+        .map_err(|_| "the backlink provider did not return a count".to_owned())?;
+    let count = |name: &str| {
+        json.get(name)
+            .and_then(Json::as_i64)
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| "the backlink provider did not return a count".to_owned())
+    };
+    Ok(BacklinkCheck {
+        backlinks: count("backlinks")?,
+        referring_domains: count("referring_domains")?,
+    })
+}
+
+/// Checks the site's backlinks now and stores the counts.
+///
+/// # Errors
+///
+/// The licence is not valid, the domain, the endpoint or the key is missing, the request failed,
+/// or the answer is not a count.
+pub async fn run_backlinks(
+    db: &Database,
+    site_secret: &str,
+    today: NaiveDate,
+) -> Result<BacklinkCheck, String> {
+    if !licence::unlocked(db, today)
+        .await
+        .map_err(|_| "the licence could not be read".to_owned())?
+    {
+        return Err(LOCKED.to_owned());
+    }
+    let settings = load_settings(db)
+        .await
+        .map_err(|_| "the settings could not be read".to_owned())?;
+    if settings.domain.is_empty() {
+        return Err("Enter the site's domain.".to_owned());
+    }
+    if settings.backlinks_endpoint.is_empty() {
+        return Err("Enter the backlink provider's endpoint.".to_owned());
+    }
+    let key = read_key(db, "backlinks", site_secret)
+        .await?
+        .ok_or_else(|| "No backlink provider key is saved.".to_owned())?;
+    let endpoint = settings.backlinks_endpoint.clone();
+    let domain = settings.domain.clone();
+    let body = tokio::task::spawn_blocking(move || request(&endpoint, &key, &[("domain", domain)]))
+        .await
+        .map_err(|e| e.to_string())??;
+    let check = parse_backlinks(&body)?;
+    raw::execute(
+        db,
+        "INSERT INTO insights_backlinks (domain, backlinks, referring_domains, checked_at) \
+         VALUES (?, ?, ?, ?)",
+        &[
+            settings.domain.clone().into(),
+            check.backlinks.into(),
+            check.referring_domains.into(),
+            now().into(),
+        ],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(check)
+}
+
+/// The scheduled backlink check: runs when the licence is valid and the check is set up.
+///
+/// # Errors
+///
+/// The check failed (see [`run_backlinks`]).
+pub async fn run_weekly(
+    db: &Database,
+    site_secret: &str,
+    today: NaiveDate,
+) -> Result<Option<BacklinkCheck>, String> {
+    let settings = load_settings(db)
+        .await
+        .map_err(|_| "the settings could not be read".to_owned())?;
+    let unlocked = licence::unlocked(db, today)
+        .await
+        .map_err(|_| "the licence could not be read".to_owned())?;
+    if !unlocked
+        || settings.domain.is_empty()
+        || settings.backlinks_endpoint.is_empty()
+        || read_key(db, "backlinks", site_secret).await?.is_none()
+    {
+        return Ok(None);
+    }
+    run_backlinks(db, site_secret, today).await.map(Some)
+}
+
+/// The last two backlink checks of `domain`: backlinks, referring domains and time, newest first.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn backlink_history(
+    db: &Database,
+    domain: &str,
+) -> Result<Vec<(i64, i64, String)>, Error> {
+    raw::fetch_all(
+        db,
+        "SELECT backlinks, referring_domains, checked_at FROM insights_backlinks \
+         WHERE domain = ? ORDER BY id DESC LIMIT 2",
+        &[domain.into()],
+    )
+    .await
+}
+
 fn csv_cell(value: &str) -> String {
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
@@ -502,9 +724,40 @@ pub const DAILY: crate::hooks::Action<()> = crate::hooks::Action::new("mc_insigh
 /// How often the rank check runs.
 pub const DAILY_EVERY: Duration = Duration::from_secs(60 * 60 * 24);
 
-/// Registers the daily rank check (see [`run_daily`]), with the site secret that opens the keys.
+/// The action the scheduler runs for the weekly backlink check.
+pub const WEEKLY: crate::hooks::Action<()> = crate::hooks::Action::new("mc_insights_weekly");
+/// How often the backlink check runs.
+pub const WEEKLY_EVERY: Duration = Duration::from_secs(60 * 60 * 24 * 7);
+
+/// Registers the daily rank check (see [`run_daily`]) and the weekly backlink check (see
+/// [`run_weekly`]), with the site secret that opens the keys.
 pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
     let db = std::sync::Arc::clone(scheduler.database());
+    let weekly_db = std::sync::Arc::clone(scheduler.database());
+    let weekly_secret = site_secret.clone();
+    scheduler.hooks().add_action(
+        WEEKLY,
+        crate::hooks::DEFAULT_PRIORITY,
+        crate::hooks::Owner::Core,
+        move |(): &()| {
+            let today = Utc::now().date_naive();
+            let outcome = tokio::runtime::Handle::current().block_on(run_weekly(
+                &weekly_db,
+                &weekly_secret,
+                today,
+            ));
+            match outcome {
+                Ok(Some(check)) => log::info!(
+                    "The scheduled backlink check counted {} backlinks from {} domains",
+                    check.backlinks,
+                    check.referring_domains
+                ),
+                Ok(None) => {}
+                Err(e) => log::error!("The scheduled backlink check failed: {e}"),
+            }
+        },
+    );
+    scheduler.register(WEEKLY);
     scheduler.hooks().add_action(
         DAILY,
         crate::hooks::DEFAULT_PRIORITY,
@@ -527,7 +780,7 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
     scheduler.register(DAILY);
 }
 
-/// Schedules [`DAILY`], the first run a day after the first start.
+/// Schedules [`DAILY`] and [`WEEKLY`], the first runs a period after the first start.
 ///
 /// # Errors
 ///
@@ -539,6 +792,11 @@ pub async fn schedule(
         Utc::now().naive_utc() + chrono::TimeDelta::from_std(DAILY_EVERY).unwrap_or_default();
     scheduler
         .schedule_recurring_from(first, DAILY_EVERY, DAILY)
+        .await?;
+    let first =
+        Utc::now().naive_utc() + chrono::TimeDelta::from_std(WEEKLY_EVERY).unwrap_or_default();
+    scheduler
+        .schedule_recurring_from(first, WEEKLY_EVERY, WEEKLY)
         .await
 }
 

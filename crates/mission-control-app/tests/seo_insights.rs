@@ -71,6 +71,7 @@ fn settings_for(endpoint: String) -> Settings {
         location: "us".to_owned(),
         keywords: vec!["alpha".to_owned(), "beta".to_owned()],
         rank_endpoint: endpoint,
+        ..Settings::default()
     }
 }
 
@@ -288,6 +289,12 @@ fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
                 "rank_key",
                 "report",
                 "export",
+                "competitors",
+                "competitors_report",
+                "backlinks_endpoint",
+                "backlinks_key",
+                "backlinks_run",
+                "backlinks_report",
             ] {
                 assert!(
                     html.contains(&format!("data-ignite-field=\"{name}\"")),
@@ -313,4 +320,122 @@ fn the_insights_screen_is_locked_without_a_licence_and_saves_once_unlocked() {
             "a locked screen saves nothing"
         );
     });
+}
+
+#[rocket::async_test]
+async fn competitors_are_ranked_from_the_same_results() {
+    let site = Site::new().await;
+    let db = site.db();
+    unlock(&site).await;
+    let (base, seen) = rank_provider();
+    let mut settings = settings_for(format!("{base}/rank"));
+    settings.competitors = vec!["other.test".to_owned(), "absent.test".to_owned()];
+    insights::save_settings(db, &settings).await.unwrap();
+    insights::save_key(db, "rank", "rank-key-1234", SECRET)
+        .await
+        .unwrap();
+    insights::run_daily(db, SECRET, day(2026, 11, 29))
+        .await
+        .unwrap()
+        .expect("configured and unlocked");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "no extra requests for the competitors"
+    );
+    assert_eq!(
+        insights::competitor_position(db, "other.test", "alpha", "us")
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        insights::competitor_position(db, "absent.test", "alpha", "us")
+            .await
+            .unwrap(),
+        Some(0),
+        "0 when the competitor is not in the top 100"
+    );
+}
+
+#[rocket::async_test]
+async fn backlinks_are_checked_weekly_with_their_own_key() {
+    let site = Site::new().await;
+    let db = site.db();
+    unlock(&site).await;
+    let (base, seen) = fake_server(|_| {
+        (
+            200,
+            r#"{"backlinks":120,"referring_domains":14}"#.to_owned(),
+        )
+    });
+    let mut settings = settings_for(String::new());
+    settings.backlinks_endpoint = format!("{base}/backlinks");
+    insights::save_settings(db, &settings).await.unwrap();
+    insights::save_key(db, "backlinks", "bl-key-5678", SECRET)
+        .await
+        .unwrap();
+    let check = insights::run_weekly(db, SECRET, day(2026, 11, 29))
+        .await
+        .unwrap()
+        .expect("configured and unlocked");
+    assert_eq!(
+        check,
+        insights::BacklinkCheck {
+            backlinks: 120,
+            referring_domains: 14
+        }
+    );
+    let request = seen.lock().unwrap()[0].clone();
+    assert!(request.contains("domain=example.test"), "{request}");
+    assert!(
+        request
+            .to_lowercase()
+            .contains("authorization: bearer bl-key-5678"),
+        "{request}"
+    );
+    let history = insights::backlink_history(db, "example.test")
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!((history[0].0, history[0].1), (120, 14));
+}
+
+#[rocket::async_test]
+async fn the_weekly_backlink_check_is_gated_and_refuses_a_bad_answer() {
+    let site = Site::new().await;
+    let db = site.db();
+    let (base, seen) = fake_server(|_| (200, r#"{"backlinks":1}"#.to_owned()));
+    let mut settings = settings_for(String::new());
+    settings.backlinks_endpoint = format!("{base}/backlinks");
+    insights::save_settings(db, &settings).await.unwrap();
+    insights::save_key(db, "backlinks", "bl-key-5678", SECRET)
+        .await
+        .unwrap();
+    assert!(
+        insights::run_weekly(db, SECRET, day(2026, 11, 29))
+            .await
+            .unwrap()
+            .is_none(),
+        "locked: no check"
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    unlock(&site).await;
+    assert!(
+        insights::run_weekly(db, SECRET, day(2026, 11, 29))
+            .await
+            .is_err(),
+        "an answer without referring domains is refused"
+    );
+}
+
+#[test]
+fn competitors_are_domains_and_at_most_ten() {
+    assert_eq!(
+        insights::parse_domains("other.test\n\nexample.org\n").unwrap(),
+        vec!["other.test".to_owned(), "example.org".to_owned()]
+    );
+    assert!(insights::parse_domains("https://other.test/").is_err());
+    let eleven: String = (0..11).map(|i| format!("site{i}.test\n")).collect();
+    assert!(insights::parse_domains(&eleven).is_err());
 }

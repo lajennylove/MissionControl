@@ -2025,6 +2025,36 @@ pub fn insights_fields() -> Vec<FieldDef> {
             FieldKindDef::Text,
         ),
         field(
+            "competitors",
+            "Competitor domains (one per line, at most 10; ranked from the same results)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "competitors_report",
+            "Competitors: each keyword's latest position",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "backlinks_endpoint",
+            "Backlink provider endpoint",
+            FieldKindDef::Url,
+        ),
+        field(
+            "backlinks_key",
+            "Backlink provider key (leave blank to keep the saved one; sealed in the database)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "backlinks_run",
+            "Check the backlinks now (saving with this box ticked runs one check; a check runs weekly)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "backlinks_report",
+            "Backlinks: the last two checks",
+            FieldKindDef::Textarea,
+        ),
+        field(
             "report",
             "Positions: each keyword's last two checks",
             FieldKindDef::Textarea,
@@ -2083,6 +2113,41 @@ pub async fn insights_read(db: &Database, site_secret: &str, row: &mut Row) -> R
         "export".into(),
         json!(insights::latest_csv(db, &settings).await?),
     );
+    let mut competitor_lines = Vec::new();
+    for competitor in &settings.competitors {
+        for keyword in &settings.keywords {
+            let line =
+                match insights::competitor_position(db, competitor, keyword, &settings.location)
+                    .await?
+                {
+                    Some(0) => format!(
+                        "{competitor} for {keyword}: not in the top {}",
+                        insights::RESULTS
+                    ),
+                    Some(position) => format!("{competitor} for {keyword}: position {position}"),
+                    None => format!("{competitor} for {keyword}: not checked yet"),
+                };
+            competitor_lines.push(line);
+        }
+    }
+    let mut backlink_lines = Vec::new();
+    for (backlinks, referring, when) in insights::backlink_history(db, &settings.domain).await? {
+        backlink_lines.push(format!(
+            "{backlinks} backlinks from {referring} referring domains (checked {when})"
+        ));
+    }
+    row.insert("competitors".into(), json!(settings.competitors.join("\n")));
+    row.insert(
+        "competitors_report".into(),
+        json!(competitor_lines.join("\n")),
+    );
+    row.insert(
+        "backlinks_endpoint".into(),
+        json!(settings.backlinks_endpoint),
+    );
+    row.insert("backlinks_key".into(), json!(""));
+    row.insert("backlinks_run".into(), json!(false));
+    row.insert("backlinks_report".into(), json!(backlink_lines.join("\n")));
     Ok(())
 }
 
@@ -2149,17 +2214,58 @@ pub async fn insights_save(
             "The rank provider endpoint is an http or https address.",
         )])));
     }
+    if let Some(key) = text(input, "backlinks_key").filter(|k| !k.is_empty())
+        && let Err(message) = insights::save_key(db, "backlinks", &key, site_secret).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "backlinks_key",
+            message,
+        )])));
+    }
+    let competitors = match insights::parse_domains(&text(input, "competitors").unwrap_or_default())
+    {
+        Ok(competitors) => competitors,
+        Err(message) => {
+            return Ok(Err(ValidationError::with_messages([(
+                "competitors",
+                message,
+            )])));
+        }
+    };
+    let backlinks_endpoint = text(input, "backlinks_endpoint")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !backlinks_endpoint.is_empty()
+        && !(backlinks_endpoint.starts_with("http://")
+            || backlinks_endpoint.starts_with("https://"))
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "backlinks_endpoint",
+            "The backlink provider endpoint is an http or https address.",
+        )])));
+    }
     let settings = insights::Settings {
         domain,
         location,
         keywords,
         rank_endpoint,
+        competitors,
+        backlinks_endpoint,
     };
     insights::save_settings(db, &settings).await?;
     if flag(input, "run").unwrap_or(false)
         && let Err(message) = insights::run_ranks(db, site_secret, today).await
     {
         return Ok(Err(ValidationError::with_messages([("run", message)])));
+    }
+    if flag(input, "backlinks_run").unwrap_or(false)
+        && let Err(message) = insights::run_backlinks(db, site_secret, today).await
+    {
+        return Ok(Err(ValidationError::with_messages([(
+            "backlinks_run",
+            message,
+        )])));
     }
     Ok(Ok(()))
 }

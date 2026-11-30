@@ -43,6 +43,7 @@ mod m20261129100300_add_visitor_to_not_found_logs;
 mod m20261129100400_add_status_to_site_audit_scans;
 mod m20261129100500_add_field_data_to_pagespeed_reports;
 mod m20261129110000_create_insights_ranks_table;
+mod m20261129110100_create_insights_competitors_and_backlinks_tables;
 
 /// Every core migration, in order. `run` applies the pending ones as one batch, and `rollback`
 /// reverts the last batch.
@@ -81,5 +82,6 @@ pub fn migrator() -> Result<Migrator, Error> {
         m20261129100400_add_status_to_site_audit_scans::migration(),
         m20261129100500_add_field_data_to_pagespeed_reports::migration(),
         m20261129110000_create_insights_ranks_table::migration(),
+        m20261129110100_create_insights_competitors_and_backlinks_tables::migration(),
     ])
 }

@@ -531,6 +531,13 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Keywords").schema(["domain", "location", "keywords", "run"]),
             Section::make("Rank provider").schema(["rank_endpoint", "rank_key"]),
             Section::make("Positions").schema(["report", "export"]),
+            Section::make("Competitors").schema(["competitors", "competitors_report"]),
+            Section::make("Backlinks").schema([
+                "backlinks_endpoint",
+                "backlinks_key",
+                "backlinks_run",
+                "backlinks_report",
+            ]),
         ],
         SeoScreen::Licence => vec![
             Section::make("Key").schema(["api_key"]),
