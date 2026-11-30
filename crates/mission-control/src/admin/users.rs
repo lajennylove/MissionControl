@@ -55,10 +55,10 @@ use mission_control_core::content::set_user_meta;
 use mission_control_core::hooks::Hooks;
 use mission_control_core::hooks::names::{MC_PROFILE_UPDATE, MC_USER_REGISTER};
 use mission_control_core::hooks::payloads::{ProfileUpdate, UserRegister};
+use mission_control_core::users::new_user_notice;
 use mission_control_core::users::profile::{
     EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
 };
-use mission_control_core::users::new_user_notice;
 use mission_control_core::users::{
     ADMINISTRATOR, IGNITE_SUPER_ADMIN, WORDPRESS_ROLES, default_role, new_user_default_role,
 };

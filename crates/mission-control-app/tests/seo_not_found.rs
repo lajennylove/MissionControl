@@ -128,7 +128,12 @@ async fn the_automatic_redirect_catches_every_404() {
 /// A fake mail transport: it keeps each message it is given and answers with an id, as a mail
 /// plugin does. Returns what it kept.
 fn recording_transport(client: &Client) -> Arc<Mutex<Vec<MailMessage>>> {
-    let hooks = Arc::clone(client.rocket().state::<Arc<Hooks>>().expect("hooks are managed"));
+    let hooks = Arc::clone(
+        client
+            .rocket()
+            .state::<Arc<Hooks>>()
+            .expect("hooks are managed"),
+    );
     let sent: Arc<Mutex<Vec<MailMessage>>> = Arc::default();
     let seen = Arc::clone(&sent);
     hooks.add_filter(

@@ -22,7 +22,12 @@ type Sent = Arc<Mutex<Vec<MailMessage>>>;
 
 /// A fake mail transport: keeps each message and answers with an id, as a mail plugin does.
 fn recording_transport(client: &Client) -> Sent {
-    let hooks = Arc::clone(client.rocket().state::<Arc<Hooks>>().expect("hooks are managed"));
+    let hooks = Arc::clone(
+        client
+            .rocket()
+            .state::<Arc<Hooks>>()
+            .expect("hooks are managed"),
+    );
     let sent: Sent = Arc::default();
     let seen = Arc::clone(&sent);
     hooks.add_filter(
@@ -106,10 +111,7 @@ fn creating_a_user_mails_the_administrator_and_the_new_user_a_reset_link() {
             + prefix.len();
         let rest = &text[start..];
         let (reset_token, query) = rest.split_once('?').expect("the link has the email");
-        assert!(
-            query.starts_with("email=eddie%40example.test"),
-            "{query}"
-        );
+        assert!(query.starts_with("email=eddie%40example.test"), "{query}");
         // The link is the one Ignite's reset page checks: its token matches the stored hash.
         let hash: String = raw::fetch_scalar(
             db.as_ref(),
