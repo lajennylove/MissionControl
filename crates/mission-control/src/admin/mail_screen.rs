@@ -19,7 +19,9 @@ use mission_control_core::mail_auth::{self, Check, Verdict};
 use mission_control_core::mail_log::{self, Outcome};
 use mission_control_core::mail_oauth::{self, Provider};
 use mission_control_core::mail_settings;
-use mission_control_core::plugins::{AuthMechanism, SmtpConfig, SmtpEncryption, smtp_probe};
+use mission_control_core::plugins::{
+    AuthMechanism, Plugins, SmtpConfig, SmtpEncryption, smtp_probe,
+};
 use orbit_orm::Database;
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::{ContentType, Method, Status};
@@ -1041,6 +1043,39 @@ fn tab_items(view: &str) -> Vec<(String, String, bool)> {
 
 /// The Mail page for `view`, with the notice (if any) and the form token: a note, the tabs,
 /// then the view's section. The page heading is the admin's (one h1 on the page).
+/// Whether the Mail plugin (slug `mail`) is installed and active: `None` when it is not
+/// installed, `Some(false)` when installed but inactive, `Some(true)` when active.
+async fn mail_plugin_state(request: &Request<'_>) -> Option<bool> {
+    let plugins = request.rocket().state::<Arc<Plugins>>()?;
+    let installed = plugins.installed().await.ok()?;
+    installed
+        .iter()
+        .find(|p| p.manifest.slug == "mail")
+        .map(|p| p.active)
+}
+
+/// The Mail page's notice about its transport: when the Mail plugin is inactive, the notice and
+/// an Activate button, which posts to the plugin's own activate action (the same as the Plugins
+/// screen's). Nothing once it is active.
+fn plugin_notice(look: Look, token: &str, plugin: Option<bool>) -> String {
+    match plugin {
+        Some(true) => String::new(),
+        None => look.notice(
+            false,
+            "The Mail plugin is not installed, so mail cannot be sent. Install it on the Plugins screen.",
+        ),
+        Some(false) => format!(
+            "{}<form method=\"post\" action=\"{ADMIN_PATH}/plugins/mail/actions/activate\">{}<input type=\"hidden\" name=\"_back\" value=\"{ADMIN_PATH}{MAIL_PATH}\">{}</form>",
+            look.notice(
+                false,
+                "The Mail plugin is installed but not active, so mail cannot be sent. Activate it to send through the mailer chosen below.",
+            ),
+            hidden_token(token),
+            look.button("Activate the Mail plugin", true),
+        ),
+    }
+}
+
 pub(crate) async fn fragment(
     db: &Database,
     view: &str,
@@ -1048,7 +1083,9 @@ pub(crate) async fn fragment(
     notice: Option<&str>,
     token: &str,
     look: Look,
+    plugin: Option<bool>,
 ) -> String {
+    let mail_plugin = plugin_notice(look, token, plugin);
     let values = settings_map(db).await;
     let body = match view {
         "setup" => setup_section(look, db, &values, step, token).await,
@@ -1068,7 +1105,7 @@ pub(crate) async fn fragment(
         MAIL_STYLE.to_owned()
     };
     format!(
-        "<div class=\"mc-mail\">{style}{}{}{notice}{body}</div>",
+        "<div class=\"mc-mail\">{style}{}{}{mail_plugin}{notice}{body}</div>",
         look.note("Choose how mail is sent, check the transport, and read the log."),
         look.tabs(&tab_items(view)),
     )
@@ -1604,6 +1641,7 @@ impl Fairing for MailViews {
             .into_iter()
             .find(|(k, _)| k == "step")
             .and_then(|(_, v)| v.parse::<usize>().ok());
+        let plugin = mail_plugin_state(request).await;
         let block = fragment(
             db,
             &view,
@@ -1611,6 +1649,7 @@ impl Fairing for MailViews {
             Some(&query),
             token.value(),
             Look::of(&user),
+            plugin,
         )
         .await;
         let Ok(html) = response.body_mut().to_string().await else {

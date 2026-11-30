@@ -5,7 +5,9 @@
 
 mod admin_support;
 
-use admin_support::{choose_theme, get, location, post, run, sign_in, token, user};
+use admin_support::{
+    choose_theme, get, location, post, run, run_with_plugins, sign_in, token, user,
+};
 
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::mail_log::recent;
@@ -817,5 +819,47 @@ fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
         assert!(html.contains("WXYZ"), "the last four are shown");
         assert!(!html.contains("em_fake_key"), "the key is never shown");
         assert!(html.contains("name=\"EMAILIT_API_KEY\""), "the key box is in the Emailit card");
+    });
+}
+
+#[test]
+fn the_mail_page_says_when_the_mail_plugin_is_inactive_and_activates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    // A fresh install: the bundled Mail plugin is copied in, inactive.
+    mission_control_app::install::plugins::copy_missing(&plugins).unwrap();
+    run_with_plugins("mail_plugin_notice", &plugins.clone(), |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in ["", "wordpress"] {
+            choose_theme(&client, theme).await;
+            let (status, html) = get(&client, "/mc-admin/mail").await;
+            assert_eq!(status, Status::Ok, "{theme}");
+            assert!(
+                html.contains("The Mail plugin is installed but not active"),
+                "{theme}: the notice"
+            );
+            assert!(
+                html.contains("action=\"/mc-admin/plugins/mail/actions/activate\""),
+                "{theme}: the Activate form"
+            );
+            assert!(html.contains("Activate the Mail plugin"), "{theme}: the Activate button");
+        }
+        // The button posts to the plugin's activate action; once active, the notice goes.
+        let csrf = token(&client).await;
+        let activated = post(
+            &client,
+            "/mc-admin/plugins/mail/actions/activate",
+            &[("_token", &csrf), ("_back", "/mc-admin/mail")],
+        )
+        .await;
+        assert_eq!(activated.status(), Status::SeeOther);
+        let went = location(&activated);
+        drop(activated);
+        let (_, html) = get(&client, "/mc-admin/mail").await;
+        assert!(
+            !html.contains("installed but not active"),
+            "the notice is gone once the plugin is active (activate went to {went})"
+        );
     });
 }
