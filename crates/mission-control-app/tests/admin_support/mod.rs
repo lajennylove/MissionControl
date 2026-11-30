@@ -96,6 +96,13 @@ where
     // SAFETY: no other thread reads or writes the environment now. Every flow of this process
     // holds `LOCK`; the runtime above is gone, and the next one starts after this call.
     unsafe { std::env::set_var("DATABASE_URL", scratch.url()) };
+    // Cleared when the flow ends or panics, so the next flow of this process starts clean.
+    let _teardown = Teardown {
+        known: ignite_panel::ignite_core::runtime_resources()
+            .iter()
+            .map(|resource| resource.slug().to_owned())
+            .collect(),
+    };
     let url = scratch.url().to_owned();
     rocket::async_test(async move {
         run_migrations(&url).await.expect("migrates");
@@ -112,9 +119,28 @@ where
         flow(client, Arc::clone(&db)).await;
         db.close().await;
     });
-    // SAFETY: as above.
-    unsafe { std::env::remove_var("DATABASE_URL") };
     drop(scratch);
+}
+
+/// When the flow ends or panics, clears what it left in the process: `DATABASE_URL`, and the
+/// Ignite resources and policies it registered (the post types and taxonomies it created, whose
+/// slugs the next flow would find taken). `known` holds the resources registered before the flow.
+struct Teardown {
+    known: Vec<String>,
+}
+
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        // SAFETY: as in `run_in`: every flow of this process holds `LOCK` while this guard lives.
+        unsafe { std::env::remove_var("DATABASE_URL") };
+        for resource in ignite_panel::ignite_core::runtime_resources() {
+            let slug = resource.slug();
+            if !self.known.iter().any(|known| known == slug) {
+                let _ = ignite_panel::ignite_core::unregister_runtime(slug);
+                ignite_panel::ignite_core::unregister_policy(slug);
+            }
+        }
+    }
 }
 
 pub fn form(fields: &[(&str, &str)]) -> String {
