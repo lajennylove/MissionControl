@@ -263,7 +263,7 @@ async fn seo_llms_update(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };
@@ -310,7 +310,7 @@ async fn seo_robots_update(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };
@@ -357,7 +357,7 @@ async fn seo_redirects_store(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };
@@ -387,7 +387,7 @@ async fn seo_schemas_update(
     app: App<'_>,
     data: Data<'_>,
 ) -> Reply {
-    let params = match params(origin, content_type, limits, data).await {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
         Ok(params) => params,
         Err(e) => return Reply(Err(e)),
     };
