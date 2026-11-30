@@ -177,6 +177,52 @@ async fn attachment(
                 });
             array.insert("width".into(), width);
             array.insert("height".into(), height);
+            // ACF's keys beyond the above (`wp_prepare_attachment_for_js`): the file's size, the
+            // author's id as text, the attachment's page (WordPress's plain link) and, for an image,
+            // each size with its URL, dimensions and orientation.
+            let filesize = attachment
+                .metadata
+                .as_ref()
+                .map_or(Value::Null, |m| json!(m.filesize));
+            array.insert("filesize".into(), filesize);
+            array.insert("author".into(), json!(attachment.author_id.to_string()));
+            array.insert(
+                "link".into(),
+                json!(format!("{}/?attachment_id={}", cx.home, attachment.id)),
+            );
+            if let Some(metadata) = &attachment.metadata {
+                let folder = attachment
+                    .file
+                    .rsplit_once('/')
+                    .map_or(String::new(), |(folder, _)| format!("{folder}/"));
+                let size_url = |file: &str| {
+                    format!(
+                        "{}{}/{folder}{file}",
+                        cx.home,
+                        crate::rest::media::UPLOADS_PATH
+                    )
+                };
+                let described = |url: String, width: u32, height: u32| {
+                    let orientation = if height > width {
+                        "portrait"
+                    } else {
+                        "landscape"
+                    };
+                    json!({"url": url, "width": width, "height": height, "orientation": orientation})
+                };
+                let mut sizes = Map::new();
+                for (name, size) in &metadata.sizes {
+                    sizes.insert(
+                        name.clone(),
+                        described(size_url(&size.file), size.width, size.height),
+                    );
+                }
+                sizes.insert(
+                    "full".into(),
+                    described(url.clone(), metadata.width, metadata.height),
+                );
+                array.insert("sizes".into(), Value::Object(sizes));
+            }
             Ok(Value::Object(array))
         }
     }
