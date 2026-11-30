@@ -51,3 +51,33 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use mission_control_core::plugins::Manifest;
+
+    #[test]
+    fn each_bundled_plugin_folder_is_named_for_its_manifest_slug() {
+        for slug in bundled_slugs() {
+            let (_, bytes) = BUNDLED_PLUGINS
+                .iter()
+                .find(|(path, _)| *path == format!("{slug}/plugin.toml"))
+                .unwrap_or_else(|| panic!("{slug} has no plugin.toml"));
+            let manifest = Manifest::parse_bytes(bytes).expect("the manifest parses");
+            assert_eq!(manifest.slug, slug, "the folder `{slug}` names another slug");
+        }
+    }
+
+    #[test]
+    fn each_bundled_plugin_ships_its_module() {
+        for slug in bundled_slugs() {
+            assert!(
+                BUNDLED_PLUGINS
+                    .iter()
+                    .any(|(path, _)| *path == format!("{slug}/plugin.wasm")),
+                "the bundled `{slug}` has no plugin.wasm"
+            );
+        }
+    }
+}

@@ -19,7 +19,9 @@ use mission_control_core::mail_auth::{self, Check, Verdict};
 use mission_control_core::mail_log::{self, Outcome};
 use mission_control_core::mail_oauth::{self, Provider};
 use mission_control_core::mail_settings;
-use mission_control_core::plugins::{AuthMechanism, SmtpConfig, SmtpEncryption, smtp_probe};
+use mission_control_core::plugins::{
+    AuthMechanism, Plugins, SmtpConfig, SmtpEncryption, smtp_probe,
+};
 use orbit_orm::Database;
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::{ContentType, Method, Status};
@@ -266,8 +268,12 @@ enum Tone {
 
 /// Both themes: a table wider than the page scrolls in its own box, so a phone's page never
 /// scrolls sideways.
-const MAIL_STYLE: &str =
-    "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }</style>";
+const MAIL_STYLE: &str = "<style>.mc-mail .mc-mail-scroll { overflow-x: auto; max-width: 100%; }\
+    .mc-mail .mc-mail-cards { display: grid; margin: 0 0 16px; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; }\
+    .mc-mail .mc-mail-cards > section { margin: 0; display: flex; flex-direction: column; }\
+    @media (min-width: 48rem) { .mc-mail .mc-mail-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }\
+    @media (min-width: 64rem) { .mc-mail .mc-mail-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }\
+    </style>";
 
 /// The WordPress theme's status colours and spacing, which its layout does not name. Scoped to
 /// the Mail page.
@@ -281,6 +287,13 @@ const WP_STYLE: &str = "<style>\
     .mc-mail .mc-mail-section h3 { color: #1d2327; font-size: 1.1em; margin: 1.5em 0 0.3em; }\
     .mc-mail .form-table { margin-top: 0.5em; }\
     .mc-mail .form-table th { width: 200px; }\
+    .mc-mail .form-table td { padding: 10px; vertical-align: top; }\
+    .mc-mail .form-table th { padding: 10px; vertical-align: top; text-align: left; }\
+    .mc-mail input:not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"submit\"]):not([type=\"hidden\"]), .mc-mail select { box-sizing: border-box; height: 32px; min-height: 32px; margin: 0; padding: 0 8px; font-size: 14px; line-height: 2; }\
+    .mc-mail .mc-mail-card { background: #fff; border: 1px solid #c3c4c7; border-radius: 4px; padding: 0.25em 1.25em 1em; margin: 0 0 16px; }\
+    .mc-mail .mc-mail-card h3 { color: #1d2327; font-size: 1.1em; margin: 0.9em 0 0.2em; }\
+    .mc-mail p.submit { margin: 16px 0 0; padding: 0; }\
+    body.wp-admin .mc-mail .button, body.wp-admin .mc-mail a.button, body.wp-admin .mc-mail button { margin-top: 8px; margin-bottom: 8px; }\
     </style>";
 
 impl Look {
@@ -301,6 +314,21 @@ impl Look {
                 " class=\"text-lg font-semibold\"",
                 "text-sm",
             )
+        };
+        format!(
+            "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
+             <h2 id=\"{id}-title\"{heading}>{}</h2><p class=\"{text}\">{}</p>{body}</section>",
+            escape(title),
+            escape(lead)
+        )
+    }
+
+    /// A section drawn as a card, like the provider cards: its heading, its line, and its body.
+    fn card_section(self, id: &str, title: &str, lead: &str, body: &str) -> String {
+        let (class, heading, text) = if self.wordpress {
+            ("mc-mail-section mc-mail-card", "", "description")
+        } else {
+            ("ig-card mb-6", " class=\"text-lg font-semibold\"", "text-sm")
         };
         format!(
             "<section id=\"{id}\" class=\"{class}\" aria-labelledby=\"{id}-title\">\
@@ -528,9 +556,26 @@ fn hidden_token(token: &str) -> String {
 }
 
 /// The settings form: one input per setting, prefilled, then the secrets and Save.
-fn settings_form(look: Look, token: &str, values: &[(String, String)], secrets: &str) -> String {
+/// One provider's card: its id, its heading, one line on what it is for, and its body (fields,
+/// secrets, a connect link). Every card is in the form, so a save sends every setting.
+fn provider_card(look: Look, id: &str, title: &str, lead: &str, body: &str) -> String {
+    let (class, text) = if look.wordpress {
+        ("mc-mail-card", "description")
+    } else {
+        ("ig-card mb-4", "text-sm")
+    };
+    format!(
+        "<section id=\"mc-mail-card-{id}\" class=\"{class}\" aria-labelledby=\"mc-mail-card-{id}-title\">\
+         <h3 id=\"mc-mail-card-{id}-title\">{}</h3><p class=\"{text}\">{}</p>{body}</section>",
+        escape(title),
+        escape(lead)
+    )
+}
+
+/// The fields `names` of a card, prefilled, in the form's table or stack.
+fn card_fields(look: Look, values: &[(String, String)], names: &[&str]) -> String {
     let mut rows = String::new();
-    for name in FORM_NAMES {
+    for name in names {
         let value = setting(values, name).unwrap_or("");
         rows.push_str(&look.field(
             name,
@@ -539,10 +584,266 @@ fn settings_form(look: Look, token: &str, values: &[(String, String)], secrets: 
             "",
         ));
     }
+    look.fields(&rows)
+}
+
+/// The secrets of a card, from the offered `states`, or a line saying which mailer shows them.
+fn card_secrets(
+    look: Look,
+    states: &[(String, mail_settings::SecretStatus)],
+    names: &[&str],
+    hint: &str,
+) -> String {
+    let mine: Vec<(String, mail_settings::SecretStatus)> = states
+        .iter()
+        .filter(|(name, _)| names.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    if mine.is_empty() {
+        look.note(hint)
+    } else {
+        secret_table(look, &mine, true)
+    }
+}
+
+/// Emailit's card body: its key, always in its own labelled box (whichever mailer is chosen). The
+/// saved key is shown only by its last four characters; an empty box keeps it, and the key is
+/// sealed with the site secret on save. A line says to choose Emailit when it is not the mailer.
+fn emailit_body(
+    look: Look,
+    values: &[(String, String)],
+    states: &[(String, mail_settings::SecretStatus)],
+) -> String {
+    let name = "EMAILIT_API_KEY";
+    let saved = match states.iter().find(|(n, _)| n.as_str() == name).map(|(_, s)| s) {
+        Some(mail_settings::SecretStatus::Set(masked)) => {
+            look.tone(Tone::Good, &format!("<code>{}</code>", escape(masked)))
+        }
+        Some(mail_settings::SecretStatus::Unreadable) => look.tone(
+            Tone::Bad,
+            "cannot be opened with the site secret: enter it again",
+        ),
+        _ => look.tone(Tone::Bad, "not set"),
+    };
+    let control = format!(
+        "<input type=\"password\" id=\"{name}\" name=\"{name}\" autocomplete=\"new-password\" placeholder=\"leave empty to keep\" class=\"{}\"> <label><input type=\"checkbox\" name=\"clear_{name}\"> remove</label>",
+        look.input_class()
+    );
+    let class = if look.wordpress { "description" } else { "text-xs" };
+    let note = format!(
+        "<p class=\"{class}\">Saved: {saved}. A saved value is shown only by its last four characters. It is sealed with the site secret.</p>"
+    );
+    let hint = if setting(values, "MAIL_MAILER") == Some("emailit") {
+        String::new()
+    } else {
+        look.note("Choose Emailit as the mailer to enter its key.")
+    };
     format!(
-        "<form method=\"post\" action=\"{ADMIN_PATH}{MAIL_PATH}/settings\">{}{}{secrets}{}</form>",
+        "{}{note}{hint}",
+        look.fields(&look.field(name, "Emailit API key", &control, ""))
+    )
+}
+
+/// The settings form: one card per provider (General, SMTP, Mailgun, SendGrid, SparkPost, Gmail,
+/// Outlook), each with its own fields and secrets, then Save. Every setting is in the form, so
+/// the save is the same as with one flat form.
+fn settings_form(
+    look: Look,
+    token: &str,
+    values: &[(String, String)],
+    states: &[(String, mail_settings::SecretStatus)],
+) -> String {
+    let base = format!("{ADMIN_PATH}{MAIL_PATH}");
+    // The Mailer is a choice of every mailer the plugin knows (Emailit among them), with the
+    // saved one selected; its name is unchanged.
+    let mailer_choice = {
+        let saved = setting(values, "MAIL_MAILER");
+        let mut options = String::new();
+        for m in mail_settings::MAILERS {
+            let sel = if Some(m) == saved { " selected" } else { "" };
+            options.push_str(&format!("<option value=\"{m}\"{sel}>{m}</option>"));
+        }
+        format!(
+            "<select id=\"MAIL_MAILER\" name=\"MAIL_MAILER\" class=\"{}\">{options}</select>",
+            look.input_class()
+        )
+    };
+    let general = {
+        let mut rows = String::new();
+        for name in [
+            "MAIL_DKIM_SELECTOR",
+            "MAIL_MAILER",
+            "MAIL_FROM_ADDRESS",
+            "MAIL_FROM_NAME",
+            "MAIL_ENCRYPTION",
+        ] {
+            if name == "MAIL_MAILER" {
+                rows.push_str(&look.field(name, label_of(name), &mailer_choice, ""));
+            } else {
+                let value = setting(values, name).unwrap_or("");
+                rows.push_str(&look.field(
+                    name,
+                    label_of(name),
+                    &look.input("text", name, value, ""),
+                    "",
+                ));
+            }
+        }
+        look.fields(&rows)
+    };
+    let smtp = format!(
+        "{}{}",
+        card_fields(
+            look,
+            values,
+            &["MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_AUTH"]
+        ),
+        card_secrets(
+            look,
+            states,
+            &["MAIL_PASSWORD"],
+            "Choose SMTP as the mailer to enter its password."
+        ),
+    );
+    let mailgun = format!(
+        "{}{}",
+        card_fields(look, values, &["MAILGUN_DOMAIN", "MAILGUN_ENDPOINT"]),
+        card_secrets(
+            look,
+            states,
+            &["MAILGUN_SECRET"],
+            "Choose Mailgun as the mailer to enter its key."
+        ),
+    );
+    let sendgrid = format!(
+        "{}{}",
+        card_fields(look, values, &["SENDGRID_REGION"]),
+        card_secrets(
+            look,
+            states,
+            &["SENDGRID_API_KEY"],
+            "Choose SendGrid as the mailer to enter its key."
+        ),
+    );
+    let sparkpost = format!(
+        "{}{}",
+        card_fields(look, values, &["SPARKPOST_REGION"]),
+        card_secrets(
+            look,
+            states,
+            &["SPARKPOST_API_KEY"],
+            "Choose SparkPost as the mailer to enter its key."
+        ),
+    );
+    // Gmail and Outlook: the client id and secret, then the connect button (the same link as
+    // the Connections table).
+    let oauth = |slug: &str, label: &str, field: &str, secret: &str| {
+        format!(
+            "{}{}{}",
+            card_fields(look, values, &[field]),
+            card_secrets(
+                look,
+                states,
+                &[secret],
+                &format!("Choose {label} as the mailer to enter its client secret.")
+            ),
+            look.link(
+                &format!("{base}/oauth/{slug}/redirect"),
+                &format!("Connect {label}"),
+                false
+            ),
+        )
+    };
+    // The keys of the other mailers (Emailit, Mailjet, Postmark and the rest) keep their own card,
+    // so none of them is lost from the form.
+    let named = [
+        "MAIL_PASSWORD",
+        "MAILGUN_SECRET",
+        "SENDGRID_API_KEY",
+        "SPARKPOST_API_KEY",
+        "GMAIL_CLIENT_SECRET",
+        "OUTLOOK_CLIENT_SECRET",
+        "EMAILIT_API_KEY",
+    ];
+    let others: Vec<&str> = states
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !named.contains(name))
+        .collect();
+    let cards = [
+        provider_card(
+            look,
+            "general",
+            "General",
+            "Who the mail comes from, and the mailer that sends it.",
+            &general,
+        ),
+        provider_card(
+            look,
+            "smtp",
+            "SMTP",
+            "The server and the login for mail sent through an SMTP server.",
+            &smtp,
+        ),
+        provider_card(
+            look,
+            "mailgun",
+            "Mailgun",
+            "The domain and endpoint of your Mailgun account, and its key.",
+            &mailgun,
+        ),
+        provider_card(
+            look,
+            "sendgrid",
+            "SendGrid",
+            "The region of your SendGrid account, and its key.",
+            &sendgrid,
+        ),
+        provider_card(
+            look,
+            "sparkpost",
+            "SparkPost",
+            "The region of your SparkPost account, and its key.",
+            &sparkpost,
+        ),
+        provider_card(
+            look,
+            "gmail",
+            "Gmail",
+            "Sends through your Google account: the client id and secret, then connect.",
+            &oauth("gmail", "Gmail", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET"),
+        ),
+        provider_card(
+            look,
+            "outlook",
+            "Outlook",
+            "Sends through your Microsoft account: the client id and secret, then connect.",
+            &oauth("outlook", "Outlook", "OUTLOOK_CLIENT_ID", "OUTLOOK_CLIENT_SECRET"),
+        ),
+        provider_card(
+            look,
+            "emailit",
+            "Emailit",
+            "Sends through Emailit with its API key, sealed with the site secret.",
+            &emailit_body(look, values, states),
+        ),
+        provider_card(
+            look,
+            "other",
+            "Other mailers",
+            "The key of any other mailer: choose it in General, then enter its key here.",
+            &card_secrets(
+                look,
+                states,
+                &others,
+                "Choose a mailer that needs a key to enter it here."
+            ),
+        ),
+    ]
+    .concat();
+    format!(
+        "<form method=\"post\" action=\"{base}/settings\">{}<div class=\"mc-mail-cards\">{cards}</div>{}</form>",
         hidden_token(token),
-        look.fields(&rows),
         look.actions(&look.button("Save the mail settings", true)),
     )
 }
@@ -742,6 +1043,39 @@ fn tab_items(view: &str) -> Vec<(String, String, bool)> {
 
 /// The Mail page for `view`, with the notice (if any) and the form token: a note, the tabs,
 /// then the view's section. The page heading is the admin's (one h1 on the page).
+/// Whether the Mail plugin (slug `mail`) is installed and active: `None` when it is not
+/// installed, `Some(false)` when installed but inactive, `Some(true)` when active.
+async fn mail_plugin_state(request: &Request<'_>) -> Option<bool> {
+    let plugins = request.rocket().state::<Arc<Plugins>>()?;
+    let installed = plugins.installed().await.ok()?;
+    installed
+        .iter()
+        .find(|p| p.manifest.slug == "mail")
+        .map(|p| p.active)
+}
+
+/// The Mail page's notice about its transport: when the Mail plugin is inactive, the notice and
+/// an Activate button, which posts to the plugin's own activate action (the same as the Plugins
+/// screen's). Nothing once it is active.
+fn plugin_notice(look: Look, token: &str, plugin: Option<bool>) -> String {
+    match plugin {
+        Some(true) => String::new(),
+        None => look.notice(
+            false,
+            "The Mail plugin is not installed, so mail cannot be sent. Install it on the Plugins screen.",
+        ),
+        Some(false) => format!(
+            "{}<form method=\"post\" action=\"{ADMIN_PATH}/plugins/mail/actions/activate\">{}<input type=\"hidden\" name=\"_back\" value=\"{ADMIN_PATH}{MAIL_PATH}\">{}</form>",
+            look.notice(
+                false,
+                "The Mail plugin is installed but not active, so mail cannot be sent. Activate it to send through the mailer chosen below.",
+            ),
+            hidden_token(token),
+            look.button("Activate the Mail plugin", true),
+        ),
+    }
+}
+
 pub(crate) async fn fragment(
     db: &Database,
     view: &str,
@@ -749,7 +1083,9 @@ pub(crate) async fn fragment(
     notice: Option<&str>,
     token: &str,
     look: Look,
+    plugin: Option<bool>,
 ) -> String {
+    let mail_plugin = plugin_notice(look, token, plugin);
     let values = settings_map(db).await;
     let body = match view {
         "setup" => setup_section(look, db, &values, step, token).await,
@@ -769,7 +1105,7 @@ pub(crate) async fn fragment(
         MAIL_STYLE.to_owned()
     };
     format!(
-        "<div class=\"mc-mail\">{style}{}{}{notice}{body}</div>",
+        "<div class=\"mc-mail\">{style}{}{}{mail_plugin}{notice}{body}</div>",
         look.note("Choose how mail is sent, check the transport, and read the log."),
         look.tabs(&tab_items(view)),
     )
@@ -785,7 +1121,12 @@ async fn main_section(
     let mailer = setting(values, "MAIL_MAILER");
     let rows = mail_log::recent(db, 100).await.unwrap_or_default();
     let base = format!("{ADMIN_PATH}{MAIL_PATH}");
-    let states = secret_states(db, offered_secrets(mailer)).await;
+    // The offered secrets, and Emailit's key, which its card always shows.
+    let mut names: Vec<&str> = offered_secrets(mailer).to_vec();
+    if !names.contains(&"EMAILIT_API_KEY") {
+        names.push("EMAILIT_API_KEY");
+    }
+    let states = secret_states(db, &names).await;
     let connections: Vec<String> = [
         ("gmail", "Gmail", "GMAIL_REFRESH_TOKEN"),
         ("outlook", "Outlook", "OUTLOOK_REFRESH_TOKEN"),
@@ -820,16 +1161,7 @@ async fn main_section(
         )),
         look.actions(&look.button("Send the test email", true)),
     );
-    let settings = settings_form(
-        look,
-        token,
-        values,
-        &format!(
-            "{}{}",
-            look.sub("Secrets"),
-            secret_table(look, &states, true)
-        ),
-    );
+    let settings = settings_form(look, token, values, &states);
     [
         look.section(
             "mc-mail-settings",
@@ -843,7 +1175,7 @@ async fn main_section(
             "Gmail and Outlook send through your account. Connect once; the refresh token is saved sealed.",
             &look.table(&["Provider", "Status", "Action"], &connections),
         ),
-        look.section(
+        look.card_section(
             "mc-mail-test",
             "Test email",
             "Send one message through the saved transport. The attempt is logged below.",
@@ -1309,6 +1641,7 @@ impl Fairing for MailViews {
             .into_iter()
             .find(|(k, _)| k == "step")
             .and_then(|(_, v)| v.parse::<usize>().ok());
+        let plugin = mail_plugin_state(request).await;
         let block = fragment(
             db,
             &view,
@@ -1316,6 +1649,7 @@ impl Fairing for MailViews {
             Some(&query),
             token.value(),
             Look::of(&user),
+            plugin,
         )
         .await;
         let Ok(html) = response.body_mut().to_string().await else {

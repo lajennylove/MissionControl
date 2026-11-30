@@ -100,7 +100,7 @@ async fn the_mail_plugin_sends_through_smtp_to_a_fake_server() {
         .expect("set MC_MAIL_COMPONENT to the built mc_mail.component.wasm");
     let wasm = std::fs::read(&component).expect("reads the component");
     let manifest_text = std::fs::read_to_string(format!(
-        "{}/../../plugins/mc-mail/plugin.toml",
+        "{}/../../plugins/mail/plugin.toml",
         env!("CARGO_MANIFEST_DIR")
     ))
     .expect("reads plugin.toml");

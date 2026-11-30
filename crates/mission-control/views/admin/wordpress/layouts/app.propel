@@ -13,6 +13,12 @@ body.wp-admin { background: #f0f0f1; color: #3c434a; font-family: -apple-system,
 body.wp-admin a:not(.ig-btn) { color: #2271b1; }
 body.wp-admin a:not(.ig-btn):hover, body.wp-admin a:not(.ig-btn):active { color: #135e96; }
 body.wp-admin a.ig-btn-primary, body.wp-admin a.ig-btn-primary:hover, body.wp-admin a.ig-btn-danger { color: #fff; }
+/* The same for the links styled as WordPress's primary buttons (a theme card's "Live Preview") and the white label on a theme card's dark hover overlay ("Theme Details"): the blue link colour would otherwise sit on the blue or the dark background. */
+body.wp-admin a.button-primary, body.wp-admin a.button-primary:hover, body.wp-admin a.button-primary:focus, body.wp-admin a.button-primary:active { color: #fff; }
+body.wp-admin a.more-details, body.wp-admin a.more-details:hover, body.wp-admin a.more-details:focus, body.wp-admin a.more-details:active { color: #fff; }
+/* The menu screen's boxes (assets/editor/nav-menus.css draws them translucent, so they took the page's grey): WordPress's white panels with a grey border, and white inputs with a visible border. */
+body.wp-admin .mc-menu-box, body.wp-admin .mc-menu-checklist { background: #fff; border: 1px solid #c3c4c7; border-radius: 4px; }
+body.wp-admin input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="submit"]), body.wp-admin select, body.wp-admin textarea { background: #fff; border: 1px solid #8c8f94; border-radius: 4px; color: #2c3338; }
 .screen-reader-text { border: 0; clip-path: inset(50%); height: 1px; margin: -1px; overflow: hidden; padding: 0; position: absolute; width: 1px; word-wrap: normal; }
 #wpwrap { min-height: 100%; position: relative; width: auto; }
 /* The page's header around the admin bar is Ignite's: only the bar shows. */
