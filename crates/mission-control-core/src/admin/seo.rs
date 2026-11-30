@@ -75,15 +75,13 @@ pub enum SeoScreen {
     Google,
     /// llms.txt: the text served at `/llms.txt`, and what it serves now.
     Llms,
-    /// The PRO licence: the key, its check, and the notices (SEOPress PRO feature 25).
-    Licence,
-    /// SEOPress Insights: the keyword rank tracker (feature 22), gated by the PRO licence.
+    /// SEOPress Insights: the keyword rank tracker (feature 22). It needs no licence.
     Insights,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 18] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -101,7 +99,6 @@ impl SeoScreen {
         Self::Ai,
         Self::Google,
         Self::Llms,
-        Self::Licence,
         Self::Insights,
     ];
 
@@ -131,7 +128,6 @@ impl SeoScreen {
             Self::Ai => "seo-ai",
             Self::Google => "seo-google",
             Self::Llms => "seo-llms",
-            Self::Licence => "seo-licence",
             Self::Insights => "seo-insights",
         }
     }
@@ -161,7 +157,6 @@ impl SeoScreen {
             Self::Ai => "AI SEO",
             Self::Google => "Google",
             Self::Llms => "llms.txt",
-            Self::Licence => "PRO licence",
             Self::Insights => "Insights",
         }
     }
@@ -181,7 +176,6 @@ impl SeoScreen {
             Self::Ai => super::seo_more::AI_OPTION,
             Self::Google => super::seo_more::GOOGLE_OPTION,
             Self::Llms => crate::seo::llms::OPTION,
-            Self::Licence => crate::seo::licence::OPTION,
             Self::Insights => crate::seo::insights::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
@@ -301,7 +295,6 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::Ai => super::seo_more::ai_fields(),
         SeoScreen::Google => super::seo_more::google_fields(),
         SeoScreen::Llms => super::seo_more::llms_fields(),
-        SeoScreen::Licence => super::seo_more::licence_fields(),
         SeoScreen::Insights => super::seo_more::insights_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
@@ -545,11 +538,6 @@ fn layout(screen: SeoScreen) -> FormLayout {
             ]),
             Section::make("Alerts").schema(["alert_email", "slack_key"]),
         ],
-        SeoScreen::Licence => vec![
-            Section::make("Key").schema(["api_key"]),
-            Section::make("Endpoint").schema(["endpoint"]),
-            Section::make("Status").schema(["check", "notices"]),
-        ],
         SeoScreen::PageSpeed => vec![
             Section::make("API key").schema(["api_key"]),
             Section::make("Test a page").schema(["url", "strategy", "run"]),
@@ -785,9 +773,6 @@ impl SeoData {
             }
             SeoScreen::Google => super::seo_more::google_read(db, &mut row).await?,
             SeoScreen::Llms => super::seo_more::llms_read(db, &mut row).await?,
-            SeoScreen::Licence => {
-                super::seo_more::licence_read(db, &self.services.site_secret, &mut row).await?;
-            }
             SeoScreen::Insights => {
                 super::seo_more::insights_read(db, &self.services.site_secret, &mut row).await?;
             }
@@ -906,12 +891,6 @@ impl SeoData {
             SeoScreen::PageSpeed => {
                 let secret = self.services.site_secret.clone();
                 if let Err(refusal) = super::seo_more::pagespeed_save(db, &secret, &input).await? {
-                    return Ok(Err(refusal));
-                }
-            }
-            SeoScreen::Licence => {
-                let secret = self.services.site_secret.clone();
-                if let Err(refusal) = super::seo_more::licence_save(db, &secret, &input).await? {
                     return Ok(Err(refusal));
                 }
             }

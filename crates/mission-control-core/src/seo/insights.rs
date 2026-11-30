@@ -8,16 +8,14 @@
 //! on its domain or a subdomain of it; 0 means none in the top [`RESULTS`].
 //!
 //! The provider key is sealed in the database with the site secret, as the other keys are
-//! ([`crate::secrets`]). The whole feature is gated by the PRO licence ([`super::licence`]): while
-//! it is not valid, nothing is checked and the screens refuse their saves.
+//! ([`crate::secrets`]). Insights needs no licence: every screen and every job runs for everyone.
 
 use std::time::Duration;
 
-use chrono::{NaiveDate, SubsecRound, Utc};
+use chrono::{SubsecRound, Utc};
 use orbit_orm::{Database, Error, raw};
 use serde_json::{Value as Json, json};
 
-use super::licence;
 use crate::content::{MetaError, get_option, set_option};
 use crate::hooks::Hooks;
 use crate::mail::{MailMessage, mc_send_mail};
@@ -34,9 +32,6 @@ pub const MAX_KEYWORDS: usize = 50;
 pub const MAX_COMPETITORS: usize = 10;
 /// The results read for each keyword: the top 100.
 pub const RESULTS: usize = 100;
-/// The message every refused Insights action gives while the licence is not valid.
-pub const LOCKED: &str =
-    "The SEOPress Insights features are locked: enter a valid PRO licence on SEO > PRO licence.";
 /// The locations a keyword is checked in: 52 Google country domains, by country code.
 pub const LOCATIONS: [(&str, &str); 52] = [
     ("us", "United States"),
@@ -416,19 +411,9 @@ fn now() -> String {
 ///
 /// # Errors
 ///
-/// The licence is not valid, the settings or the key are missing, a request failed (nothing
-/// after it is checked), or the database refused a row.
-pub async fn run_ranks(
-    db: &Database,
-    site_secret: &str,
-    today: NaiveDate,
-) -> Result<RankRun, String> {
-    if !licence::unlocked(db, today)
-        .await
-        .map_err(|_| "the licence could not be read".to_owned())?
-    {
-        return Err(LOCKED.to_owned());
-    }
+/// The settings or the key are missing, a request failed (nothing after it is checked), or the
+/// database refused a row.
+pub async fn run_ranks(db: &Database, site_secret: &str) -> Result<RankRun, String> {
     let settings = load_settings(db)
         .await
         .map_err(|_| "the settings could not be read".to_owned())?;
@@ -520,32 +505,24 @@ pub async fn run_ranks(
     })
 }
 
-/// The scheduled run: checks the keywords when the licence is valid and the tracker is set up
-/// (the domain, the keywords, the endpoint and the key). Returns `None` when it is not.
+/// The scheduled run: checks the keywords when the tracker is set up (the domain, the keywords,
+/// the endpoint and the key). Returns `None` when it is not.
 ///
 /// # Errors
 ///
 /// The run failed (see [`run_ranks`]).
-pub async fn run_daily(
-    db: &Database,
-    site_secret: &str,
-    today: NaiveDate,
-) -> Result<Option<RankRun>, String> {
+pub async fn run_daily(db: &Database, site_secret: &str) -> Result<Option<RankRun>, String> {
     let settings = load_settings(db)
         .await
         .map_err(|_| "the settings could not be read".to_owned())?;
-    let unlocked = licence::unlocked(db, today)
-        .await
-        .map_err(|_| "the licence could not be read".to_owned())?;
-    if !unlocked
-        || settings.domain.is_empty()
+    if settings.domain.is_empty()
         || settings.keywords.is_empty()
         || settings.rank_endpoint.is_empty()
         || read_key(db, "rank", site_secret).await?.is_none()
     {
         return Ok(None);
     }
-    run_ranks(db, site_secret, today).await.map(Some)
+    run_ranks(db, site_secret).await.map(Some)
 }
 
 /// The last two checks of a keyword in a location: position, URL and time, newest first.
@@ -599,25 +576,17 @@ pub fn parse_trends(body: &str) -> Result<Vec<(String, i64)>, String> {
 }
 
 /// Reads each keyword's trend series now and stores the latest value and the last
-/// [`MAX_TREND_POINTS`] points. Returns `None` when the licence is not valid or the trends are not
-/// set up (the endpoint, the keywords and the key); otherwise how many series were stored.
+/// [`MAX_TREND_POINTS`] points. Returns `None` when the trends are not set up (the endpoint, the
+/// keywords and the key); otherwise how many series were stored.
 ///
 /// # Errors
 ///
 /// A request failed (the series before it are stored), or an answer is not a series.
-pub async fn run_trends_daily(
-    db: &Database,
-    site_secret: &str,
-    today: NaiveDate,
-) -> Result<Option<usize>, String> {
+pub async fn run_trends_daily(db: &Database, site_secret: &str) -> Result<Option<usize>, String> {
     let settings = load_settings(db)
         .await
         .map_err(|_| "the settings could not be read".to_owned())?;
-    let unlocked = licence::unlocked(db, today)
-        .await
-        .map_err(|_| "the licence could not be read".to_owned())?;
-    if !unlocked
-        || settings.keywords.is_empty()
+    if settings.keywords.is_empty()
         || settings.trends_endpoint.is_empty()
         || read_key(db, "trends", site_secret).await?.is_none()
     {
@@ -815,19 +784,9 @@ pub fn parse_backlinks(body: &str) -> Result<BacklinkCheck, String> {
 ///
 /// # Errors
 ///
-/// The licence is not valid, the domain, the endpoint or the key is missing, the request failed,
-/// or the answer is not a count.
-pub async fn run_backlinks(
-    db: &Database,
-    site_secret: &str,
-    today: NaiveDate,
-) -> Result<BacklinkCheck, String> {
-    if !licence::unlocked(db, today)
-        .await
-        .map_err(|_| "the licence could not be read".to_owned())?
-    {
-        return Err(LOCKED.to_owned());
-    }
+/// The domain, the endpoint or the key is missing, the request failed, or the answer is not a
+/// count.
+pub async fn run_backlinks(db: &Database, site_secret: &str) -> Result<BacklinkCheck, String> {
     let settings = load_settings(db)
         .await
         .map_err(|_| "the settings could not be read".to_owned())?;
@@ -862,30 +821,22 @@ pub async fn run_backlinks(
     Ok(check)
 }
 
-/// The scheduled backlink check: runs when the licence is valid and the check is set up.
+/// The scheduled backlink check: runs when the check is set up.
 ///
 /// # Errors
 ///
 /// The check failed (see [`run_backlinks`]).
-pub async fn run_weekly(
-    db: &Database,
-    site_secret: &str,
-    today: NaiveDate,
-) -> Result<Option<BacklinkCheck>, String> {
+pub async fn run_weekly(db: &Database, site_secret: &str) -> Result<Option<BacklinkCheck>, String> {
     let settings = load_settings(db)
         .await
         .map_err(|_| "the settings could not be read".to_owned())?;
-    let unlocked = licence::unlocked(db, today)
-        .await
-        .map_err(|_| "the licence could not be read".to_owned())?;
-    if !unlocked
-        || settings.domain.is_empty()
+    if settings.domain.is_empty()
         || settings.backlinks_endpoint.is_empty()
         || read_key(db, "backlinks", site_secret).await?.is_none()
     {
         return Ok(None);
     }
-    run_backlinks(db, site_secret, today).await.map(Some)
+    run_backlinks(db, site_secret).await.map(Some)
 }
 
 /// The last two backlink checks of `domain`: backlinks, referring domains and time, newest first.
@@ -966,12 +917,8 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
         crate::hooks::DEFAULT_PRIORITY,
         crate::hooks::Owner::Core,
         move |(): &()| {
-            let today = Utc::now().date_naive();
-            let outcome = tokio::runtime::Handle::current().block_on(run_weekly(
-                &weekly_db,
-                &weekly_secret,
-                today,
-            ));
+            let outcome =
+                tokio::runtime::Handle::current().block_on(run_weekly(&weekly_db, &weekly_secret));
             match outcome {
                 Ok(Some(check)) => log::info!(
                     "The scheduled backlink check counted {} backlinks from {} domains",
@@ -989,9 +936,7 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
         crate::hooks::DEFAULT_PRIORITY,
         crate::hooks::Owner::Core,
         move |(): &()| {
-            let today = Utc::now().date_naive();
-            let outcome =
-                tokio::runtime::Handle::current().block_on(run_daily(&db, &site_secret, today));
+            let outcome = tokio::runtime::Handle::current().block_on(run_daily(&db, &site_secret));
             match outcome {
                 Ok(Some(run)) => {
                     log::info!(
@@ -1013,11 +958,8 @@ pub fn register(scheduler: &crate::scheduler::Scheduler, site_secret: String) {
                 Ok(None) => {}
                 Err(e) => log::error!("The scheduled SEO rank check failed: {e}"),
             }
-            let trends = tokio::runtime::Handle::current().block_on(run_trends_daily(
-                &db,
-                &site_secret,
-                today,
-            ));
+            let trends =
+                tokio::runtime::Handle::current().block_on(run_trends_daily(&db, &site_secret));
             match trends {
                 Ok(Some(n)) => log::info!("The scheduled Google Trends check stored {n} series"),
                 Ok(None) => {}
