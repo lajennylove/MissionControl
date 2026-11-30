@@ -65,11 +65,13 @@ pub enum SeoScreen {
     InternalLinks,
     /// The site audit: a scan of the posts, and the history of the scans.
     SiteAudit,
+    /// The broken link checker: its settings and the links that failed.
+    BrokenLinks,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -82,6 +84,7 @@ impl SeoScreen {
         Self::RedirectTools,
         Self::InternalLinks,
         Self::SiteAudit,
+        Self::BrokenLinks,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -105,6 +108,7 @@ impl SeoScreen {
             Self::Feeds => "seo-feeds",
             Self::InternalLinks => "seo-internal-links",
             Self::SiteAudit => "seo-site-audit",
+            Self::BrokenLinks => "seo-broken-links",
         }
     }
 
@@ -128,6 +132,7 @@ impl SeoScreen {
             Self::Feeds => "RSS feeds",
             Self::InternalLinks => "Internal links",
             Self::SiteAudit => "Site audit",
+            Self::BrokenLinks => "Broken links",
         }
     }
 
@@ -141,6 +146,7 @@ impl SeoScreen {
             Self::Feeds => crate::seo::feeds::OPTION,
             Self::InternalLinks => super::seo_more::INTERNAL_LINKS_OPTION,
             Self::SiteAudit => super::seo_more::SITE_AUDIT_OPTION,
+            Self::BrokenLinks => crate::seo::broken_links::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -254,6 +260,7 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::Feeds => super::seo_more::feeds_fields(),
         SeoScreen::InternalLinks => super::seo_more::internal_links_fields(),
         SeoScreen::SiteAudit => super::seo_more::site_audit_fields(),
+        SeoScreen::BrokenLinks => super::seo_more::broken_links_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -461,6 +468,11 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::BrokenLinks => vec![
+            Section::make("Scheduled check").schema(["enabled", "batch"]),
+            Section::make("Run now").schema(["run_now"]),
+            Section::make("Broken links").schema(["report"]),
+        ],
         SeoScreen::SiteAudit => vec![
             Section::make("Scan").schema(["run"]),
             Section::make("History").schema(["history"]),
@@ -673,6 +685,7 @@ impl SeoData {
                 super::seo_more::internal_links_read(db, &mut row).await?;
             }
             SeoScreen::SiteAudit => super::seo_more::site_audit_read(db, &mut row).await?,
+            SeoScreen::BrokenLinks => super::seo_more::broken_links_read(db, &mut row).await?,
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -758,6 +771,11 @@ impl SeoData {
             }
             SeoScreen::SiteAudit => {
                 if let Err(refusal) = super::seo_more::site_audit_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::BrokenLinks => {
+                if let Err(refusal) = super::seo_more::broken_links_save(db, &input).await? {
                     return Ok(Err(refusal));
                 }
             }

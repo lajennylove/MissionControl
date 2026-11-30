@@ -811,6 +811,81 @@ pub async fn robots_save(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Broken links
+
+/// The fields of the Broken links screen: the scheduled check, a button to run one batch now,
+/// and the links that failed.
+pub fn broken_links_fields() -> Vec<FieldDef> {
+    let mut batch = field("batch", "Posts per batch (1 to 200)", FieldKindDef::Number);
+    batch.required = true;
+    vec![
+        field(
+            "enabled",
+            "Check the links of the posts every hour (a batch of posts each time)",
+            FieldKindDef::Checkbox,
+        ),
+        batch,
+        field(
+            "run_now",
+            "Run one batch now (the checks wait for each address, so keep the batch small)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
+            "report",
+            "Broken links: post, address, status and reason",
+            FieldKindDef::Textarea,
+        ),
+    ]
+}
+
+/// The Broken links record: the settings and the report.
+pub async fn broken_links_read(db: &Database, row: &mut Row) -> Result<(), Error> {
+    let settings = crate::seo::broken_links::Settings::load(db).await?;
+    let report = crate::seo::broken_links::list(db)
+        .await?
+        .iter()
+        .map(|b| {
+            let status = if b.status == 0 {
+                "no answer".to_owned()
+            } else {
+                b.status.to_string()
+            };
+            format!("post {}: {} ({}): {}", b.post_id, b.url, status, b.message)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    row.insert("enabled".into(), json!(settings.enabled));
+    row.insert("batch".into(), json!(settings.batch.to_string()));
+    row.insert("run_now".into(), json!(false));
+    row.insert("report".into(), json!(report));
+    Ok(())
+}
+
+/// Saves the Broken links record; a ticked "run now" box runs one batch.
+pub async fn broken_links_save(
+    db: &Database,
+    input: &Row,
+) -> Result<Result<(), ValidationError>, Error> {
+    let mut settings = crate::seo::broken_links::Settings::load(db).await?;
+    if let Some(batch) = number(input, "batch") {
+        if !(1..=i64::try_from(crate::seo::broken_links::MAX_BATCH).unwrap_or(200)).contains(&batch)
+        {
+            return Ok(Err(ValidationError::with_messages([(
+                "batch",
+                "Enter a number from 1 to 200.",
+            )])));
+        }
+        settings.batch = usize::try_from(batch).unwrap_or(crate::seo::broken_links::DEFAULT_BATCH);
+    }
+    settings.enabled = flag(input, "enabled").unwrap_or(false);
+    settings.save(db).await?;
+    if flag(input, "run_now").unwrap_or(false) {
+        crate::seo::broken_links::run_now(db, settings.batch).await?;
+    }
+    Ok(Ok(()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Site audit
 
 /// The option of the Site audit screen; its records are the scans, kept in their own tables.

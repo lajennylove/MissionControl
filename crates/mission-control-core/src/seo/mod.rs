@@ -30,6 +30,7 @@
 pub mod audit;
 pub mod auto;
 pub mod breadcrumbs;
+pub mod broken_links;
 pub mod context;
 pub mod feeds;
 pub mod front;
