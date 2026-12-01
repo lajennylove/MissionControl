@@ -37,6 +37,7 @@ use super::{
     locked_record_notice, not_found, number, origin_label, page_of, registry_error, strings, text,
 };
 use crate::admin::navigation;
+use crate::admin::plugin_abilities::post_type_permissions;
 use crate::types::{
     CapabilityType, DefinitionError, DefinitionKind, HasArchive, Origin, PostTypeDef,
     RegistryError, ShowInMenu, Support, builtin_post_types,
@@ -478,19 +479,7 @@ impl PostTypesData {
             Err(e) => return Err(registry_error(e)),
         }
         self.managers.sync();
-        let granted = vec![
-            caps.read,
-            caps.edit_posts,
-            caps.edit_others_posts,
-            caps.edit_published_posts,
-            caps.edit_private_posts,
-            caps.delete_posts,
-            caps.delete_others_posts,
-            caps.delete_published_posts,
-            caps.delete_private_posts,
-            caps.publish_posts,
-            caps.read_private_posts,
-        ];
+        let granted = post_type_permissions(&caps);
         if let Err(e) = self.managers.grants.grant(db, ADMINISTRATOR, granted).await {
             log::error!(
                 "The capabilities of the post type `{}` were not granted to Administrator: {e}",

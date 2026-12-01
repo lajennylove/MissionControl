@@ -501,6 +501,26 @@ async fn a_post_types_archive_follows_its_has_archive_option() {
     assert!(html.contains("A without_archive item"));
 }
 
+// An archive of a type with no posts is an empty 200 page, as WordPress serves it (owner rule).
+#[rocket::async_test]
+async fn an_archive_with_no_posts_is_an_empty_page_not_a_404() {
+    let (test, _author) = themed_site().await;
+    let types = vec![
+        PostType::new("empty_archive")
+            .public(true)
+            .has_archive(true)
+            .build()
+            .unwrap()
+            .into(),
+    ];
+    let client = client(&test, types).await;
+    for uri in ["/?post_type=empty_archive", "/empty_archive/"] {
+        let (status, html) = fetch(&client, uri).await;
+        assert_eq!(status, Status::Ok, "{uri}: {html}");
+        assert!(!html.contains("Page not found"), "{uri}: {html}");
+    }
+}
+
 #[rocket::async_test]
 async fn a_type_the_registry_does_not_know_still_lists_its_posts() {
     let (test, author) = themed_site().await;

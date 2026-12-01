@@ -438,3 +438,79 @@ fn activate_still_changes_the_active_theme() {
         choose_theme(&client, "").await;
     });
 }
+
+/// The WCAG relative luminance of an sRGB colour given as `#rrggbb`.
+fn luminance(hex: &str) -> f64 {
+    let channel = |i: usize| {
+        let v = u8::from_str_radix(&hex[1 + 2 * i..3 + 2 * i], 16).unwrap() as f64 / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
+}
+
+/// The WCAG contrast ratio between two `#rrggbb` colours.
+fn contrast(a: &str, b: &str) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// `colour` with `alpha` laid over `backdrop`, both `#rrggbb`.
+fn over(colour: &str, alpha: f64, backdrop: &str) -> String {
+    let mix = |i: usize| {
+        let c = u8::from_str_radix(&colour[1 + 2 * i..3 + 2 * i], 16).unwrap() as f64;
+        let b = u8::from_str_radix(&backdrop[1 + 2 * i..3 + 2 * i], 16).unwrap() as f64;
+        format!("{:02x}", (c * alpha + b * (1.0 - alpha)).round() as u8)
+    };
+    format!("#{}{}{}", mix(0), mix(1), mix(2))
+}
+
+#[test]
+fn the_card_button_and_the_hover_label_are_readable_in_the_wordpress_theme() {
+    // The declared colours of the rules in the WordPress layout: a theme card's Live Preview is
+    // a primary button (white on #2271b1), and its "Theme Details" hover label is white on the
+    // card's dark overlay (rgba(29, 35, 39, .75)), which sits over the white card at worst.
+    const BUTTON_BG: &str = "#2271b1";
+    const BUTTON_TEXT: &str = "#ffffff";
+    const OVERLAY_BASE: &str = "#1d2327";
+    const CARD: &str = "#ffffff";
+    const WCAG_AA_TEXT: f64 = 4.5;
+
+    run("theme_browser_contrast", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        choose_theme(&client, WORDPRESS).await;
+        let (status, html) = get(&client, "/mc-admin/themes").await;
+        assert_eq!(status, Status::Ok, "{html}");
+
+        // The rules the page ships must give both links the white text.
+        for selector in [
+            "body.wp-admin a.button-primary,",
+            "body.wp-admin a.button-primary:hover,",
+            "body.wp-admin a.more-details,",
+            "body.wp-admin a.more-details:hover,",
+        ] {
+            let at = html
+                .find(selector)
+                .unwrap_or_else(|| panic!("no rule `{selector}` in the page"));
+            let rule = &html[at..html[at..].find('}').map(|e| at + e).unwrap()];
+            assert!(rule.contains("color: #fff"), "{selector} {rule}");
+        }
+
+        let button = contrast(BUTTON_TEXT, BUTTON_BG);
+        assert!(button >= WCAG_AA_TEXT, "button text {button:.2}:1");
+        let label_backdrop = over(OVERLAY_BASE, 0.75, CARD);
+        let label = contrast(BUTTON_TEXT, &label_backdrop);
+        assert!(
+            label >= WCAG_AA_TEXT,
+            "hover label {label:.2}:1 on {label_backdrop}"
+        );
+        // The old blue link colour on the same surfaces, for comparison: it did not read.
+        assert!(contrast("#2271b1", BUTTON_BG) < WCAG_AA_TEXT);
+        assert!(contrast("#2271b1", &label_backdrop) < WCAG_AA_TEXT);
+    });
+}

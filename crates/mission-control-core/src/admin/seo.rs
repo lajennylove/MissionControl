@@ -61,11 +61,27 @@ pub enum SeoScreen {
     Robots,
     /// The feed options and the feed link tags.
     Feeds,
+    /// The internal linking suggestions of a post.
+    InternalLinks,
+    /// The site audit: a scan of the posts, and the history of the scans.
+    SiteAudit,
+    /// The broken link checker: its settings and the links that failed.
+    BrokenLinks,
+    /// PageSpeed reports: the API key, and tests of a page's speed.
+    PageSpeed,
+    /// AI SEO: the provider, its key, and the bulk fill of titles and descriptions.
+    Ai,
+    /// Google: the Search Console report and the index check, over one connection.
+    Google,
+    /// llms.txt: the text served at `/llms.txt`, and what it serves now.
+    Llms,
+    /// SEOPress Insights: the keyword rank tracker (feature 22). It needs no licence.
+    Insights,
 }
 
 impl SeoScreen {
     /// Every screen, in the order of the SEO menu.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 18] = [
         Self::Titles,
         Self::Schemas,
         Self::Breadcrumbs,
@@ -76,6 +92,14 @@ impl SeoScreen {
         Self::Redirects,
         Self::NotFound,
         Self::RedirectTools,
+        Self::InternalLinks,
+        Self::SiteAudit,
+        Self::BrokenLinks,
+        Self::PageSpeed,
+        Self::Ai,
+        Self::Google,
+        Self::Llms,
+        Self::Insights,
     ];
 
     /// Whether the screen is a list of rows (Ignite's own list, form and delete) rather than
@@ -97,6 +121,14 @@ impl SeoScreen {
             Self::Sitemaps => "seo-sitemaps",
             Self::Robots => "seo-robots",
             Self::Feeds => "seo-feeds",
+            Self::InternalLinks => "seo-internal-links",
+            Self::SiteAudit => "seo-site-audit",
+            Self::BrokenLinks => "seo-broken-links",
+            Self::PageSpeed => "seo-pagespeed",
+            Self::Ai => "seo-ai",
+            Self::Google => "seo-google",
+            Self::Llms => "seo-llms",
+            Self::Insights => "seo-insights",
         }
     }
 
@@ -118,6 +150,14 @@ impl SeoScreen {
             Self::Sitemaps => "XML sitemaps",
             Self::Robots => "robots.txt and .htaccess",
             Self::Feeds => "RSS feeds",
+            Self::InternalLinks => "Internal links",
+            Self::SiteAudit => "Site audit",
+            Self::BrokenLinks => "Broken links",
+            Self::PageSpeed => "PageSpeed",
+            Self::Ai => "AI SEO",
+            Self::Google => "Google",
+            Self::Llms => "llms.txt",
+            Self::Insights => "Insights",
         }
     }
 
@@ -129,6 +169,14 @@ impl SeoScreen {
             Self::Sitemaps => crate::seo::sitemaps::OPTION,
             Self::Robots => crate::seo::robots::OPTION,
             Self::Feeds => crate::seo::feeds::OPTION,
+            Self::InternalLinks => super::seo_more::INTERNAL_LINKS_OPTION,
+            Self::SiteAudit => super::seo_more::SITE_AUDIT_OPTION,
+            Self::BrokenLinks => crate::seo::broken_links::OPTION,
+            Self::PageSpeed => crate::seo::pagespeed::OPTION,
+            Self::Ai => super::seo_more::AI_OPTION,
+            Self::Google => super::seo_more::GOOGLE_OPTION,
+            Self::Llms => crate::seo::llms::OPTION,
+            Self::Insights => crate::seo::insights::OPTION,
             Self::Titles => crate::seo::meta::OPTION,
             Self::Schemas => RULES_OPTION,
             Self::Breadcrumbs => breadcrumbs::OPTION,
@@ -240,6 +288,14 @@ pub fn seo_fields(screen: SeoScreen, registry: &Registry) -> Vec<FieldDef> {
         SeoScreen::NotFound => super::seo_more::not_found_fields(),
         SeoScreen::Robots => super::seo_more::robots_fields(),
         SeoScreen::Feeds => super::seo_more::feeds_fields(),
+        SeoScreen::InternalLinks => super::seo_more::internal_links_fields(),
+        SeoScreen::SiteAudit => super::seo_more::site_audit_fields(),
+        SeoScreen::BrokenLinks => super::seo_more::broken_links_fields(),
+        SeoScreen::PageSpeed => super::seo_more::pagespeed_fields(),
+        SeoScreen::Ai => super::seo_more::ai_fields(),
+        SeoScreen::Google => super::seo_more::google_fields(),
+        SeoScreen::Llms => super::seo_more::llms_fields(),
+        SeoScreen::Insights => super::seo_more::insights_fields(),
         SeoScreen::Sitemaps => {
             let (types, taxonomies) = type_choices(registry);
             super::seo_more::sitemaps_fields(&types, &taxonomies)
@@ -447,9 +503,68 @@ fn layout(screen: SeoScreen) -> FormLayout {
             "category",
             "enabled",
         ])],
+        SeoScreen::Llms => vec![Section::make("llms.txt").schema(["text", "preview"])],
+        SeoScreen::Google => vec![
+            Section::make("Connection").schema(["client_id", "status", "connect"]),
+            Section::make("Search Console").schema(["site_url", "days", "report_now", "pages"]),
+            Section::make("Index status").schema(["inspect_url", "inspect", "verdict"]),
+            Section::make("Google Analytics").schema([
+                "ga_property",
+                "ga_report_now",
+                "ga_summary",
+                "ga_pages",
+            ]),
+        ],
+        SeoScreen::Ai => vec![
+            Section::make("Provider").schema(["provider", "model", "endpoint"]),
+            Section::make("Key").schema(["api_key", "keys"]),
+            Section::make("Bulk fill").schema(["post_ids", "run", "result"]),
+        ],
+        SeoScreen::Insights => vec![
+            Section::make("Keywords").schema(["domain", "location", "keywords", "run"]),
+            Section::make("Rank provider").schema(["rank_endpoint", "rank_key"]),
+            Section::make("Positions").schema(["report", "export"]),
+            Section::make("Competitors").schema(["competitors", "competitors_report"]),
+            Section::make("Google Trends").schema([
+                "trends_endpoint",
+                "trends_key",
+                "trends_report",
+            ]),
+            Section::make("Backlinks").schema([
+                "backlinks_endpoint",
+                "backlinks_key",
+                "backlinks_run",
+                "backlinks_report",
+            ]),
+            Section::make("Alerts").schema(["alert_email", "slack_key"]),
+        ],
+        SeoScreen::PageSpeed => vec![
+            Section::make("API key").schema(["api_key"]),
+            Section::make("Test a page").schema(["url", "strategy", "run"]),
+            Section::make("Daily tests").schema(["retest", "retest_urls"]),
+            Section::make("Endpoint").schema(["endpoint"]),
+            Section::make("Tests").schema(["report"]),
+        ],
+        SeoScreen::BrokenLinks => vec![
+            Section::make("Scheduled check").schema(["enabled", "batch"]),
+            Section::make("Run now").schema(["run_now", "run_progress"]),
+            Section::make("Broken links").schema(["report"]),
+        ],
+        SeoScreen::SiteAudit => vec![
+            Section::make("Scan").schema(["run", "progress"]),
+            Section::make("Fix alt text").schema(["fix_post", "fix"]),
+            Section::make("History").schema(["history"]),
+            Section::make("Latest scan").schema(["findings", "new_problems", "export"]),
+            Section::make("Alerts").schema(["alert_email"]),
+        ],
+        SeoScreen::InternalLinks => vec![
+            Section::make("Post").schema(["post_id"]),
+            Section::make("Suggestions").schema(["suggestions"]),
+        ],
         SeoScreen::Feeds => vec![
             Section::make("Feed items").schema(["posts_per_rss", "rss_use_excerpt"]),
             Section::make("Feed links").schema(["links"]),
+            Section::make("Item text").schema(["item_before", "item_after"]),
         ],
         SeoScreen::Robots => vec![
             Section::make("robots.txt").schema(["robots_txt"]),
@@ -467,8 +582,8 @@ fn layout(screen: SeoScreen) -> FormLayout {
         SeoScreen::NotFound => vec![Section::make("404 error").schema(["url", "redirect_to"])],
         SeoScreen::RedirectTools => vec![
             Section::make("URL tester").schema(["test_url", "test_result"]),
-            Section::make("Import").schema(["import_csv", "import_result"]),
-            Section::make("Export").schema(["export_csv"]),
+            Section::make("Import").schema(["import_csv", "import_htaccess", "import_result"]),
+            Section::make("Export").schema(["export_csv", "export_htaccess"]),
             Section::make("404 monitoring").schema([
                 "log_404",
                 "max_404",
@@ -645,6 +760,22 @@ impl SeoData {
         match self.screen {
             SeoScreen::Redirects | SeoScreen::NotFound => {}
             SeoScreen::RedirectTools => super::seo_more::tools_read(db, &mut row).await?,
+            SeoScreen::InternalLinks => {
+                super::seo_more::internal_links_read(db, &mut row).await?;
+            }
+            SeoScreen::SiteAudit => super::seo_more::site_audit_read(db, &mut row).await?,
+            SeoScreen::BrokenLinks => super::seo_more::broken_links_read(db, &mut row).await?,
+            SeoScreen::PageSpeed => {
+                super::seo_more::pagespeed_read(db, &self.services.site_secret, &mut row).await?;
+            }
+            SeoScreen::Ai => {
+                super::seo_more::ai_read(db, &self.services.site_secret, &mut row).await?;
+            }
+            SeoScreen::Google => super::seo_more::google_read(db, &mut row).await?,
+            SeoScreen::Llms => super::seo_more::llms_read(db, &mut row).await?,
+            SeoScreen::Insights => {
+                super::seo_more::insights_read(db, &self.services.site_secret, &mut row).await?;
+            }
             SeoScreen::Sitemaps => super::seo_more::sitemaps_read(db, &mut row).await?,
             SeoScreen::Robots => {
                 super::seo_more::robots_read(db, &self.services, &mut row).await?;
@@ -720,6 +851,52 @@ impl SeoData {
             }
             SeoScreen::RedirectTools => {
                 if let Err(refusal) = super::seo_more::tools_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::InternalLinks => {
+                if let Err(refusal) = super::seo_more::internal_links_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::SiteAudit => {
+                if let Err(refusal) = super::seo_more::site_audit_save(db, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::BrokenLinks => {
+                let shared = self.services.db.clone();
+                if let Err(refusal) =
+                    super::seo_more::broken_links_save(db, shared.as_ref(), &input).await?
+                {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::Llms => {
+                super::seo_more::llms_save(db, &input).await?;
+            }
+            SeoScreen::Google => {
+                if let Err(refusal) =
+                    super::seo_more::google_save(db, &self.services, &input).await?
+                {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::Ai => {
+                let secret = self.services.site_secret.clone();
+                if let Err(refusal) = super::seo_more::ai_save(db, &secret, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::PageSpeed => {
+                let secret = self.services.site_secret.clone();
+                if let Err(refusal) = super::seo_more::pagespeed_save(db, &secret, &input).await? {
+                    return Ok(Err(refusal));
+                }
+            }
+            SeoScreen::Insights => {
+                let secret = self.services.site_secret.clone();
+                if let Err(refusal) = super::seo_more::insights_save(db, &secret, &input).await? {
                     return Ok(Err(refusal));
                 }
             }

@@ -12,7 +12,7 @@
         <dt>{{ $field.label }}</dt>
         @if ($field.rows)
         @foreach (row in field.rows)
-        <dd class="post-fields__row">@foreach (cell in row.cells)<span class="post-fields__cell"><b>{{ $cell.label }}</b> {!! $cell.html !!}</span> @endforeach</dd>
+        <dd class="post-fields__row">@foreach (cell in row.cells)<span class="post-fields__cell"><b>{{ $cell.label }}</b> {!! $cell.html !!}@foreach (inner in cell.rows)<span class="post-fields__row">@foreach (sub in inner.cells)<span class="post-fields__cell"><b>{{ $sub.label }}</b> {!! $sub.html !!}</span> @endforeach</span>@endforeach</span> @endforeach</dd>
         @endforeach
         @else
         <dd>{!! $field.html !!}</dd>

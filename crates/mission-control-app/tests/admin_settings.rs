@@ -488,6 +488,37 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
         Some(json!("admin@example.com"))
     );
 
+    // A custom date format with no format is refused (422) with a message under the field, and
+    // nothing is saved: WordPress needs a format to show a date.
+    let response = post(
+        client,
+        "/mc-admin/options-general/1",
+        &[
+            ("_token", &csrf),
+            ("blogname", "Not saved with an empty format"),
+            ("siteurl", HOME),
+            ("home", HOME),
+            ("admin_email", "admin@example.com"),
+            ("timezone_string", "UTC-3"),
+            ("date_format", "custom"),
+            ("date_format_custom", ""),
+            ("time_format", "H:i"),
+            ("start_of_week", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), Status::UnprocessableEntity);
+    let body = response.into_string().await.unwrap();
+    assert!(
+        body.contains("Please enter a custom date format."),
+        "{body}"
+    );
+    assert_eq!(
+        option(db, "blogname").await,
+        Some(json!("Renamed &amp; Co"))
+    );
+    assert_eq!(option(db, "date_format").await, Some(json!("Y-m-d")));
+
     let news = Term::create(db, &Taxonomy::CATEGORY, NewTerm::new("News"))
         .await
         .expect("creates a category");
@@ -599,6 +630,33 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
     assert_eq!(option(db, "thumbnail_size_w").await, Some(json!(100)));
     assert_eq!(option(db, "medium_size_w").await, Some(json!(320)));
     assert_eq!(option(db, "thumbnail_crop").await, Some(json!(1)));
+
+    // A thumbnail width below 1 is refused (422) under the field, and nothing is saved.
+    let csrf = token(client).await;
+    for width in ["0", "-150"] {
+        let response = post(
+            client,
+            "/mc-admin/options-media/1",
+            &[
+                ("_token", &csrf),
+                ("thumbnail_size_w", width),
+                ("thumbnail_size_h", "100"),
+                ("thumbnail_crop", "on"),
+                ("medium_size_w", "320"),
+                ("medium_size_h", "320"),
+                ("large_size_w", "1200"),
+                ("large_size_h", "1200"),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), Status::UnprocessableEntity, "{width}");
+        let body = response.into_string().await.unwrap();
+        assert!(
+            body.contains("The thumbnail width must be at least 1 pixel."),
+            "{width}: {body}"
+        );
+        assert_eq!(option(db, "thumbnail_size_w").await, Some(json!(100)));
+    }
 
     save_screen(
         client,
