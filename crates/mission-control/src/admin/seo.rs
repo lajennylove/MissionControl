@@ -23,6 +23,7 @@ use mission_control_core::admin::{PostScreen, authorize_post_screen};
 use mission_control_core::seo::preview::{Target, preview};
 use mission_control_core::seo::schema::SCHEMAS_FIELD_KEY;
 use mission_control_core::seo::{SCHEMAS_META, SchemaRow};
+use mission_control_core::types::PostTypeResources;
 use mission_control_core::types::Registry;
 use mission_control_core::users::can;
 use rocket::fairing::{Fairing, Info, Kind};
@@ -402,20 +403,32 @@ impl Fairing for SeoViews {
         let Ok(html) = response.body_mut().to_string().await else {
             return;
         };
-        let html = with_scripts(&html);
+        // The check asks about a post type, so only a post type's screens load it; a taxonomy's
+        // term screens (`/mc-admin/genre/new`) have the same address shape but no post to check.
+        let post_screen = request
+            .uri()
+            .path()
+            .segments()
+            .nth(1)
+            .zip(request.rocket().state::<Arc<PostTypeResources>>())
+            .is_some_and(|(slug, resources)| resources.post_type(slug).is_some());
+        let html = with_scripts(&html, post_screen);
         response.set_sized_body(html.len(), Cursor::new(html));
     }
 }
 
-/// `html` with the preview's script, before `</body>`, when it has the schemas field.
-pub(crate) fn with_scripts(html: &str) -> String {
+/// `html` with the preview's script, before `</body>`, when it has the schemas field, and the
+/// editor's SEO check too when `post_screen` (the page is a post type's screen).
+pub(crate) fn with_scripts(html: &str, post_screen: bool) -> String {
     if !html.contains("data-ignite-field=\"field_mc_seo_schemas\"")
         || html.contains("/js/schema-preview.js")
     {
         return html.to_owned();
     }
-    let tags = script("schema-preview.js");
-    let tags = format!("{tags}{}", script("seo-check.js"));
+    let mut tags = script("schema-preview.js");
+    if post_screen {
+        tags.push_str(&script("seo-check.js"));
+    }
     match html.rfind("</body>") {
         Some(at) => {
             let mut out = String::with_capacity(html.len() + tags.len());
