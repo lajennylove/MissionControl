@@ -427,6 +427,7 @@ impl Frontend {
         crate::seo::meta::register(&self.hooks);
         crate::seo::redirects::register(&self.hooks, Arc::clone(&self.db));
         crate::seo::feeds::register_head(&self.hooks, Arc::clone(&self.db));
+        crate::seo::analytics::register_head(&self.hooks, Arc::clone(&self.db));
         crate::seo::not_found::register(&self.hooks, Arc::clone(&self.db));
     }
 

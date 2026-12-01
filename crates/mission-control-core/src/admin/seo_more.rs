@@ -872,6 +872,21 @@ pub fn google_fields() -> Vec<FieldDef> {
         ),
         field("verdict", "Index status", FieldKindDef::Text),
         field(
+            "measurement_id",
+            "Measurement ID for the tracking code on the site (G-XXXXXXX, from the web data stream)",
+            FieldKindDef::Text,
+        ),
+        field(
+            "linker_domains",
+            "Cross-domain tracking: the other domains, one per line (empty turns it off)",
+            FieldKindDef::Textarea,
+        ),
+        field(
+            "not_found_tracking",
+            "Track 404 pages (a page_not_found event on error pages)",
+            FieldKindDef::Checkbox,
+        ),
+        field(
             "ga_property",
             "Google Analytics 4 property ID (the number in the property's settings)",
             FieldKindDef::Text,
@@ -944,6 +959,23 @@ pub async fn google_read(db: &Database, row: &mut Row) -> Result<(), Error> {
     row.insert("inspect".into(), json!(false));
     row.insert("verdict".into(), json!(ai_setting(&stored, "verdict")));
     row.insert(
+        "measurement_id".into(),
+        json!(ai_setting(&stored, "measurement_id")),
+    );
+    row.insert(
+        "linker_domains".into(),
+        json!(ai_setting(&stored, "linker_domains")),
+    );
+    row.insert(
+        "not_found_tracking".into(),
+        json!(
+            stored
+                .get("not_found_tracking")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        ),
+    );
+    row.insert(
         "ga_property".into(),
         json!(ai_setting(&stored, "ga_property")),
     );
@@ -972,6 +1004,22 @@ pub async fn google_save(
             .await
             .map_err(meta_error)?;
     }
+    // The tracking code's settings (SEOPress's Google Analytics options): an empty ID turns the
+    // tag off; the domains of the cross-domain linker are kept as the head reads them.
+    if let Some(id) = text(input, "measurement_id") {
+        let id = id.trim().to_owned();
+        if !id.is_empty() && !crate::seo::analytics::valid_measurement_id(&id) {
+            return Ok(Err(ValidationError::with_messages([(
+                "measurement_id",
+                "The measurement ID is G- and then letters and digits, for example G-XXXXXXX.",
+            )])));
+        }
+        stored["measurement_id"] = json!(id);
+    }
+    if let Some(domains) = text(input, "linker_domains") {
+        stored["linker_domains"] = json!(domains);
+    }
+    stored["not_found_tracking"] = json!(flag(input, "not_found_tracking").unwrap_or(false));
     if let Some(site) = text(input, "site_url") {
         if !site.is_empty()
             && !(site.starts_with("https://")

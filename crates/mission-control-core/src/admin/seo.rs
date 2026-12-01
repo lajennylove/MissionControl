@@ -508,6 +508,11 @@ fn layout(screen: SeoScreen) -> FormLayout {
             Section::make("Connection").schema(["client_id", "status", "connect"]),
             Section::make("Search Console").schema(["site_url", "days", "report_now", "pages"]),
             Section::make("Index status").schema(["inspect_url", "inspect", "verdict"]),
+            Section::make("Tracking code").schema([
+                "measurement_id",
+                "linker_domains",
+                "not_found_tracking",
+            ]),
             Section::make("Google Analytics").schema([
                 "ga_property",
                 "ga_report_now",

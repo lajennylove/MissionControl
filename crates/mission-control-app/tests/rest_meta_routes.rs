@@ -1292,3 +1292,186 @@ async fn post_schemas_are_read_and_written_by_those_who_may_edit_the_post() {
     )
     .await;
 }
+
+/// The SEO titles and metas over REST (`/mc-json/mc/v2/seo/titles`, SEO > Titles and metas):
+/// administrators read them and update the fields they send, and the answer is the settings as
+/// read back. A visitor's write is refused before the body is read (401 `rest_cannot_create`);
+/// an editor gets `rest_forbidden`.
+#[rocket::async_test]
+async fn seo_titles_are_read_and_updated_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/titles", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/titles", Some("editor")).await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    // Until the screen is saved: WordPress's default template, the separator and noindex.
+    let defaults = ok(site.get("/mc-json/mc/v2/seo/titles", Some("admin")).await).await;
+    assert_eq!(defaults["template"], "%%title%% %%sep%% %%sitename%%");
+    assert_eq!(
+        defaults["separator"],
+        mission_control_core::front::DEFAULT_TITLE_SEPARATOR
+    );
+    assert_eq!(defaults["search_noindex"], true);
+    assert_eq!(defaults["saved"], false);
+    assert_eq!(
+        keys(&defaults),
+        BTreeSet::from(
+            [
+                "template",
+                "description",
+                "separator",
+                "og_image",
+                "twitter_card_size",
+                "search_noindex",
+                "saved",
+            ]
+            .map(str::to_owned)
+        )
+    );
+
+    // A PUT writes the fields it sends; the others keep their values.
+    let updated = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/titles",
+            "admin",
+            json!({
+                "template": "%%title%% | Test Site",
+                "search_noindex": false,
+                "twitter_card_size": "large"
+            }),
+        )
+        .await)
+    .await;
+    assert_eq!(updated["template"], "%%title%% | Test Site");
+    assert_eq!(updated["search_noindex"], false);
+    assert_eq!(updated["twitter_card_size"], "large");
+    assert_eq!(
+        updated["separator"],
+        mission_control_core::front::DEFAULT_TITLE_SEPARATOR
+    );
+    assert_eq!(updated["saved"], true);
+    let read = ok(site.get("/mc-json/mc/v2/seo/titles", Some("admin")).await).await;
+    assert_eq!(read, updated);
+    // It is the record the SEO > Titles and metas screen reads.
+    let stored = mission_control_core::seo::meta::Titles::load(site.db())
+        .await
+        .unwrap();
+    assert_eq!(stored.template, "%%title%% | Test Site");
+    assert!(!stored.search_noindex);
+
+    // An editor's write is refused and changes nothing.
+    assert_error(
+        site.send(
+            "PUT",
+            "/mc-json/mc/v2/seo/titles",
+            "editor",
+            json!({"template": "Editor's title"}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    // A field of the wrong type is refused with its name, and nothing is saved.
+    let refused = site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/titles",
+            "admin",
+            json!({"search_noindex": "no"}),
+        )
+        .await;
+    let refused = assert_error(refused, Status::BadRequest, "rest_invalid_param").await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("search_noindex"),
+        "{refused}"
+    );
+
+    // A visitor is refused before the body is read: a body that is not JSON, and a valid one,
+    // both give 401 `rest_cannot_create`, as the other SEO writes do.
+    let anonymous = site
+        .client
+        .put("/mc-json/mc/v2/seo/titles")
+        .header(ContentType::JSON)
+        .body("{not json")
+        .dispatch()
+        .await;
+    assert_error(anonymous, Status::Unauthorized, "rest_cannot_create").await;
+    let anonymous = site
+        .client
+        .put("/mc-json/mc/v2/seo/titles")
+        .header(ContentType::JSON)
+        .body(json!({"template": "Anonymous"}).to_string())
+        .dispatch()
+        .await;
+    assert_error(anonymous, Status::Unauthorized, "rest_cannot_create").await;
+
+    let read = ok(site.get("/mc-json/mc/v2/seo/titles", Some("admin")).await).await;
+    assert_eq!(read["template"], "%%title%% | Test Site");
+}
+
+/// The XML sitemap settings over REST (`/mc-json/mc/v2/seo/sitemaps`, SEO > XML sitemaps): read
+/// by administrators only, as the settings the screen saves. They are read here, not written.
+#[rocket::async_test]
+async fn seo_sitemap_settings_are_read_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/sitemaps", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/sitemaps", Some("author"))
+            .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    let defaults = ok(site.get("/mc-json/mc/v2/seo/sitemaps", Some("admin")).await).await;
+    assert_eq!(
+        defaults,
+        mission_control_core::seo::sitemaps::Settings::default().to_value()
+    );
+
+    // Saved settings are read back as the screen stores them.
+    let saved = mission_control_core::seo::sitemaps::Settings {
+        news: true,
+        news_name: "Test Site News".to_owned(),
+        exclude_post_types: vec!["page".to_owned()],
+        ..Default::default()
+    };
+    saved.save(site.db()).await.unwrap();
+    let read = ok(site.get("/mc-json/mc/v2/seo/sitemaps", Some("admin")).await).await;
+    assert_eq!(read["news"], true);
+    assert_eq!(read["news_name"], "Test Site News");
+    assert_eq!(read["exclude_post_types"], json!(["page"]));
+    assert_eq!(read, saved.to_value());
+
+    // The settings are not written over REST: a PUT does not change them.
+    let put = site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/sitemaps",
+            "admin",
+            json!({"news": false}),
+        )
+        .await;
+    assert_ne!(put.status(), Status::Ok);
+    let after = ok(site.get("/mc-json/mc/v2/seo/sitemaps", Some("admin")).await).await;
+    assert_eq!(after["news"], true);
+}
