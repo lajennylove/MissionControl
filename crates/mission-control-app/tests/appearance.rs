@@ -1246,3 +1246,63 @@ fn activating_a_theme_shows_the_moved_widgets_as_inactive_in_both_admin_themes()
         choose_theme(&client, "").await;
     });
 }
+
+#[test]
+fn the_inactive_view_lists_its_widgets_with_no_move_delete_or_add_controls() {
+    run("appearance_inactive_readonly", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let data = WidgetsData::new(&shipped_themes());
+        for admin_theme in [IGNITE, WORDPRESS] {
+            choose_theme(&client, admin_theme).await;
+            activate_theme(&db, &shipped_themes(), "default")
+                .await
+                .unwrap();
+            save(
+                &data,
+                &db,
+                "footer",
+                vec![
+                    row(None, "text", "First widget", &[]),
+                    row(None, "text", "Second widget", &[]),
+                ],
+            )
+            .await
+            .expect("saves");
+
+            // The active area keeps its controls.
+            let (status, active) = get(&client, "/mc-admin/widgets/footer/edit").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {active}");
+            for control in ["Move up", "Move down", "Add a widget", ">Delete<"] {
+                assert!(active.contains(control), "{admin_theme}: active has {control}");
+            }
+
+            // Activate Twenty Twenty-Six: the two widgets move to the inactive area.
+            let csrf = token(&client).await;
+            let response = post(
+                &client,
+                "/mc-admin/themes/twentytwentysix/actions/activate",
+                &[("_token", &csrf), ("_back", "/mc-admin/themes")],
+            )
+            .await;
+            assert_eq!(response.status(), Status::SeeOther, "{admin_theme}");
+            drop(response);
+
+            // The inactive view lists both widgets and has no controls to change them.
+            let (status, form) = get(&client, "/mc-admin/widgets/mc_inactive_widgets/edit").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {form}");
+            assert!(form.contains("First widget"), "{admin_theme}: {form}");
+            assert!(form.contains("Second widget"), "{admin_theme}: {form}");
+            for control in ["Move up", "Move down", "Add a widget", ">Delete<"] {
+                assert!(!form.contains(control), "{admin_theme}: inactive has {control}");
+            }
+            assert!(!form.contains(">Save</button>"), "{admin_theme}");
+
+            // Clean for the next pass.
+            set_option(&db, "sidebars_widgets", &json!({"array_version": 3}))
+                .await
+                .unwrap();
+        }
+        choose_theme(&client, "").await;
+    });
+}
