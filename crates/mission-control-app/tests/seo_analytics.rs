@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 const LOADER: &str = "https://www.googletagmanager.com/gtag/js?id=G-TEST123";
 const CONFIG: &str = "gtag('config', \"G-TEST123\");";
-const LINKER: &str = "gtag('set', 'linker', {\"domains\":[\"shop.test\",\"store.test\",\"blog.test\"]});";
+const LINKER: &str =
+    "gtag('set', 'linker', {\"domains\":[\"shop.test\",\"store.test\",\"blog.test\"]});";
 const NOT_FOUND_EVENT: &str = "gtag('set', {\"page_not_found\":\"true\"});";
 
 /// Saves the Google record (the option SEO > Google keeps its settings in).
@@ -83,7 +84,10 @@ async fn the_snippet_is_printed_in_the_head_through_mc_head_in_both_themes() {
         // The loader comes first, then the config after `gtag('js')`.
         let js = head.find("gtag('js', new Date());").expect("the js call");
         let config = head.find(CONFIG).unwrap();
-        assert!(head.find(LOADER).unwrap() < js && js < config, "{theme}: {head}");
+        assert!(
+            head.find(LOADER).unwrap() < js && js < config,
+            "{theme}: {head}"
+        );
         // No cross-domain linker and no 404 event on a post page by default.
         assert!(!head.contains("'linker'"), "{theme}: {head}");
         assert!(!head.contains("page_not_found"), "{theme}: {head}");
@@ -107,14 +111,21 @@ async fn cross_domain_adds_the_linker_setting_before_the_config() {
     let head = head_of(&body);
     // The domains are trimmed, de-duplicated and kept in the order they were typed.
     assert!(head.contains(LINKER), "{head}");
-    assert!(head.find(LINKER).unwrap() < head.find(CONFIG).unwrap(), "{head}");
+    assert!(
+        head.find(LINKER).unwrap() < head.find(CONFIG).unwrap(),
+        "{head}"
+    );
 }
 
 #[rocket::async_test]
 async fn the_linker_is_not_set_without_cross_domain_domains() {
     let site = Site::new().await;
     site.post("post", "Rocket day", "rocket-day", 7).await;
-    google(&site, json!({"measurement_id": "G-TEST123", "linker_domains": " \n , "})).await;
+    google(
+        &site,
+        json!({"measurement_id": "G-TEST123", "linker_domains": " \n , "}),
+    )
+    .await;
     let client = site.client(Vec::new()).await;
     let (_, body) = get(&client, "/rocket-day/").await;
     let head = head_of(&body);
