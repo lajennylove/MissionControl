@@ -22,7 +22,7 @@ h2 { font-size: 1.3em; }
 .notice-error { border-left-color: #d63638; }
 .notice-warning { border-left-color: #dba617; }
 .notice-success { border-left-color: #00a32a; }
-.button { background: #2271b1; border: 1px solid #2271b1; border-radius: 3px; color: #fff; cursor: pointer; font-size: 14px; padding: 6px 14px; text-decoration: none; white-space: nowrap; }
+.button { background: #2271b1; border: 1px solid #2271b1; border-radius: 3px; color: #fff; cursor: pointer; display: inline-block; font-size: 14px; line-height: 2; padding: 0 14px; text-decoration: none; vertical-align: middle; white-space: nowrap; }
 fieldset { border: 0; margin: 0; padding: 0; }
 .screen-reader-text { height: 1px; overflow: hidden; position: absolute; width: 1px; }
 </style>
