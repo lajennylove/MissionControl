@@ -43,12 +43,14 @@
 //!   does not render stays in its area, after the others. The save writes the instances, then
 //!   the area, then removes the deleted instances; the options API has no transaction, so a
 //!   database failure in the middle can leave an unused instance.
-//! - **Inactive widgets** is listed last, read-only: when a theme is activated
-//!   ([`activate_theme`]), the widgets of areas the new theme does not declare move there, as
-//!   WordPress's `switch_theme` does (`mc_inactive_widgets`), kept and not shown on the site; the
-//!   areas with the same id keep their widgets, and nothing is deleted. Dragging a widget
-//!   between areas, and editing or reactivating an inactive widget, are not part of this screen:
-//!   a widget lives in one area, and removing it deletes it.
+//! - **Inactive widgets** is listed last, as WordPress's Inactive widgets area: when a theme is
+//!   activated ([`activate_theme`]), the widgets of areas the new theme does not declare move
+//!   there, as WordPress's `switch_theme` does (`mc_inactive_widgets`), kept and not shown on the
+//!   site; the areas with the same id keep their widgets, and nothing is deleted. Its form lists
+//!   the widgets in the same repeater as the other areas, each with its own Delete, and they can
+//!   be edited there. It has no Add a widget and no move controls, so a widget is not moved
+//!   between areas on this screen; dragging an inactive widget back to a sidebar is not part of
+//!   it either. A widget lives in one area, and removing it deletes it.
 //!
 //! Both screens need `edit_theme_options` to open (as `themes` and `widgets` do);
 //! Activate needs `switch_themes`. Delete needs `delete_themes`, which WordPress grants to the
@@ -74,8 +76,8 @@ use crate::content::{MetaError, get_option, set_option};
 use crate::front::{DEFAULT_THEME, is_theme_slug, load_active_theme};
 use crate::theme::{
     INACTIVE_AREA, MAX_RECENT_POSTS, Theme, WIDGET_TYPES, WidgetError, delete_widget, load_theme,
-    move_orphaned_widgets, save_widget, set_sidebar_widgets, sidebars_widgets, split_widget_id,
-    widget_instance,
+    move_orphaned_widgets, save_widget, set_inactive_widgets, set_sidebar_widgets,
+    sidebars_widgets, split_widget_id, widget_instance,
 };
 
 /// The slug of the Themes screen.
@@ -709,23 +711,18 @@ pub fn widgets_resource(themes_dir: &Path) -> RuntimeResource {
         WidgetsData::new(themes_dir),
     )
     .record_route_key_name(W_AREA)
-    // The inactive area is shown, not edited: its widgets are kept for the area they belonged
-    // to and are never rendered.
-    .read_only_when(is_inactive)
-    .read_only_notice(|form| {
-        is_inactive(form).then(|| {
-            "These widgets were in areas the active theme does not declare. They are kept, and \
-             not shown on the site."
-                .to_owned()
-        })
-    })
     .disabled_on(W_NAME, &[Operation::Edit])
     .repeater(
         W_WIDGETS,
         RepeaterSettings::new()
             .max_items(MAX_WIDGETS_PER_AREA)
             .item_label(R_TITLE)
-            .add_action_label("Add a widget"),
+            .add_action_label("Add a widget")
+            // WordPress's Inactive widgets area: each widget can be edited and deleted, but
+            // there is no Add a widget and no move controls. Its widgets are kept for the area
+            // they belonged to and are never rendered.
+            .addable_when(|form| !is_inactive(form))
+            .reorderable_when(|form| !is_inactive(form)),
     );
     resource.fields = vec![
         field(W_NAME, "Widget area", FieldKindDef::Text, false),
@@ -945,7 +942,8 @@ impl WidgetsData {
         input: &Row,
     ) -> Result<Result<Row, ValidationError>, Error> {
         let theme = self.theme(db).await?;
-        if !theme.sidebars().iter().any(|s| s.id == key) {
+        // The inactive area is not a sidebar the theme declares, but its widgets can be deleted.
+        if key != INACTIVE_AREA && !theme.sidebars().iter().any(|s| s.id == key) {
             return Err(not_found());
         }
         // A form that sends no widgets (a field the screen did not show) changes nothing.
@@ -1007,9 +1005,13 @@ impl WidgetsData {
             .map(String::as_str)
             .chain(kept_unknown.iter().map(|id| id.as_str()))
             .collect();
-        set_sidebar_widgets(db, key, &all)
-            .await
-            .map_err(widget_error)?;
+        if key == INACTIVE_AREA {
+            set_inactive_widgets(db, &all).await.map_err(widget_error)?;
+        } else {
+            set_sidebar_widgets(db, key, &all)
+                .await
+                .map_err(widget_error)?;
+        }
         for gone in assigned
             .iter()
             .filter(|id| !ids.contains(id) && !kept_unknown.contains(id))

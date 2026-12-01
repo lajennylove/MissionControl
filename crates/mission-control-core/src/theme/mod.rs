@@ -43,6 +43,7 @@ pub use menus::{
 };
 pub(crate) use menus::{auto_add_page_in, safe_url};
 pub use request::PageRequest;
+pub(crate) use widgets::set_inactive_widgets;
 pub use widgets::{
     INACTIVE_AREA, MAX_RECENT_POSTS, RESERVED_AREAS, SIDEBARS_WIDGETS, SidebarView, WIDGET_TYPES,
     WidgetError, WidgetView, delete_widget, move_orphaned_widgets, save_widget,
