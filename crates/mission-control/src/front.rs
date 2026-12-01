@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ignite_panel::AdminUser;
 use mission_control_core::admin::{PREVIEW_CAPABILITY, PREVIEW_PARAM, preview_theme};
-use mission_control_core::front::{Frontend, Query, Response};
+use mission_control_core::front::{Frontend, LiveFrontend, Query, Response};
 use mission_control_core::rest::discovery;
 use mission_control_core::seo::robots;
 use mission_control_core::theme::Theme;
@@ -144,7 +144,8 @@ impl<'r> FromRequest<'r> for VisitorHeaders {
 #[rocket::get("/<_..>")]
 async fn front(
     origin: &Origin<'_>,
-    frontend: &State<Arc<Frontend>>,
+    live: &State<LiveFrontend>,
+    themes: &State<ThemesDir>,
     db: &State<Arc<Database>>,
     preview: Preview,
     theme_preview: ThemePreview,
@@ -153,14 +154,16 @@ async fn front(
     let path = origin.path().as_str();
     let query = origin.query().map_or("", |query| query.as_str());
     let preview = preview.0;
+    // The active theme's front end: an activation shows on the next request.
+    let active = live.current(db.inner(), &themes.0).await;
     // A theme preview renders with another theme's front end and stores nothing.
     let previewed = theme_preview.0.map(|theme| {
         let slug = theme.slug().to_owned();
-        (frontend.for_preview(theme), slug)
+        (active.for_preview(theme), slug)
     });
     let front: &Frontend = previewed
         .as_ref()
-        .map_or(frontend.inner().as_ref(), |(front, _)| front);
+        .map_or(active.as_ref(), |(front, _)| front);
     let answer = match preview {
         Some(id) => front.respond_preview(path, query, id).await,
         None => front.respond_visitor(path, query, visitor.0).await,

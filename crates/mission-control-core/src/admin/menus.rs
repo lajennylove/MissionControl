@@ -255,7 +255,51 @@ pub fn register_nav_menus_resource(
     theme: &Theme,
     types: Vec<(MenuObjectType, String)>,
 ) -> Result<(), RuntimeError> {
-    ignite_core::register_runtime(nav_menus_resource(theme, types))
+    ignite_core::register_runtime(nav_menus_resource(theme, types))?;
+    *lock_menus_theme() = Some(theme.slug().to_owned());
+    Ok(())
+}
+
+/// The slug of the theme the Menus screen is registered for: its locations, and the theme its
+/// saves go to. Set by [`register_nav_menus_resource`] and [`refresh_nav_menus`].
+static MENUS_THEME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn lock_menus_theme() -> std::sync::MutexGuard<'static, Option<String>> {
+    MENUS_THEME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Registers the Menus screen again for the active theme when the screen is for another one, as
+/// WordPress's Menus screen shows the locations of the theme that is active now. Call it before
+/// each admin request, as the Themes label is refreshed. `types` are the item types the screen
+/// offers, as [`register_nav_menus_resource`] takes them. A theme that cannot be loaded is
+/// logged, and the screen is left as it is.
+pub async fn refresh_nav_menus(
+    db: &Database,
+    themes_dir: &std::path::Path,
+    types: &[(MenuObjectType, String)],
+) {
+    let active = match crate::front::load_active_theme(db, themes_dir).await {
+        Ok(theme) => theme,
+        Err(e) => {
+            log::error!("The Menus screen could not follow the active theme: {e}");
+            return;
+        }
+    };
+    // Not held across an await: the request is answered by a task that may move.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shown = lock_menus_theme().clone();
+    // A screen that was never registered is not added here.
+    if shown.is_none() || shown.as_deref() == Some(active.slug()) {
+        return;
+    }
+    let _ = ignite_core::unregister_runtime(NAV_MENUS);
+    match ignite_core::register_runtime(nav_menus_resource(&active, types.to_vec())) {
+        Ok(()) => *lock_menus_theme() = Some(active.slug().to_owned()),
+        Err(e) => log::error!("The Menus screen could not follow the active theme: {e}"),
+    }
 }
 
 const COL_NAME: &str = "col_name";

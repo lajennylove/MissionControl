@@ -310,6 +310,71 @@ pub struct Frontend {
     head_styles: Arc<str>,
 }
 
+/// The site's front end following the active theme. WordPress's `switch_theme` takes effect at
+/// once, so a change of the `stylesheet` option shows on the next request: the front end is built
+/// again for the theme the option names (as a theme preview builds one, see
+/// [`Frontend::for_preview`]) and kept until the option changes.
+pub struct LiveFrontend {
+    startup: Arc<Frontend>,
+    /// The stored `stylesheet` value the front end in use was built for, and that front end.
+    current: std::sync::RwLock<(String, Arc<Frontend>)>,
+}
+
+impl LiveFrontend {
+    /// The live front end that starts as `startup`, built for the theme it shows.
+    pub fn new(startup: Arc<Frontend>) -> Self {
+        let current = (startup.theme().slug().to_owned(), Arc::clone(&startup));
+        Self {
+            startup,
+            current: std::sync::RwLock::new(current),
+        }
+    }
+
+    /// The front end of the active theme. A database or theme error keeps the front end in use.
+    pub async fn current(&self, db: &Database, themes_dir: &Path) -> Arc<Frontend> {
+        let stored = match crate::admin::active_theme_slug(db).await {
+            Ok(stored) => stored,
+            Err(e) => {
+                log::error!("The active theme could not be read: {e}");
+                return self.in_use();
+            }
+        };
+        if let Some(front) = self.built_for(&stored) {
+            return front;
+        }
+        let theme = match load_active_theme(db, themes_dir).await {
+            Ok(theme) => theme,
+            Err(e) => {
+                log::error!("The front end was not switched to the active theme: {e}");
+                return self.in_use();
+            }
+        };
+        let front = Arc::new(self.startup.for_preview(theme));
+        let mut current = self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *current = (stored, Arc::clone(&front));
+        front
+    }
+
+    fn built_for(&self, stored: &str) -> Option<Arc<Frontend>> {
+        let current = self
+            .current
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (current.0 == stored).then(|| Arc::clone(&current.1))
+    }
+
+    fn in_use(&self) -> Arc<Frontend> {
+        let current = self
+            .current
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(&current.1)
+    }
+}
+
 /// The `mc_head` callback of the front end itself: the robots meta tag at priority 1, as
 /// `add_action( 'wp_head', 'wp_robots', 1 )` (`default-filters.php:358`).
 const ROBOTS_PRIORITY: i32 = 1;

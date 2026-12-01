@@ -23,8 +23,8 @@ pub use helpers::{
     mc_post_class, mc_the_content, mc_the_excerpt, mc_the_title, mc_title_rss,
 };
 pub use render::{
-    ActiveThemeError, Conditionals, DEFAULT_THEME, FrontError, Frontend, Response, THEME_ENTRIES,
-    is_theme_slug, load_active_theme, site_address, theme_asset_dirs,
+    ActiveThemeError, Conditionals, DEFAULT_THEME, FrontError, Frontend, LiveFrontend, Response,
+    THEME_ENTRIES, is_theme_slug, load_active_theme, site_address, theme_asset_dirs,
 };
 pub(crate) use render::{Options, featured_image, local, trim_excerpt};
 pub use route::{

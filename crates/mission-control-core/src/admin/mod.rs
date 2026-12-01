@@ -41,7 +41,7 @@ pub use media::{
     prepare_attachment_for_js, query_attachments, register_attachment_resource, upload_to_library,
 };
 pub use menus::{
-    NAV_MENUS, NavMenusData, authorize_menus_screen, nav_menus_resource,
+    NAV_MENUS, NavMenusData, authorize_menus_screen, nav_menus_resource, refresh_nav_menus,
     register_nav_menus_resource,
 };
 pub use plugins::{

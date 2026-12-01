@@ -15,7 +15,7 @@
 //! themes folder (`MC_THEMES_DIR`, default `themes`; the theme is the `stylesheet` option, or
 //! `default`), mounts the public site and serves each theme's built assets at
 //! `/themes/{slug}/build/`. The database must already be installed: the app does not run
-//! migrations. Switching the theme takes effect at the next start. The post types, taxonomies
+//! migrations. Switching the theme takes effect on the next request. The post types, taxonomies
 //! and field groups made in the admin are read from the database at ignition
 //! ([`Registry::load_from_db`]) and served; when their tables cannot be read (a database
 //! installed before them), the error is logged and the site starts without them.
@@ -96,7 +96,7 @@ use mission_control_core::content::{
     Shortcodes, register_delete_auto_drafts, register_publish_future_post,
     schedule_auto_draft_deletion,
 };
-use mission_control_core::front::{Frontend, load_active_theme};
+use mission_control_core::front::{Frontend, LiveFrontend, load_active_theme};
 use mission_control_core::hooks::Hooks;
 use mission_control_core::media::{ImageSizes, LocalStorage, Storage};
 use mission_control_core::plugins::{PluginLimits, Plugins};
@@ -559,9 +559,12 @@ async fn ignite(
             FileServer::new(dir, Options::Missing).rank(ASSET_RANK),
         );
     }
+    let frontend = Arc::new(frontend);
+    let live = LiveFrontend::new(Arc::clone(&frontend));
     Ok(rocket
         .manage(front::ThemesDir(config.themes_dir.clone()))
         .manage(db)
         .manage(scheduler)
-        .manage(Arc::new(frontend)))
+        .manage(frontend)
+        .manage(live))
 }
