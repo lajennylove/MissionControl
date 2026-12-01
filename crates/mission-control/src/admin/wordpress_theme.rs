@@ -334,7 +334,8 @@ mod tests {
         // WordPress's link colour skips the buttons, so "New Post" is white on the blue, as
         // WordPress's .page-title-action.
         assert!(
-            layout.contains("body.wp-admin a:not(.ig-btn) { color: #2271b1; }"),
+            layout
+                .contains("body.wp-admin a:not(.ig-btn):not(.button-primary) { color: #2271b1; }"),
             "{layout}"
         );
         assert!(

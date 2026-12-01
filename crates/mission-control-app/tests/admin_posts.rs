@@ -1039,7 +1039,7 @@ async fn brand_and_sidebar(client: &Client, db: &Database) {
     }
     assert!(!list.contains("class=\"ig-table\""), "{list}");
     assert!(
-        list.contains("body.wp-admin a:not(.ig-btn) { color: #2271b1; }"),
+        list.contains("body.wp-admin a:not(.ig-btn):not(.button-primary) { color: #2271b1; }"),
         "{list}"
     );
     assert!(list.contains("body.wp-admin a.ig-btn-primary"), "{list}");

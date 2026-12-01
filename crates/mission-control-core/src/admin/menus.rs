@@ -289,7 +289,9 @@ pub async fn refresh_nav_menus(
     };
     // Not held across an await: the request is answered by a task that may move.
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let shown = lock_menus_theme().clone();
     // A screen that was never registered is not added here.
     if shown.is_none() || shown.as_deref() == Some(active.slug()) {
