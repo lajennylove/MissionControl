@@ -15,6 +15,7 @@ use mission_control_core::rest::meta_routes::MetaRoutesController;
 use mission_control_core::rest::posts::PostTypes;
 use mission_control_core::rest::seo_redirects::SeoRedirectsController;
 use mission_control_core::rest::seo_schemas::SeoSchemasController;
+use mission_control_core::rest::seo_settings::SeoSettingsController;
 use mission_control_core::rest::seo_texts::SeoTextsController;
 use mission_control_core::rest::settings::{Settings, SettingsController};
 use mission_control_core::rest::terms::Taxonomies;
@@ -126,6 +127,14 @@ impl App<'_> {
         }
     }
 
+    /// The SEO titles and sitemaps controller, run as the user with `caps`.
+    fn seo_settings<'a>(&'a self, caps: &'a UserCaps) -> SeoSettingsController<'a> {
+        SeoSettingsController {
+            db: self.db,
+            user: caps,
+        }
+    }
+
     /// The settings controller, run as the user with `caps`.
     fn settings<'a>(&'a self, caps: &'a UserCaps) -> SettingsController<'a> {
         SettingsController {
@@ -161,7 +170,10 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
         seo_redirects_destroy,
         seo_schemas_get,
         seo_schemas_post,
-        seo_schemas_put
+        seo_schemas_put,
+        seo_titles_get,
+        seo_titles_put,
+        seo_sitemaps_get
     ];
     for route in &mut routes {
         route.rank = rank;
@@ -369,6 +381,35 @@ async fn seo_redirects_store(
 async fn seo_redirects_destroy(id: i64, auth: RestAuth, app: App<'_>) -> Reply {
     let caps = auth.caps();
     Reply(app.seo_redirects(&caps).delete(id).await)
+}
+
+#[rocket::get("/mc-json/mc/v2/seo/titles")]
+async fn seo_titles_get(auth: RestAuth, app: App<'_>) -> Reply {
+    let caps = auth.caps();
+    Reply(app.seo_settings(&caps).titles().await)
+}
+
+#[rocket::put("/mc-json/mc/v2/seo/titles", data = "<data>")]
+async fn seo_titles_put(
+    origin: &Origin<'_>,
+    content_type: Option<&ContentType>,
+    limits: &Limits,
+    auth: RestAuth,
+    app: App<'_>,
+    data: Data<'_>,
+) -> Reply {
+    let params = match write_params(&auth, origin, content_type, limits, data).await {
+        Ok(params) => params,
+        Err(e) => return Reply(Err(e)),
+    };
+    let caps = auth.caps();
+    Reply(app.seo_settings(&caps).update_titles(&params).await)
+}
+
+#[rocket::get("/mc-json/mc/v2/seo/sitemaps")]
+async fn seo_sitemaps_get(auth: RestAuth, app: App<'_>) -> Reply {
+    let caps = auth.caps();
+    Reply(app.seo_settings(&caps).sitemaps().await)
 }
 
 #[rocket::get("/mc-json/mc/v2/seo/posts/<id>/schemas")]

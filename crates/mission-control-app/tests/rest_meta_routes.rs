@@ -1314,12 +1314,12 @@ async fn seo_titles_are_read_and_updated_by_administrators_only() {
     .await;
 
     // Until the screen is saved: WordPress's default template, the separator and noindex.
-    let defaults = ok(site
-        .get("/mc-json/mc/v2/seo/titles", Some("admin"))
-        .await)
-    .await;
+    let defaults = ok(site.get("/mc-json/mc/v2/seo/titles", Some("admin")).await).await;
     assert_eq!(defaults["template"], "%%title%% %%sep%% %%sitename%%");
-    assert_eq!(defaults["separator"], mission_control_core::front::DEFAULT_TITLE_SEPARATOR);
+    assert_eq!(
+        defaults["separator"],
+        mission_control_core::front::DEFAULT_TITLE_SEPARATOR
+    );
     assert_eq!(defaults["search_noindex"], true);
     assert_eq!(defaults["saved"], false);
     assert_eq!(
@@ -1355,12 +1355,12 @@ async fn seo_titles_are_read_and_updated_by_administrators_only() {
     assert_eq!(updated["template"], "%%title%% | Test Site");
     assert_eq!(updated["search_noindex"], false);
     assert_eq!(updated["twitter_card_size"], "large");
-    assert_eq!(updated["separator"], mission_control_core::front::DEFAULT_TITLE_SEPARATOR);
+    assert_eq!(
+        updated["separator"],
+        mission_control_core::front::DEFAULT_TITLE_SEPARATOR
+    );
     assert_eq!(updated["saved"], true);
-    let read = ok(site
-        .get("/mc-json/mc/v2/seo/titles", Some("admin"))
-        .await)
-    .await;
+    let read = ok(site.get("/mc-json/mc/v2/seo/titles", Some("admin")).await).await;
     assert_eq!(read, updated);
     // It is the record the SEO > Titles and metas screen reads.
     let stored = mission_control_core::seo::meta::Titles::load(site.db())
@@ -1393,7 +1393,10 @@ async fn seo_titles_are_read_and_updated_by_administrators_only() {
         .await;
     let refused = assert_error(refused, Status::BadRequest, "rest_invalid_param").await;
     assert!(
-        refused["message"].as_str().unwrap().contains("search_noindex"),
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("search_noindex"),
         "{refused}"
     );
 
@@ -1416,10 +1419,7 @@ async fn seo_titles_are_read_and_updated_by_administrators_only() {
         .await;
     assert_error(anonymous, Status::Unauthorized, "rest_cannot_create").await;
 
-    let read = ok(site
-        .get("/mc-json/mc/v2/seo/titles", Some("admin"))
-        .await)
-    .await;
+    let read = ok(site.get("/mc-json/mc/v2/seo/titles", Some("admin")).await).await;
     assert_eq!(read["template"], "%%title%% | Test Site");
 }
 
@@ -1435,16 +1435,14 @@ async fn seo_sitemap_settings_are_read_by_administrators_only() {
     )
     .await;
     assert_error(
-        site.get("/mc-json/mc/v2/seo/sitemaps", Some("author")).await,
+        site.get("/mc-json/mc/v2/seo/sitemaps", Some("author"))
+            .await,
         Status::Forbidden,
         "rest_forbidden",
     )
     .await;
 
-    let defaults = ok(site
-        .get("/mc-json/mc/v2/seo/sitemaps", Some("admin"))
-        .await)
-    .await;
+    let defaults = ok(site.get("/mc-json/mc/v2/seo/sitemaps", Some("admin")).await).await;
     assert_eq!(
         defaults,
         mission_control_core::seo::sitemaps::Settings::default().to_value()
@@ -1458,10 +1456,7 @@ async fn seo_sitemap_settings_are_read_by_administrators_only() {
         ..Default::default()
     };
     saved.save(site.db()).await.unwrap();
-    let read = ok(site
-        .get("/mc-json/mc/v2/seo/sitemaps", Some("admin"))
-        .await)
-    .await;
+    let read = ok(site.get("/mc-json/mc/v2/seo/sitemaps", Some("admin")).await).await;
     assert_eq!(read["news"], true);
     assert_eq!(read["news_name"], "Test Site News");
     assert_eq!(read["exclude_post_types"], json!(["page"]));
@@ -1477,9 +1472,6 @@ async fn seo_sitemap_settings_are_read_by_administrators_only() {
         )
         .await;
     assert_ne!(put.status(), Status::Ok);
-    let after = ok(site
-        .get("/mc-json/mc/v2/seo/sitemaps", Some("admin"))
-        .await)
-    .await;
+    let after = ok(site.get("/mc-json/mc/v2/seo/sitemaps", Some("admin")).await).await;
     assert_eq!(after["news"], true);
 }
