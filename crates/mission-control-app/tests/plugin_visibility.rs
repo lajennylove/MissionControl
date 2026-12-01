@@ -20,19 +20,71 @@ use rocket::local::asynchronous::Client;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-/// The zip of the plugin `slug`: `typer_public.wat` (a public custom post type `lcbook`) with the
-/// permissions it needs, in one folder named by its slug, as WordPress plugin zips are.
-fn typer_zip(slug: &str) -> Vec<u8> {
-    let manifest = format!(
-        "slug = \"{slug}\"\nname = \"Typer\"\nversion = \"1.0.0\"\nlicense = \"GPL-2.0-or-later\"\n\
-         requires = \"0.1\"\ndescription = \"Registers the lcbook post type.\"\n\
-         author = \"Acme Types Ltd\"\npermissions = [\"hooks\", \"register-types\"]\n"
+/// The capabilities of the post type `lcbook` (its own capability type), as the plugin declares them.
+const LCBOOK_CAPS: [&str; 10] = [
+    "delete_lcbooks",
+    "delete_others_lcbooks",
+    "delete_private_lcbooks",
+    "delete_published_lcbooks",
+    "edit_lcbooks",
+    "edit_others_lcbooks",
+    "edit_private_lcbooks",
+    "edit_published_lcbooks",
+    "publish_lcbooks",
+    "read_private_lcbooks",
+];
+
+/// The grant a plugin declares for Administrator on the `lcbook` capabilities.
+const ADMIN_GRANT: [(&str, &[&str]); 1] = [("administrator", &LCBOOK_CAPS)];
+
+/// The capabilities of the taxonomy `shelf`, as the plugin declares them.
+const SHELF_CAPS: [&str; 4] = [
+    "assign_shelves",
+    "delete_shelves",
+    "edit_shelves",
+    "manage_shelves",
+];
+
+/// The plugin's `plugin.toml`: its permissions, the capabilities it declares, and the grants it
+/// makes on activation, by role.
+fn manifest_text(
+    slug: &str,
+    permissions: &str,
+    capabilities: &[&str],
+    grants: &[(&str, &[&str])],
+) -> String {
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut text = format!(
+        "slug = \"{slug}\"\nname = \"{slug}\"\nversion = \"1.0.0\"\nlicense = \"GPL-2.0-or-later\"\n\
+         requires = \"0.1\"\ndescription = \"Registers a type of the admin.\"\n\
+         author = \"Acme Types Ltd\"\npermissions = [{permissions}]\n\
+         capabilities = [{}]\n",
+        names(capabilities)
     );
+    text.push_str("[grants]\n");
+    for (role, caps) in grants {
+        text.push_str(&format!("{role} = [{}]\n", names(caps)));
+    }
+    text
+}
+
+/// The wasm sample `sample` (a file of `tests/plugins` in the core crate), compiled.
+fn sample_wasm(sample: &str) -> Vec<u8> {
     let path = format!(
-        "{}/../mission-control-core/tests/plugins/typer_public.wat",
+        "{}/../mission-control-core/tests/plugins/{sample}",
         env!("CARGO_MANIFEST_DIR")
     );
-    let wasm = wat::parse_file(&path).unwrap_or_else(|e| panic!("compiles {path}: {e}"));
+    wat::parse_file(&path).unwrap_or_else(|e| panic!("compiles {path}: {e}"))
+}
+
+/// The zip of plugin `slug` with `plugin.toml` from `manifest_text` and the wasm sample `sample`,
+/// in one folder named by its slug, as WordPress plugin zips are.
+fn plugin_zip(slug: &str, sample: &str, manifest: &str) -> Vec<u8> {
     let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     writer.add_directory(format!("{slug}/"), options).unwrap();
@@ -43,8 +95,31 @@ fn typer_zip(slug: &str) -> Vec<u8> {
     writer
         .start_file(format!("{slug}/plugin.wasm"), options)
         .unwrap();
-    writer.write_all(&wasm).unwrap();
+    writer.write_all(&sample_wasm(sample)).unwrap();
     writer.finish().unwrap().into_inner()
+}
+
+/// The `typer` plugin's zip: the public post type `lcbook`, with `administrator` granted its
+/// capabilities on activation, as its manifest declares.
+fn typer_zip(grants: &[(&str, &[&str])]) -> Vec<u8> {
+    let manifest = manifest_text(
+        "typer",
+        "\"hooks\", \"register-types\"",
+        &LCBOOK_CAPS,
+        grants,
+    );
+    plugin_zip("typer", "typer_public.wat", &manifest)
+}
+
+/// The `taxer` plugin's zip: the public taxonomy `shelf`, with the grants `grants`.
+fn taxer_zip(grants: &[(&str, &[&str])]) -> Vec<u8> {
+    let manifest = manifest_text(
+        "taxer",
+        "\"hooks\", \"register-types\"",
+        &SHELF_CAPS,
+        grants,
+    );
+    plugin_zip("taxer", "taxer.wat", &manifest)
 }
 
 /// Posts `zip` to the install route as a browser's upload form does, and returns the location.
@@ -182,7 +257,7 @@ fn a_plugin_post_type_is_hidden_from_the_menu_and_its_routes_and_capabilities_wh
             let (_, email) = user(&db, "ada", "administrator").await;
             user(&db, "ed", "editor").await;
             sign_in(&client, &email).await;
-            let location = install(&client, &typer_zip("typer")).await;
+            let location = install(&client, &typer_zip(&ADMIN_GRANT)).await;
             assert_eq!(location, "/mc-admin/plugins?installed=typer");
 
             // Installed, never activated: the same as inactive.
@@ -209,7 +284,7 @@ fn a_plugin_post_type_comes_back_with_its_menu_routes_and_capabilities_when_acti
             let (_, email) = user(&db, "ada", "administrator").await;
             user(&db, "ed", "editor").await;
             sign_in(&client, &email).await;
-            install(&client, &typer_zip("typer")).await;
+            install(&client, &typer_zip(&ADMIN_GRANT)).await;
             activate(&client, "typer").await;
 
             // The menu entry, the screen and its POST route.
@@ -251,7 +326,7 @@ fn deactivation_hides_a_plugin_post_type_again_and_reactivation_restores_its_gra
             let (_, email) = user(&db, "ada", "administrator").await;
             user(&db, "ed", "editor").await;
             sign_in(&client, &email).await;
-            install(&client, &typer_zip("typer")).await;
+            install(&client, &typer_zip(&ADMIN_GRANT)).await;
             activate(&client, "typer").await;
             // The redirect after the action loads the Plugins screen, as a browser does.
             assert_eq!(get(&client, "/mc-admin/plugins").await.0, Status::Ok);
@@ -312,4 +387,170 @@ fn the_mail_plugin_adds_no_capability_of_its_own_to_the_roles_screen() {
         assert_eq!(status, missing);
         assert_eq!(page, missing_page, "the OAuth route is not found");
     });
+}
+
+#[test]
+fn a_declared_grant_to_editor_is_applied_on_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugin_vis_editor",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            user(&db, "ed", "editor").await;
+            sign_in(&client, &email).await;
+            let grants: [(&str, &[&str]); 2] = [
+                ("administrator", &LCBOOK_CAPS),
+                ("editor", &["edit_lcbooks", "publish_lcbooks"]),
+            ];
+            install(&client, &typer_zip(&grants)).await;
+            activate(&client, "typer").await;
+            assert_eq!(get(&client, "/mc-admin/plugins").await.0, Status::Ok);
+            let editor = roles_form(&client, &db, "editor").await;
+            assert_eq!(ability_checked(&editor, "edit_lcbooks"), Some(true));
+            assert_eq!(ability_checked(&editor, "publish_lcbooks"), Some(true));
+            // Not declared for editor: listed, not granted.
+            assert_eq!(ability_checked(&editor, "delete_lcbooks"), Some(false));
+        },
+    );
+}
+
+/// The term screen of the taxonomy `shelf` and its routes, while the plugin is inactive and once
+/// it is active.
+#[test]
+fn a_plugin_taxonomy_follows_its_plugin_with_its_declared_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugin_vis_tax",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            user(&db, "ed", "editor").await;
+            sign_in(&client, &email).await;
+            let grants: [(&str, &[&str]); 2] = [
+                ("administrator", &SHELF_CAPS),
+                ("editor", &["assign_shelves"]),
+            ];
+            install(&client, &taxer_zip(&grants)).await;
+
+            // Inactive: no term screen, its routes answer as a missing screen, no capability listed.
+            let (_, html) = get(&client, "/mc-admin/plugins").await;
+            assert!(
+                !sidebar(&html).contains("/mc-admin/shelf"),
+                "no shelf entry while inactive"
+            );
+            let (status, page) = get(&client, "/mc-admin/shelf").await;
+            let (missing, missing_page) = get(&client, "/mc-admin/no-such-screen").await;
+            assert_eq!(status, missing);
+            assert_eq!(
+                page, missing_page,
+                "the term screen is not found while inactive"
+            );
+            let t = token(&client).await;
+            let posted = post(
+                &client,
+                "/mc-admin/shelf",
+                &[("_token", &t), ("name", "Top")],
+            )
+            .await;
+            assert_eq!(
+                posted.status(),
+                Status::NotFound,
+                "no term POST while inactive"
+            );
+            drop(posted);
+            let admin = roles_form(&client, &db, "administrator").await;
+            assert_eq!(ability_checked(&admin, "manage_shelves"), None);
+            let editor = roles_form(&client, &db, "editor").await;
+            assert_eq!(ability_checked(&editor, "assign_shelves"), None);
+
+            // Active: the term screen is served; administrator holds the declared capabilities, and
+            // editor holds only `assign_shelves`.
+            activate(&client, "taxer").await;
+            let (_, html) = get(&client, "/mc-admin/plugins").await;
+            assert!(
+                sidebar(&html).contains("/mc-admin/shelf"),
+                "shelf is in the menu once active"
+            );
+            assert_eq!(get(&client, "/mc-admin/shelf").await.0, Status::Ok);
+            let admin = roles_form(&client, &db, "administrator").await;
+            assert_eq!(ability_checked(&admin, "manage_shelves"), Some(true));
+            assert_eq!(ability_checked(&admin, "assign_shelves"), Some(true));
+            let editor = roles_form(&client, &db, "editor").await;
+            assert_eq!(ability_checked(&editor, "assign_shelves"), Some(true));
+            assert_eq!(ability_checked(&editor, "manage_shelves"), Some(false));
+
+            // Deactivated: gone again.
+            deactivate(&client, "taxer").await;
+            let (_, html) = get(&client, "/mc-admin/plugins").await;
+            assert!(
+                !sidebar(&html).contains("/mc-admin/shelf"),
+                "shelf is gone once deactivated"
+            );
+            assert_eq!(get(&client, "/mc-admin/shelf").await.0, Status::NotFound);
+            let admin = roles_form(&client, &db, "administrator").await;
+            assert_eq!(ability_checked(&admin, "manage_shelves"), None);
+        },
+    );
+}
+
+/// A capability left by a plugin deactivated before this version (a row, with its grant, and no
+/// record) is hidden at the start, from the plugin's manifest, and comes back with the plugin.
+#[test]
+fn a_legacy_row_of_an_inactive_plugin_is_hidden_on_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    std::fs::create_dir_all(plugins.join("typer")).unwrap();
+    std::fs::write(
+        plugins.join("typer/plugin.toml"),
+        manifest_text(
+            "typer",
+            "\"hooks\", \"register-types\"",
+            &LCBOOK_CAPS,
+            &ADMIN_GRANT,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("typer/plugin.wasm"),
+        sample_wasm("typer_public.wat"),
+    )
+    .unwrap();
+    run_with_plugins(
+        "plugin_vis_legacy",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            user(&db, "ed", "editor").await;
+            // The state an earlier version left: the rows exist, the plugin is inactive.
+            ignite_panel::register_abilities(&db, LCBOOK_CAPS)
+                .await
+                .expect("registers the rows");
+            authz::grant_permission(&db, "editor", "edit_lcbooks")
+                .await
+                .expect("grants the legacy capability");
+            // The first request of the start hides them.
+            sign_in(&client, &email).await;
+            let editor = roles_form(&client, &db, "editor").await;
+            assert_eq!(
+                ability_checked(&editor, "edit_lcbooks"),
+                None,
+                "hidden at the start"
+            );
+            let admin = roles_form(&client, &db, "administrator").await;
+            assert_eq!(
+                ability_checked(&admin, "edit_lcbooks"),
+                None,
+                "hidden at the start"
+            );
+
+            // Activated again, the editor's grant is given back.
+            activate(&client, "typer").await;
+            assert_eq!(get(&client, "/mc-admin/plugins").await.0, Status::Ok);
+            let editor = roles_form(&client, &db, "editor").await;
+            assert_eq!(ability_checked(&editor, "edit_lcbooks"), Some(true));
+        },
+    );
 }
