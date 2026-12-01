@@ -5,8 +5,12 @@
 //! The tests run on the database in `MC_TEST_DATABASE_URL`, or on a fresh SQLite file when it is
 //! unset (see `seo_support`).
 
+mod admin_support;
 mod seo_support;
 
+use admin_support::{post as admin_post, run as admin_run, sign_in, token, user};
+use mission_control_core::content::get_option;
+use mission_control_core::seo::analytics::{OPTION, Tracking};
 use rocket::http::Status;
 use seo_support::{Site, get, head_of};
 use serde_json::{Value, json};
@@ -175,4 +179,77 @@ async fn the_404_event_fires_only_on_404_pages() {
     let head = head_of(&body);
     assert!(head.contains(CONFIG), "{head}");
     assert!(!head.contains("page_not_found"), "{head}");
+}
+
+/// The screen saves the tracking settings: the measurement ID (refused when it is not a Google
+/// measurement ID, the saved value kept), the cross-domain domains, and the 404 option. An empty
+/// ID turns the tag off.
+#[test]
+fn the_google_screen_saves_the_measurement_id_linker_domains_and_404_tracking() {
+    admin_run("seo_analytics_screen", |client, db| async move {
+        let (_, admin) = user(&db, "analyticsscreen", "administrator").await;
+        sign_in(&client, &admin).await;
+        let csrf = token(&client).await;
+        let saved = admin_post(
+            &client,
+            "/mc-admin/seo-google/1",
+            &[
+                ("_token", &csrf),
+                ("_method", "PUT"),
+                ("measurement_id", "G-TEST123"),
+                ("linker_domains", "shop.test\nstore.test"),
+                ("not_found_tracking", "1"),
+            ],
+        )
+        .await;
+        assert_eq!(saved.status(), Status::SeeOther);
+        let record = get_option(&db, OPTION)
+            .await
+            .unwrap()
+            .expect("the record is saved");
+        assert_eq!(record["measurement_id"], "G-TEST123");
+        assert_eq!(record["linker_domains"], "shop.test\nstore.test");
+        assert_eq!(record["not_found_tracking"], true);
+        let tracking = Tracking::load(&db).await.unwrap();
+        assert_eq!(tracking.measurement_id, "G-TEST123");
+        assert_eq!(tracking.linker_domains, vec!["shop.test", "store.test"]);
+        assert!(tracking.not_found_tracking);
+
+        // A value that is not a measurement ID is refused, and the saved one stays.
+        let csrf = token(&client).await;
+        let refused = admin_post(
+            &client,
+            "/mc-admin/seo-google/1",
+            &[
+                ("_token", &csrf),
+                ("_method", "PUT"),
+                ("measurement_id", "UA-1234-1"),
+                ("linker_domains", "shop.test"),
+            ],
+        )
+        .await;
+        assert_ne!(refused.status(), Status::SeeOther);
+        let record = get_option(&db, OPTION)
+            .await
+            .unwrap()
+            .expect("the record is saved");
+        assert_eq!(record["measurement_id"], "G-TEST123");
+
+        // An empty ID turns the tag off (and the 404 option off when it is not sent).
+        let csrf = token(&client).await;
+        let off = admin_post(
+            &client,
+            "/mc-admin/seo-google/1",
+            &[
+                ("_token", &csrf),
+                ("_method", "PUT"),
+                ("measurement_id", ""),
+            ],
+        )
+        .await;
+        assert_eq!(off.status(), Status::SeeOther);
+        let tracking = Tracking::load(&db).await.unwrap();
+        assert_eq!(tracking.measurement_id, "");
+        assert_eq!(tracking.snippet(true), "");
+    });
 }
