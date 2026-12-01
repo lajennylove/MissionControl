@@ -166,6 +166,7 @@ mod locks;
 mod mail_screen;
 mod media;
 mod menus;
+mod plugin_surfaces;
 mod plugins_screen;
 mod post_tools;
 mod profile;
@@ -476,6 +477,10 @@ pub(crate) async fn mount_panel(
         grants: Arc::new(IgniteGrants),
         screen_syncs: vec![users_screen, options_sync],
     };
+    // Before each admin request, the plugins' post types, taxonomies and abilities follow their
+    // plugins' active state (MC-T49).
+    let plugin_surfaces =
+        plugin_surfaces::PluginSurfaces::new(Arc::clone(&plugins), managers.clone());
     let (manager_screens, refused_managers) = managers.register();
     for e in refused_managers {
         log::error!("A manager screen is not served by this app: {e}");
@@ -577,6 +582,7 @@ pub(crate) async fn mount_panel(
         .attach(plugins_screen::PluginsViews)
         .attach(mail_screen::MailViews)
         .attach(mail_screen::MailScreenShown)
+        .attach(plugin_surfaces)
         .attach(forms::FormViews)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)

@@ -20,8 +20,8 @@ use rocket::local::asynchronous::Client;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-/// The zip of the plugin `slug`: `typer.wat` (a custom post type `lcbook`) with the permissions it
-/// needs, in one folder named by its slug, as WordPress plugin zips are.
+/// The zip of the plugin `slug`: `typer_public.wat` (a public custom post type `lcbook`) with the
+/// permissions it needs, in one folder named by its slug, as WordPress plugin zips are.
 fn typer_zip(slug: &str) -> Vec<u8> {
     let manifest = format!(
         "slug = \"{slug}\"\nname = \"Typer\"\nversion = \"1.0.0\"\nlicense = \"GPL-2.0-or-later\"\n\
@@ -29,7 +29,7 @@ fn typer_zip(slug: &str) -> Vec<u8> {
          author = \"Acme Types Ltd\"\npermissions = [\"hooks\", \"register-types\"]\n"
     );
     let path = format!(
-        "{}/../mission-control-core/tests/plugins/typer.wat",
+        "{}/../mission-control-core/tests/plugins/typer_public.wat",
         env!("CARGO_MANIFEST_DIR")
     );
     let wasm = wat::parse_file(&path).unwrap_or_else(|e| panic!("compiles {path}: {e}"));
@@ -253,6 +253,8 @@ fn deactivation_hides_a_plugin_post_type_again_and_reactivation_restores_its_gra
             sign_in(&client, &email).await;
             install(&client, &typer_zip("typer")).await;
             activate(&client, "typer").await;
+            // The redirect after the action loads the Plugins screen, as a browser does.
+            assert_eq!(get(&client, "/mc-admin/plugins").await.0, Status::Ok);
             // The editor is given the type's capability while the plugin is active.
             authz::grant_permission(&db, "editor", "edit_lcbooks")
                 .await
@@ -272,7 +274,10 @@ fn deactivation_hides_a_plugin_post_type_again_and_reactivation_restores_its_gra
 
             activate(&client, "typer").await;
             let (_, html) = get(&client, "/mc-admin/plugins").await;
-            assert!(sidebar(&html).contains("/mc-admin/lcbook"), "back in the menu");
+            assert!(
+                sidebar(&html).contains("/mc-admin/lcbook"),
+                "back in the menu"
+            );
             assert_eq!(get(&client, "/mc-admin/lcbook").await.0, Status::Ok);
             // The grants come back with the capabilities.
             let editor = roles_form(&client, &db, "editor").await;
