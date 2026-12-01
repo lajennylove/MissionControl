@@ -170,7 +170,8 @@ pub struct Manifest {
     /// capability another definition or the core uses is not the plugin's, whatever it declares.
     pub capabilities: Vec<String>,
     /// The capabilities each role receives when the plugin is activated, by role name
-    /// (`[grants]`). Each capability is one of `capabilities`; nothing else is granted.
+    /// (`[grants]`). Each capability is one of `capabilities`; nothing else is granted to the
+    /// named roles. Administrator receives every declared capability whether or not it is named.
     pub grants: BTreeMap<String, Vec<String>>,
 }
 

@@ -7,7 +7,8 @@
 //! - the screens of the post types, taxonomies and field groups are registered again, so an
 //!   inactive plugin's screens are taken away and an active one's are served;
 //! - an active plugin's capabilities (its manifest's `capabilities`) are registered; on its first
-//!   activation, the grants its manifest declares (`[grants]`) are made, and nothing else;
+//!   activation, Administrator is granted all of them, and the other roles the names their
+//!   manifest declares (`[grants]`), and nothing else;
 //! - an inactive plugin's capabilities are taken off the Roles screen: their permissions are
 //!   removed, and the roles that held them are kept in the option [`OPTION`], to be given back on
 //!   activation.
@@ -178,9 +179,18 @@ async fn reconcile(db: &Database, installed: &[InstalledPlugin]) -> Result<(), S
                     .map_err(|e| e.to_string())?;
             }
             match held {
-                // The first activation: the grants the manifest declares, and only those.
+                // The first activation: Administrator's grants, and the manifest's `[grants]`.
                 None => {
-                    give(db, &plugin.manifest.grants, Some(&owned)).await;
+                    // Administrator holds every capability the plugin declares, as WordPress's
+                    // administrator role does; the other roles get what `[grants]` names.
+                    let mut grants = plugin.manifest.grants.clone();
+                    let admin = grants.entry("administrator".to_owned()).or_default();
+                    for cap in &owned {
+                        if !admin.contains(cap) {
+                            admin.push(cap.clone());
+                        }
+                    }
+                    give(db, &grants, Some(&owned)).await;
                     record.insert(slug.to_owned(), Held::default());
                 }
                 // Active again: the roles that held the capabilities when it was hidden get them.
