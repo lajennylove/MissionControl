@@ -554,3 +554,105 @@ fn a_legacy_row_of_an_inactive_plugin_is_hidden_on_start() {
         },
     );
 }
+
+/// Administrator holds every capability of a plugin with no `[grants]`, on its first activation,
+/// as WordPress's administrator role does; Editor, undeclared, holds none.
+#[test]
+fn a_plugin_without_grants_gives_administrator_all_its_capabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugin_vis_admin_all",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            user(&db, "ed", "editor").await;
+            sign_in(&client, &email).await;
+            install(&client, &typer_zip(&[])).await;
+            activate(&client, "typer").await;
+            assert_eq!(get(&client, "/mc-admin/plugins").await.0, Status::Ok);
+            let admin = roles_form(&client, &db, "administrator").await;
+            for cap in LCBOOK_CAPS {
+                assert_eq!(
+                    ability_checked(&admin, cap),
+                    Some(true),
+                    "{cap} for administrator"
+                );
+            }
+            let editor = roles_form(&client, &db, "editor").await;
+            for cap in LCBOOK_CAPS {
+                assert_eq!(
+                    ability_checked(&editor, cap),
+                    Some(false),
+                    "{cap} not for editor"
+                );
+            }
+        },
+    );
+}
+
+/// `[grants]` gives the named role those names and no others; Administrator still holds all.
+#[test]
+fn declared_grants_give_the_named_role_only_those_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugin_vis_named",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            user(&db, "ed", "editor").await;
+            sign_in(&client, &email).await;
+            let grants: [(&str, &[&str]); 1] = [("editor", &["edit_lcbooks", "publish_lcbooks"])];
+            install(&client, &typer_zip(&grants)).await;
+            activate(&client, "typer").await;
+            let editor = roles_form(&client, &db, "editor").await;
+            assert_eq!(ability_checked(&editor, "edit_lcbooks"), Some(true));
+            assert_eq!(ability_checked(&editor, "publish_lcbooks"), Some(true));
+            for cap in LCBOOK_CAPS
+                .iter()
+                .filter(|c| **c != "edit_lcbooks" && **c != "publish_lcbooks")
+            {
+                assert_eq!(
+                    ability_checked(&editor, cap),
+                    Some(false),
+                    "{cap} not for editor"
+                );
+            }
+            let admin = roles_form(&client, &db, "administrator").await;
+            for cap in LCBOOK_CAPS {
+                assert_eq!(
+                    ability_checked(&admin, cap),
+                    Some(true),
+                    "{cap} for administrator"
+                );
+            }
+        },
+    );
+}
+
+/// A role the manifest does not name gets nothing, whatever the other roles are given.
+#[test]
+fn a_role_the_manifest_does_not_name_gets_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    run_with_plugins(
+        "plugin_vis_unnamed",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            sign_in(&client, &email).await;
+            let grants: [(&str, &[&str]); 1] = [("editor", &["edit_lcbooks"])];
+            install(&client, &typer_zip(&grants)).await;
+            activate(&client, "typer").await;
+            let author = roles_form(&client, &db, "author").await;
+            for cap in LCBOOK_CAPS {
+                assert_eq!(
+                    ability_checked(&author, cap),
+                    Some(false),
+                    "{cap} not for author"
+                );
+            }
+        },
+    );
+}
