@@ -37,6 +37,7 @@
 //! and only its directory requires a GPL-compatible one. [`Manifest::license_is_known_gpl_compatible`]
 //! tells the plugins screen whether to mark it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -106,6 +107,13 @@ pub const MAX_ENV: usize = 32;
 /// The most entries in `settings` (round 6: the mail plugin's settings and secrets are 34 names).
 pub const MAX_SETTINGS: usize = 64;
 
+/// The most capabilities a manifest declares (`capabilities`).
+pub const MAX_CAPABILITIES: usize = 256;
+
+/// The longest capability or role name a manifest uses: lowercase letters, digits and `_`, or
+/// for a role also `-`.
+pub const MAX_CAPABILITY_LEN: usize = 64;
+
 /// The longest name in `env`, in bytes.
 pub const MAX_ENV_NAME_LEN: usize = 64;
 
@@ -156,6 +164,14 @@ pub struct Manifest {
     /// a name of lowercase letters, digits, `-` and `_`, which the Plugins screen links as
     /// "Settings".
     pub settings_url: Option<String>,
+    /// The capabilities the plugin's post types and taxonomies add to the Roles screen, in the
+    /// order written (`capabilities`). They are read from the manifest on every start, so a
+    /// plugin that is inactive still has its capabilities hidden from the Roles screen. A
+    /// capability another definition or the core uses is not the plugin's, whatever it declares.
+    pub capabilities: Vec<String>,
+    /// The capabilities each role receives when the plugin is activated, by role name
+    /// (`[grants]`). Each capability is one of `capabilities`; nothing else is granted.
+    pub grants: BTreeMap<String, Vec<String>>,
 }
 
 /// Something a plugin may do, from design section 4.2. The site owner sees the list when
@@ -542,6 +558,14 @@ pub enum ManifestError {
         /// The entry, escaped.
         name: String,
     },
+    /// `capabilities` has a name that is not a plain capability name (lowercase letters, digits
+    /// and `_`, at most [`MAX_CAPABILITY_LEN`] bytes), is listed twice, or there are more than
+    /// [`MAX_CAPABILITIES`]; or `[grants]` names a role that is not valid, or a capability that
+    /// `capabilities` does not declare.
+    InvalidCapabilities {
+        /// The entry, escaped.
+        name: String,
+    },
     /// `settings` lists names, but `permissions` does not grant `settings`.
     SettingsWithoutPermission,
     /// `permissions` grants `settings`, but `settings` is empty.
@@ -648,6 +672,12 @@ impl fmt::Display for ManifestError {
                 "The entry `{name}` in `settings` is not valid: use an uppercase name such as \
                  `MAIL_HOST`, listed once, with at most {MAX_SETTINGS} entries."
             ),
+            ManifestError::InvalidCapabilities { name } => write!(
+                f,
+                "The capability or grant `{name}` is not valid: declare capabilities such as \
+                 `edit_books`, listed once, with at most {MAX_CAPABILITIES} entries, and grant \
+                 only those in `[grants]`."
+            ),
             ManifestError::SettingsWithoutPermission => f.write_str(
                 "`settings` lists names, but `permissions` does not have `settings`. Add \
                  `settings` to `permissions`, or remove `settings`.",
@@ -694,6 +724,10 @@ struct RawManifest {
     #[serde(default)]
     settings: Vec<String>,
     settings_url: Option<String>,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default)]
+    grants: BTreeMap<String, Vec<String>>,
 }
 
 impl Manifest {
@@ -840,6 +874,9 @@ impl Manifest {
             })
             .transpose()?;
 
+        let capabilities = check_capabilities(raw.capabilities)?;
+        let grants = check_grants(raw.grants, &capabilities)?;
+
         Ok(Manifest {
             slug,
             name,
@@ -856,6 +893,8 @@ impl Manifest {
             env,
             settings,
             settings_url,
+            capabilities,
+            grants,
         })
     }
 
@@ -1022,6 +1061,48 @@ pub const WORDPRESS_GPL_SPELLINGS: [&str; 34] = [
 ];
 
 /// `value` trimmed, or `Missing { field }` when it is absent or blank.
+/// Whether `name` is a plain capability name: lowercase letters, digits and `_`, non-empty and
+/// at most [`MAX_CAPABILITY_LEN`] bytes.
+fn plain_name(name: &str, allow_dash: bool) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_CAPABILITY_LEN
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || (allow_dash && b == b'-')
+        })
+}
+
+/// The declared capabilities: plain names, each listed once, at most [`MAX_CAPABILITIES`].
+fn check_capabilities(names: Vec<String>) -> Result<Vec<String>, ManifestError> {
+    if names.len() > MAX_CAPABILITIES {
+        return Err(ManifestError::InvalidCapabilities {
+            name: "capabilities".to_owned(),
+        });
+    }
+    let mut seen = BTreeSet::new();
+    for name in &names {
+        if !plain_name(name, false) || !seen.insert(name.as_str()) {
+            return Err(ManifestError::InvalidCapabilities { name: shown(name) });
+        }
+    }
+    Ok(names)
+}
+
+/// The grants: each role a plain name, and each capability one that `capabilities` declares.
+fn check_grants(
+    grants: BTreeMap<String, Vec<String>>,
+    capabilities: &[String],
+) -> Result<BTreeMap<String, Vec<String>>, ManifestError> {
+    for (role, names) in &grants {
+        if !plain_name(role, true) {
+            return Err(ManifestError::InvalidCapabilities { name: shown(role) });
+        }
+        if let Some(name) = names.iter().find(|name| !capabilities.contains(name)) {
+            return Err(ManifestError::InvalidCapabilities { name: shown(name) });
+        }
+    }
+    Ok(grants)
+}
+
 fn required(value: Option<String>, field: &'static str) -> Result<String, ManifestError> {
     optional(value).ok_or(ManifestError::Missing { field })
 }
