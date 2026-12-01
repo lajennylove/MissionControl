@@ -9,9 +9,9 @@
 <style>
 html.wp-toolbar { padding-top: 32px; box-sizing: border-box; }
 body.wp-admin { background: #f0f0f1; color: #3c434a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.4em; margin: 0; min-height: 100%; }
-/* WordPress's link colours, except on a button: a link styled as a button ("New Post", WordPress's .page-title-action) keeps the button's own text colour, white on the blue. */
-body.wp-admin a:not(.ig-btn) { color: #2271b1; }
-body.wp-admin a:not(.ig-btn):hover, body.wp-admin a:not(.ig-btn):active { color: #135e96; }
+/* WordPress's link colours, except on a button: a link styled as a button ("New Post", WordPress's .page-title-action, or a .button-primary link such as Live Preview) keeps the button's own text colour, white on the blue. */
+body.wp-admin a:not(.ig-btn):not(.button-primary) { color: #2271b1; }
+body.wp-admin a:not(.ig-btn):not(.button-primary):hover, body.wp-admin a:not(.ig-btn):not(.button-primary):active { color: #135e96; }
 body.wp-admin a.ig-btn-primary, body.wp-admin a.ig-btn-primary:hover, body.wp-admin a.ig-btn-danger { color: #fff; }
 /* The same for the links styled as WordPress's primary buttons (a theme card's "Live Preview") and the white label on a theme card's dark hover overlay ("Theme Details"): the blue link colour would otherwise sit on the blue or the dark background. */
 body.wp-admin a.button-primary, body.wp-admin a.button-primary:hover, body.wp-admin a.button-primary:focus, body.wp-admin a.button-primary:active { color: #fff; }
