@@ -92,3 +92,25 @@ pub fn register_mail_resource() -> Result<&'static str, RuntimeError> {
         Err(e) => Err(e),
     }
 }
+
+/// Shows the Mail screen while the Mail plugin is active, and takes it away while it is not:
+/// WordPress shows a plugin's menu and pages only while the plugin is active. The screen is
+/// registered or unregistered to match `active`, so the panel's menu and page answer as they do
+/// for a screen that does not exist. Call it before each admin request. Serialized by a lock, so
+/// two requests do not both change the registration.
+///
+/// # Errors
+///
+/// Ignite's [`RuntimeError`] when the screen cannot be registered.
+pub fn show_mail_resource(active: bool) -> Result<(), RuntimeError> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shown = ignite_core::runtime_resource(MAIL).is_some();
+    match (active, shown) {
+        (true, false) => register_mail_resource().map(|_| ()),
+        (false, true) => ignite_core::unregister_runtime(MAIL),
+        _ => Ok(()),
+    }
+}

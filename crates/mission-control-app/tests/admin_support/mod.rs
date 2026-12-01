@@ -125,6 +125,7 @@ where
     F: FnOnce(Client, Arc<Database>) -> Fut,
     Fut: Future<Output = ()>,
 {
+    ensure_site_secret();
     run_in(
         label,
         AppOptions::default(),

@@ -6,17 +6,21 @@
 mod admin_support;
 
 use admin_support::{
-    choose_theme, get, location, post, run, run_with_plugins, sign_in, token, user,
+    choose_theme, get, location, post, run_with_plugins, sidebar, sign_in, sign_out, token, user,
 };
 
 use mission_control_core::content::{get_option, set_option};
 use mission_control_core::mail_log::recent;
+use orbit_orm::Database;
 use rocket::http::Status;
+use rocket::local::asynchronous::Client;
 use serde_json::json;
+use std::future::Future;
+use std::sync::Arc;
 
 #[test]
 fn the_mail_page_is_for_managers_of_options_only() {
-    run("mail_access", |client, db| async move {
+    run_mail("mail_access", |client, db| async move {
         let (_, email) = user(&db, "bob", "subscriber").await;
         sign_in(&client, &email).await;
         let (status, _) = get(&client, "/mc-admin/mail").await;
@@ -30,7 +34,7 @@ fn the_mail_page_is_for_managers_of_options_only() {
 
 #[test]
 fn the_settings_are_checked_then_saved_as_options() {
-    run("mail_settings", |client, db| async move {
+    run_mail("mail_settings", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let (status, html) = get(&client, "/mc-admin/mail").await;
@@ -104,7 +108,7 @@ fn the_settings_are_checked_then_saved_as_options() {
 
 #[test]
 fn the_smtp_password_is_entered_on_the_screen_and_shown_only_by_its_last_four() {
-    run("mail_smtp_password", |client, db| async move {
+    run_mail("mail_smtp_password", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let t = token(&client).await;
@@ -156,7 +160,7 @@ fn the_smtp_password_is_entered_on_the_screen_and_shown_only_by_its_last_four() 
 
 #[test]
 fn the_mail_tables_scroll_in_their_own_box_so_the_page_never_does() {
-    run("mail_tables_scroll", |client, db| async move {
+    run_mail("mail_tables_scroll", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -204,7 +208,7 @@ fn the_mail_tables_scroll_in_their_own_box_so_the_page_never_does() {
 
 #[test]
 fn the_mail_page_has_one_h1_and_its_sections_are_h2() {
-    run("mail_headings", |client, db| async move {
+    run_mail("mail_headings", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -227,7 +231,7 @@ fn the_mail_page_has_one_h1_and_its_sections_are_h2() {
 
 #[test]
 fn a_test_email_with_no_transport_is_refused_and_logged() {
-    run("mail_test", |client, db| async move {
+    run_mail("mail_test", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let t = token(&client).await;
@@ -249,7 +253,7 @@ fn a_test_email_with_no_transport_is_refused_and_logged() {
 
 #[test]
 fn the_secondary_pages_open_for_a_manager() {
-    run("mail_pages", |client, db| async move {
+    run_mail("mail_pages", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for view in ["setup", "diagnostics", "tester", "health", "connectivity"] {
@@ -263,7 +267,7 @@ fn the_secondary_pages_open_for_a_manager() {
 
 #[test]
 fn connecting_gmail_needs_a_client_id_then_sends_the_admin_to_google() {
-    run("mail_oauth", |client, db| async move {
+    run_mail("mail_oauth", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         // No client id yet: the connection is refused with the setting's name.
@@ -303,7 +307,7 @@ fn connecting_gmail_needs_a_client_id_then_sends_the_admin_to_google() {
 
 #[test]
 fn the_mail_tester_scores_the_message_from_local_checks() {
-    run("mail_tester", |client, db| async move {
+    run_mail("mail_tester", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let t = token(&client).await;
@@ -324,7 +328,7 @@ fn the_mail_tester_scores_the_message_from_local_checks() {
 
 #[test]
 fn the_setup_wizard_saves_each_step_and_moves_on() {
-    run("mail_wizard", |client, db| async move {
+    run_mail("mail_wizard", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let (status, html) = get(&client, "/mc-admin/mail?view=setup").await;
@@ -367,7 +371,7 @@ fn the_setup_wizard_saves_each_step_and_moves_on() {
 
 #[test]
 fn diagnostics_asks_for_the_smtp_password_only_with_a_user_name() {
-    run("mail_diagnostics", |client, db| async move {
+    run_mail("mail_diagnostics", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let t = token(&client).await;
@@ -395,7 +399,7 @@ fn diagnostics_asks_for_the_smtp_password_only_with_a_user_name() {
 
 #[test]
 fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
-    run("mail_key", |client, db| async move {
+    run_mail("mail_key", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         let t = token(&client).await;
@@ -453,7 +457,7 @@ fn an_api_key_is_saved_sealed_and_shown_only_by_its_last_four() {
 /// is drawn, each theme with its own controls). Every view keeps its section.
 #[test]
 fn the_mail_page_draws_its_sections_in_both_admin_themes() {
-    run("mail_layout", |client, db| async move {
+    run_mail("mail_layout", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for (theme, own) in [
@@ -545,7 +549,7 @@ fn each_provider_field_sits_in_its_own_card_in_both_admin_themes() {
         ("gmail", &["GMAIL_CLIENT_ID"]),
         ("outlook", &["OUTLOOK_CLIENT_ID"]),
     ];
-    run("mail_cards", |client, db| async move {
+    run_mail("mail_cards", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -589,7 +593,7 @@ fn each_provider_field_sits_in_its_own_card_in_both_admin_themes() {
 
 #[test]
 fn the_provider_cards_sit_in_a_grid_of_three_columns_at_desktop_width() {
-    run("mail_card_grid", |client, db| async move {
+    run_mail("mail_card_grid", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -641,7 +645,7 @@ fn the_provider_cards_sit_in_a_grid_of_three_columns_at_desktop_width() {
 
 #[test]
 fn the_provider_cards_are_one_column_on_a_phone() {
-    run("mail_card_phone", |client, db| async move {
+    run_mail("mail_card_phone", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -676,7 +680,7 @@ fn the_provider_cards_are_one_column_on_a_phone() {
 
 #[test]
 fn the_test_email_section_is_a_card_and_its_buttons_have_a_gap_above() {
-    run("mail_test_card", |client, db| async move {
+    run_mail("mail_test_card", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -736,7 +740,7 @@ fn the_test_email_section_is_a_card_and_its_buttons_have_a_gap_above() {
 
 #[test]
 fn the_mail_page_fields_share_one_height_and_spacing_in_wordpress() {
-    run("mail_fields", |client, db| async move {
+    run_mail("mail_fields", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         choose_theme(&client, "wordpress").await;
@@ -771,7 +775,7 @@ fn the_mail_page_fields_share_one_height_and_spacing_in_wordpress() {
 
 #[test]
 fn every_mail_page_button_has_a_gap_above_and_below_in_wordpress() {
-    run("mail_buttons", |client, db| async move {
+    run_mail("mail_buttons", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         choose_theme(&client, "wordpress").await;
@@ -799,7 +803,7 @@ fn every_mail_page_button_has_a_gap_above_and_below_in_wordpress() {
 
 #[test]
 fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
-    run("mail_emailit", |client, db| async move {
+    run_mail("mail_emailit", |client, db| async move {
         let (_, email) = user(&db, "ada", "administrator").await;
         sign_in(&client, &email).await;
         for theme in ["", "wordpress"] {
@@ -869,51 +873,170 @@ fn the_emailit_card_is_in_the_grid_and_its_key_is_saved_sealed() {
     });
 }
 
-#[test]
-fn the_mail_page_says_when_the_mail_plugin_is_inactive_and_activates_it() {
+/// Installs the bundled Mail plugin and activates it on the Plugins screen, then runs `flow`:
+/// the Mail screens exist only while the plugin is active.
+fn run_mail<F, Fut>(label: &str, flow: F)
+where
+    F: FnOnce(Client, Arc<Database>) -> Fut,
+    Fut: Future<Output = ()>,
+{
     let dir = tempfile::tempdir().unwrap();
     let plugins = dir.path().join("plugins");
-    // A fresh install: the bundled Mail plugin is copied in, inactive.
     mission_control_app::install::plugins::copy_missing(&plugins).unwrap();
-    run_with_plugins(
-        "mail_plugin_notice",
-        &plugins.clone(),
-        |client, db| async move {
-            let (_, email) = user(&db, "ada", "administrator").await;
-            sign_in(&client, &email).await;
-            for theme in ["", "wordpress"] {
-                choose_theme(&client, theme).await;
-                let (status, html) = get(&client, "/mc-admin/mail").await;
-                assert_eq!(status, Status::Ok, "{theme}");
-                assert!(
-                    html.contains("The Mail plugin is installed but not active"),
-                    "{theme}: the notice"
-                );
-                assert!(
-                    html.contains("action=\"/mc-admin/plugins/mail/actions/activate\""),
-                    "{theme}: the Activate form"
-                );
-                assert!(
-                    html.contains("Activate the Mail plugin"),
-                    "{theme}: the Activate button"
-                );
-            }
-            // The button posts to the plugin's activate action; once active, the notice goes.
-            let csrf = token(&client).await;
-            let activated = post(
-                &client,
-                "/mc-admin/plugins/mail/actions/activate",
-                &[("_token", &csrf), ("_back", "/mc-admin/mail")],
-            )
-            .await;
-            assert_eq!(activated.status(), Status::SeeOther);
-            let went = location(&activated);
-            drop(activated);
-            let (_, html) = get(&client, "/mc-admin/mail").await;
+    run_with_plugins(label, &plugins, |client, db| async move {
+        activate_mail(&client, &db).await;
+        flow(client, db).await;
+    });
+}
+
+/// Activates the Mail plugin through its Activate action, as the Plugins screen's button does,
+/// then signs out.
+async fn activate_mail(client: &Client, db: &Database) {
+    let (_, email) = user(db, "plugin-admin", "administrator").await;
+    sign_in(client, &email).await;
+    let csrf = token(client).await;
+    let activated = post(
+        client,
+        "/mc-admin/plugins/mail/actions/activate",
+        &[("_token", &csrf), ("_back", "/mc-admin/plugins")],
+    )
+    .await;
+    assert_eq!(activated.status(), Status::SeeOther);
+    drop(activated);
+    sign_out(client).await;
+}
+
+/// The bundled plugins, installed and inactive, in a new plugins folder under `dir`.
+fn inactive_mail_plugin(dir: &std::path::Path) -> std::path::PathBuf {
+    let plugins = dir.join("plugins");
+    mission_control_app::install::plugins::copy_missing(&plugins).unwrap();
+    plugins
+}
+
+#[test]
+fn while_the_mail_plugin_is_inactive_the_mail_screen_is_not_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = inactive_mail_plugin(dir.path());
+    run_with_plugins("mail_inactive", &plugins, |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+
+        // The admin menu has no Mail entry.
+        let (status, html) = get(&client, "/mc-admin/plugins").await;
+        assert_eq!(status, Status::Ok);
+        assert!(
+            !sidebar(&html).contains("/mc-admin/mail"),
+            "no Mail entry in the menu while the plugin is inactive"
+        );
+
+        // /mc-admin/mail answers as a missing admin screen does.
+        let (mail_status, mail_html) = get(&client, "/mc-admin/mail").await;
+        let (missing_status, missing_html) = get(&client, "/mc-admin/no-such-screen").await;
+        assert_eq!(missing_status, Status::NotFound);
+        assert_eq!(mail_status, missing_status, "the Mail page is not found");
+        assert_eq!(mail_html, missing_html, "the same not-found page");
+        let (sub_status, _) = get(&client, "/mc-admin/mail?view=setup").await;
+        assert_eq!(sub_status, Status::NotFound, "the sub-pages are not found");
+
+        // Its POST routes are not found either.
+        let t = token(&client).await;
+        let posted = post(
+            &client,
+            "/mc-admin/mail/settings",
+            &[("_token", &t), ("MAIL_MAILER", "smtp")],
+        )
+        .await;
+        assert_eq!(
+            posted.status(),
+            Status::NotFound,
+            "the settings are not saved"
+        );
+        drop(posted);
+
+        // The Plugins screen still lists the plugin with its Activate button.
+        let (_, plugins_html) = get(&client, "/mc-admin/plugins").await;
+        assert!(
+            plugins_html.contains("/mc-admin/plugins/mail/actions/activate"),
+            "the Plugins screen offers Activate for the Mail plugin"
+        );
+
+        // The notice is nowhere, on any admin page.
+        for uri in ["/mc-admin/plugins", "/mc-admin/mail", "/mc-admin/"] {
+            let (_, html) = get(&client, uri).await;
             assert!(
-                !html.contains("installed but not active"),
-                "the notice is gone once the plugin is active (activate went to {went})"
+                !html.contains("so mail cannot be sent"),
+                "{uri}: the notice is gone"
             );
-        },
-    );
+            assert!(
+                !html.contains("Activate the Mail plugin"),
+                "{uri}: no Activate button for the Mail page"
+            );
+        }
+    });
+}
+
+#[test]
+fn while_the_mail_plugin_is_active_the_mail_screen_is_in_the_menu_and_works() {
+    run_mail("mail_active", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let (_, html) = get(&client, "/mc-admin/plugins").await;
+        assert!(
+            sidebar(&html).contains("/mc-admin/mail"),
+            "the Mail entry is in the menu"
+        );
+        let (status, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(status, Status::Ok);
+        assert!(html.contains("Save the mail settings"));
+        assert!(
+            !html.contains("so mail cannot be sent"),
+            "no notice while active"
+        );
+    });
+}
+
+#[test]
+fn the_mail_screen_follows_the_plugin_when_it_is_activated_and_deactivated() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = inactive_mail_plugin(dir.path());
+    run_with_plugins("mail_follow", &plugins, |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let (_, before) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(before, get(&client, "/mc-admin/no-such-screen").await.1);
+
+        let csrf = token(&client).await;
+        let activated = post(
+            &client,
+            "/mc-admin/plugins/mail/actions/activate",
+            &[("_token", &csrf), ("_back", "/mc-admin/plugins")],
+        )
+        .await;
+        assert_eq!(activated.status(), Status::SeeOther);
+        drop(activated);
+        let (_, html) = get(&client, "/mc-admin/plugins").await;
+        assert!(
+            sidebar(&html).contains("/mc-admin/mail"),
+            "menu entry after activation"
+        );
+        assert_eq!(get(&client, "/mc-admin/mail").await.0, Status::Ok);
+
+        let csrf = token(&client).await;
+        let deactivated = post(
+            &client,
+            "/mc-admin/plugins/mail/actions/deactivate",
+            &[("_token", &csrf), ("_back", "/mc-admin/plugins")],
+        )
+        .await;
+        assert_eq!(deactivated.status(), Status::SeeOther);
+        drop(deactivated);
+        let (_, html) = get(&client, "/mc-admin/plugins").await;
+        assert!(
+            !sidebar(&html).contains("/mc-admin/mail"),
+            "menu entry gone again"
+        );
+        let (after, html) = get(&client, "/mc-admin/mail").await;
+        assert_eq!(after, Status::NotFound);
+        assert_eq!(html, get(&client, "/mc-admin/no-such-screen").await.1);
+    });
 }
