@@ -782,6 +782,8 @@ pub struct ImportReport {
     pub skipped: usize,
     /// Rows that were not valid, each as a line saying which and why.
     pub errors: Vec<String>,
+    /// Lines of an `.htaccess` file that are not redirects (left out, not an error).
+    pub ignored: usize,
 }
 
 impl ImportReport {
@@ -793,6 +795,12 @@ impl ImportReport {
             self.skipped,
             self.errors.len()
         );
+        if self.ignored > 0 {
+            out.push_str(&format!(
+                "\n{} other lines were not redirects and were left out.",
+                self.ignored
+            ));
+        }
         for error in &self.errors {
             out.push('\n');
             out.push_str(error);
@@ -810,12 +818,7 @@ impl ImportReport {
 ///
 /// Fails with the database's error.
 pub async fn import(db: &Database, text: &str) -> Result<ImportReport, Error> {
-    let mut report = ImportReport::default();
-    let mut known: Vec<(String, MatchType)> = all(db)
-        .await?
-        .into_iter()
-        .map(|r| (r.source, r.match_type))
-        .collect();
+    let mut rows = Vec::new();
     for (index, row) in parse_csv(text).into_iter().enumerate() {
         let line = index + 1;
         let cell = |i: usize| row.get(i).map_or("", |c| c.trim());
@@ -833,8 +836,9 @@ pub async fn import(db: &Database, text: &str) -> Result<ImportReport, Error> {
             MatchType::parse(cell(3))
         };
         let (Some(status), Some(match_type)) = (status, match_type) else {
-            report.errors.push(format!(
-                "Row {line}: the status or the match type is not valid."
+            rows.push((
+                line,
+                Err("the status or the match type is not valid.".to_owned()),
             ));
             continue;
         };
@@ -842,16 +846,320 @@ pub async fn import(db: &Database, text: &str) -> Result<ImportReport, Error> {
             cell(5).to_ascii_lowercase().as_str(),
             "0" | "off" | "no" | "false"
         );
-        let new = NewRedirect {
-            source: cell(0).to_owned(),
+        rows.push((
+            line,
+            Ok(NewRedirect {
+                source: cell(0).to_owned(),
+                match_type,
+                target: cell(1).to_owned(),
+                status,
+                category: cell(4).to_owned(),
+                enabled,
+            }),
+        ));
+    }
+    add_rows(db, rows, "Row").await
+}
+
+/// The characters a regular expression reads as syntax; a literal one is escaped.
+const REGEX_META: &str = ".^$*+?()[]{}|\\";
+
+fn escape_regex(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if REGEX_META.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The `RedirectMatch` pattern of `rule`: an exact address is anchored (a trailing slash is
+/// optional, as [`comparable`] ignores it), a start, an end or a part is a pattern without the
+/// anchor it lacks, and a regular expression is written as it is.
+fn apache_pattern(rule: &Redirect) -> String {
+    let source = rule.source.trim();
+    match rule.match_type {
+        MatchType::Exact => {
+            let base = match source.strip_suffix('/') {
+                Some(rest) if !rest.is_empty() => rest,
+                _ => source,
+            };
+            format!("^{}/?$", escape_regex(base))
+        }
+        MatchType::StartsWith => format!("^{}", escape_regex(source)),
+        MatchType::EndsWith => format!("{}$", escape_regex(source)),
+        MatchType::Contains => escape_regex(source),
+        MatchType::Regex => source.to_owned(),
+    }
+}
+
+/// An Apache argument: quoted when it holds a space.
+fn apache_arg(text: &str) -> String {
+    if text.contains(char::is_whitespace) {
+        format!("\"{text}\"")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn htaccess_line(rule: &Redirect) -> String {
+    let source = rule.source.trim();
+    let host = {
+        let lower = source.to_ascii_lowercase();
+        lower.starts_with("http://") || lower.starts_with("https://")
+    };
+    let query = rule.match_type != MatchType::Regex && source.contains('?');
+    if host || query {
+        return format!("# not written: {source} (Apache matches paths only)");
+    }
+    if rule.status == 451 {
+        return format!("# 451 has no Apache status, so no line is written for {source}");
+    }
+    let pattern = apache_arg(&apache_pattern(rule));
+    let line = if rule.status == 410 {
+        format!("RedirectMatch gone {pattern}")
+    } else {
+        format!(
+            "RedirectMatch {} {pattern} {}",
+            rule.status,
+            rule.target.trim()
+        )
+    };
+    if rule.enabled {
+        line
+    } else {
+        format!("# disabled: {line}")
+    }
+}
+
+/// `rules` as Apache `mod_alias` lines (`RedirectMatch`, one per rule), for an `.htaccess` file.
+/// A 451 has no Apache status and a full-address or query source is matched by host or query,
+/// which `mod_alias` cannot do, so those rules are written as comments that say why.
+pub fn to_htaccess(rules: &[Redirect]) -> String {
+    let mut out = String::new();
+    for rule in rules {
+        out.push_str(&htaccess_line(rule));
+        out.push('\n');
+    }
+    out
+}
+
+/// What [`parse_htaccess`] read: each redirect directive with its line number (a rule, or why
+/// the line is not valid), and how many other lines were left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HtaccessImport {
+    /// The redirect lines, by line number, as rules or as the reason they are not valid.
+    pub rules: Vec<(usize, Result<NewRedirect, String>)>,
+    /// Lines that are neither a comment nor a redirect directive.
+    pub ignored: usize,
+}
+
+/// Splits one directive into its arguments; a double-quoted argument may hold spaces.
+fn apache_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut open = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                open = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if open {
+                    out.push(std::mem::take(&mut cell));
+                    open = false;
+                }
+            }
+            c => {
+                cell.push(c);
+                open = true;
+            }
+        }
+    }
+    if open {
+        out.push(cell);
+    }
+    out
+}
+
+/// A status word or number of `Redirect`, or `None` when the word is the path.
+fn apache_status(word: &str) -> Option<Result<u16, String>> {
+    let status = match word.to_ascii_lowercase().as_str() {
+        "permanent" => 301,
+        "temp" | "found" => 302,
+        "gone" => 410,
+        "seeother" => {
+            return Some(Err(
+                "seeother (303 See Other) is not a redirect status here".to_owned(),
+            ));
+        }
+        other => {
+            let n: u16 = other.parse().ok()?;
+            if (300..400).contains(&n) || n == 410 {
+                n
+            } else {
+                return Some(Err(format!(
+                    "{n} is not a status a redirect directive takes"
+                )));
+            }
+        }
+    };
+    if matches!(status, 301 | 302 | 307 | 410) {
+        Some(Ok(status))
+    } else {
+        Some(Err(format!(
+            "{status} is not a status Mission Control redirects with"
+        )))
+    }
+}
+
+/// Whether `text` is a literal path once its regular-expression escapes are read.
+fn unescape_literal(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            let next = chars.next()?;
+            if !REGEX_META.contains(next) {
+                return None;
+            }
+            out.push(next);
+        } else if REGEX_META.contains(c) {
+            return None;
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// The source and match type of a `RedirectMatch` pattern: an anchored literal (with the
+/// optional trailing slash this module writes) is an exact address, anything else a regular
+/// expression.
+fn pattern_source(pattern: &str) -> (String, MatchType) {
+    if let Some(inner) = pattern.strip_prefix('^').and_then(|p| p.strip_suffix('$')) {
+        let inner = match inner.strip_suffix("/?") {
+            Some("") => "/",
+            Some(stripped) => stripped,
+            None => inner,
+        };
+        if let Some(literal) = unescape_literal(inner)
+            && literal.starts_with('/')
+        {
+            return (literal, MatchType::Exact);
+        }
+    }
+    (pattern.to_owned(), MatchType::Regex)
+}
+
+fn parse_directive(name: &str, args: &[String]) -> Result<NewRedirect, String> {
+    let mut args = args;
+    let mut status = match name {
+        "redirectpermanent" => Some(301),
+        "redirecttemp" => Some(302),
+        _ => None,
+    };
+    if status.is_none()
+        && let Some(first) = args.first()
+        && let Some(parsed) = apache_status(first)
+    {
+        status = Some(parsed?);
+        args = &args[1..];
+    }
+    let status = status.unwrap_or(302);
+    let gone = status == 410;
+    let Some(first) = args.first() else {
+        return Err("the directive has no address to redirect".to_owned());
+    };
+    let target = args.get(1).cloned().unwrap_or_default();
+    if args.len() > 2 || (!gone && args.len() < 2) {
+        return Err(if gone {
+            "a gone directive takes one address".to_owned()
+        } else {
+            "the directive needs an address and a target".to_owned()
+        });
+    }
+    if name == "redirectmatch" {
+        let (source, match_type) = pattern_source(first);
+        return Ok(NewRedirect {
+            source,
             match_type,
-            target: cell(1).to_owned(),
+            target,
             status,
-            category: cell(4).to_owned(),
-            enabled,
+            category: String::new(),
+            enabled: true,
+        });
+    }
+    if !first.starts_with('/') {
+        return Err(format!("{first} is not a path that starts with a slash"));
+    }
+    Ok(NewRedirect {
+        source: first.clone(),
+        match_type: MatchType::Exact,
+        target,
+        status,
+        category: String::new(),
+        enabled: true,
+    })
+}
+
+/// Reads the `Redirect`, `RedirectPermanent`, `RedirectTemp` and `RedirectMatch` lines of an
+/// `.htaccess` file. A `Redirect` path is matched as one address (Apache also matches the
+/// addresses below it, which a rule does not), and a `RedirectMatch` pattern that is an
+/// anchored literal becomes an exact rule. Comments and blank lines are skipped, and other
+/// directives are counted in [`HtaccessImport::ignored`].
+pub fn parse_htaccess(text: &str) -> HtaccessImport {
+    let mut out = HtaccessImport::default();
+    for (index, raw) in text.lines().enumerate() {
+        let line = index + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let words = apache_args(trimmed);
+        let Some((directive, args)) = words.split_first() else {
+            continue;
+        };
+        let name = directive.to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "redirect" | "redirectpermanent" | "redirecttemp" | "redirectmatch"
+        ) {
+            out.rules.push((line, parse_directive(&name, args)));
+        } else {
+            out.ignored += 1;
+        }
+    }
+    out
+}
+
+/// Adds the rows of an import, in order: a row that is not valid, or whose source and match type
+/// already exist, is reported (`label` and the line number name the row) and left out.
+async fn add_rows(
+    db: &Database,
+    rows: Vec<(usize, Result<NewRedirect, String>)>,
+    label: &str,
+) -> Result<ImportReport, Error> {
+    let mut report = ImportReport::default();
+    let mut known: Vec<(String, MatchType)> = all(db)
+        .await?
+        .into_iter()
+        .map(|r| (r.source, r.match_type))
+        .collect();
+    for (line, row) in rows {
+        let new = match row {
+            Ok(new) => new,
+            Err(message) => {
+                report.errors.push(format!("{label} {line}: {message}"));
+                continue;
+            }
         };
         if let Some((_, message)) = new.problems().into_iter().next() {
-            report.errors.push(format!("Row {line}: {message}"));
+            report.errors.push(format!("{label} {line}: {message}"));
             continue;
         }
         let key = (new.source.trim().to_owned(), new.match_type);
@@ -863,6 +1171,18 @@ pub async fn import(db: &Database, text: &str) -> Result<ImportReport, Error> {
         known.push(key);
         report.added += 1;
     }
+    Ok(report)
+}
+
+/// Imports the `.htaccess` redirect lines of `text` (see [`parse_htaccess`]).
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn import_htaccess(db: &Database, text: &str) -> Result<ImportReport, Error> {
+    let parsed = parse_htaccess(text);
+    let mut report = add_rows(db, parsed.rules, "Line").await?;
+    report.ignored = parsed.ignored;
     Ok(report)
 }
 
@@ -961,5 +1281,142 @@ mod tests {
         assert_eq!(rows[1][0], "/a,b/");
         assert_eq!(rows[1][1], "/say \"hi\"/");
         assert_eq!(rows[1][4], "line\nbreak");
+    }
+}
+
+#[cfg(test)]
+mod htaccess_tests {
+    use super::*;
+
+    fn rule(source: &str, match_type: MatchType, target: &str, status: u16) -> Redirect {
+        Redirect {
+            id: 1,
+            source: source.to_owned(),
+            match_type,
+            target: target.to_owned(),
+            status,
+            category: String::new(),
+            enabled: true,
+            hits: 0,
+            last_hit_at: None,
+        }
+    }
+
+    fn new(source: &str, match_type: MatchType, target: &str, status: u16) -> NewRedirect {
+        NewRedirect {
+            source: source.to_owned(),
+            match_type,
+            target: target.to_owned(),
+            status,
+            category: String::new(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn export_writes_one_mod_alias_line_per_rule() {
+        let rules = vec![
+            rule("/old.html", MatchType::Exact, "/new/", 301),
+            rule("/gone/", MatchType::Exact, "", 410),
+            rule("/legal", MatchType::Exact, "", 451),
+            rule("^/blog/(.*)$", MatchType::Regex, "/news/$1", 302),
+            rule("/shop", MatchType::StartsWith, "/store/", 307),
+        ];
+        let text = to_htaccess(&rules);
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            vec![
+                "RedirectMatch 301 ^/old\\.html/?$ /new/",
+                "RedirectMatch gone ^/gone/?$",
+                "# 451 has no Apache status, so no line is written for /legal",
+                "RedirectMatch 302 ^/blog/(.*)$ /news/$1",
+                "RedirectMatch 307 ^/shop /store/",
+            ]
+        );
+    }
+
+    #[test]
+    fn export_comments_out_a_disabled_rule_and_a_full_address_source() {
+        let mut off = rule("/off", MatchType::Exact, "/on", 301);
+        off.enabled = false;
+        let host = rule("https://example.test/host", MatchType::Exact, "/on", 301);
+        let text = to_htaccess(&[off, host]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "# disabled: RedirectMatch 301 ^/off/?$ /on");
+        assert_eq!(
+            lines[1],
+            "# not written: https://example.test/host (Apache matches paths only)"
+        );
+    }
+
+    #[test]
+    fn import_reads_the_redirect_directives_and_reports_the_rest() {
+        let text = "\
+# BEGIN demo
+RewriteEngine On
+Redirect 301 /a /b
+Redirect /c /d
+Redirect gone /e
+Redirect permanent /f https://example.test/g
+RedirectPermanent /h /i
+RedirectTemp /j /k
+RedirectMatch 307 ^/p/(.*)$ /q/$1
+Redirect seeother /s /t
+Redirect 301 /only-source
+# END demo
+";
+        let parsed = parse_htaccess(text);
+        assert_eq!(parsed.ignored, 1);
+        let ok: Vec<(usize, NewRedirect)> = parsed
+            .rules
+            .iter()
+            .filter_map(|(line, r)| r.as_ref().ok().map(|r| (*line, r.clone())))
+            .collect();
+        assert_eq!(
+            ok,
+            vec![
+                (3, new("/a", MatchType::Exact, "/b", 301)),
+                (4, new("/c", MatchType::Exact, "/d", 302)),
+                (5, new("/e", MatchType::Exact, "", 410)),
+                (
+                    6,
+                    new("/f", MatchType::Exact, "https://example.test/g", 301)
+                ),
+                (7, new("/h", MatchType::Exact, "/i", 301)),
+                (8, new("/j", MatchType::Exact, "/k", 302)),
+                (9, new("^/p/(.*)$", MatchType::Regex, "/q/$1", 307)),
+            ]
+        );
+        let errors: Vec<usize> = parsed
+            .rules
+            .iter()
+            .filter(|(_, r)| r.is_err())
+            .map(|(line, _)| *line)
+            .collect();
+        assert_eq!(errors, vec![10, 11]);
+        assert!(parsed.rules[7].1.as_ref().unwrap_err().contains("seeother"));
+    }
+
+    #[test]
+    fn export_then_import_gives_the_same_rules() {
+        let rules = vec![
+            rule("/old.html", MatchType::Exact, "/new/", 301),
+            rule("/gone/", MatchType::Exact, "", 410),
+            rule("^/blog/(.*)$", MatchType::Regex, "/news/$1", 302),
+        ];
+        let parsed = parse_htaccess(&to_htaccess(&rules));
+        let back: Vec<NewRedirect> = parsed
+            .rules
+            .into_iter()
+            .map(|(_, r)| r.expect("every exported rule imports"))
+            .collect();
+        assert_eq!(
+            back,
+            vec![
+                new("/old.html", MatchType::Exact, "/new/", 301),
+                new("/gone", MatchType::Exact, "", 410),
+                new("^/blog/(.*)$", MatchType::Regex, "/news/$1", 302),
+            ]
+        );
     }
 }

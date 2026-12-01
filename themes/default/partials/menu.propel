@@ -1,8 +1,26 @@
 {{--
   The primary menu, three levels deep (wp_nav_menu's `depth => 3`). Propel partials cannot
   include themselves, so each level is its own loop, and each binds `item` again.
+
+  Under 600px an Open button shows or hides the menu, as Twenty Twenty-Six's menu does. The
+  script marks the nav `data-mc-menu="ready"`, which the CSS needs before it hides the list, so
+  without JavaScript the menu stays inline.
 --}}
 <nav class="primary-navigation site-container pb-4" aria-label="{{ $menus.primary.name }}">
+  <style>
+  .primary-navigation .menu-toggle { display: none; background: transparent; border: 0; color: inherit; cursor: pointer; padding: 0; }
+  .primary-navigation .menu-toggle svg { display: block; fill: currentColor; height: 24px; width: 24px; }
+  @media (max-width:599px) {
+    .primary-navigation[data-mc-menu=ready] .menu-toggle-open { display: flex; }
+    .primary-navigation[data-mc-menu=ready] .menu { display: none; }
+    .primary-navigation[data-mc-menu=ready] .menu-toggle-close { display: none; }
+    .primary-navigation[data-mc-menu=ready].is-menu-open .menu { display: flex; flex-direction: column; align-items: flex-start; }
+    .primary-navigation[data-mc-menu=ready].is-menu-open .menu-toggle-open { display: none; }
+    .primary-navigation[data-mc-menu=ready].is-menu-open .menu-toggle-close { display: flex; margin-bottom: 1rem; }
+  }
+  </style>
+  <button type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-{{ $menus.primary.slug }}" aria-label="Open menu" class="menu-toggle menu-toggle-open"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><rect x="4" y="7.5" width="16" height="1.5"></rect><rect x="4" y="15" width="16" height="1.5"></rect></svg></button>
+  <button type="button" aria-label="Close menu" class="menu-toggle menu-toggle-close"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="m13.06 12 6.47-6.47-1.06-1.06L12 10.94 5.53 4.47 4.47 5.53 10.94 12l-6.47 6.47 1.06 1.06L12 13.06l6.47 6.47 1.06-1.06L13.06 12Z"></path></svg></button>
   <ul id="menu-{{ $menus.primary.slug }}" class="menu flex flex-wrap gap-x-6 gap-y-2">
     @foreach (item in menus.primary.items)
     @include('partials.menu-item')
@@ -25,4 +43,23 @@
     </li>
     @endforeach
   </ul>
+  <script>
+  (function () {
+    var nav = document.currentScript.parentNode;
+    var open = nav.querySelector('.menu-toggle-open');
+    var close = nav.querySelector('.menu-toggle-close');
+    var menu = nav.querySelector('.menu');
+    if (!open || !close || !menu) { return; }
+    function set(expanded) {
+      open.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      nav.classList.toggle('is-menu-open', expanded);
+    }
+    open.addEventListener('click', function () { set(true); close.focus(); });
+    close.addEventListener('click', function () { set(false); open.focus(); });
+    nav.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && open.getAttribute('aria-expanded') === 'true') { set(false); open.focus(); }
+    });
+    nav.setAttribute('data-mc-menu', 'ready');
+  })();
+  </script>
 </nav>

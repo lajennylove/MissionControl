@@ -1180,3 +1180,67 @@ async fn a_link_field_prints_its_text_and_never_an_unsafe_address() {
     assert!(main.contains("The publisher"), "{main}");
     assert!(!main.contains("javascript:"), "{main}");
 }
+
+// K06 on the front end: a repeater inside a repeater prints its inner rows, escaped.
+
+/// A group on `book`: a repeater of sections, each holding a repeater of notes with a text.
+fn nested_group() -> FieldGroupDef {
+    let notes = FieldDef::new(
+        "field_notes",
+        "notes",
+        "Notes",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![FieldDef::new(
+        "field_note_text",
+        "text",
+        "Text",
+        FieldKindDef::Text,
+    )]);
+    let sections = FieldDef::new(
+        "field_sections",
+        "sections",
+        "Sections",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![notes]);
+    FieldGroupDef {
+        origin: Origin::Code,
+        fields: vec![sections],
+        location: vec![vec![LocationRule {
+            param: LocationParam::PostType,
+            operator: LocationOperator::Is,
+            value: "book".into(),
+        }]],
+        ..FieldGroupDef::new("group_nested", "Nested")
+    }
+}
+
+#[rocket::async_test]
+async fn a_repeater_inside_a_repeater_prints_its_inner_rows_escaped() {
+    let site = Site::new().await;
+    let book = site.post("book", "Dune", "dune", 3).await;
+    let registry = Registry::default();
+    registry.register(nested_group()).unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        book.id,
+        "sections",
+        json!([{"notes": [{"text": "Inner <b>bold</b> <script>alert(1)</script>line"}]}]),
+    )
+    .await
+    .unwrap();
+    let mut definitions = book_definitions();
+    definitions.push(nested_group().into());
+    let client = site.client(definitions).await;
+
+    let (status, body) = get(&client, "/book/dune/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let main = main_of(&body);
+    // The inner text shows, with its allowed markup kept and its script removed (kses_post, as
+    // ACF's acf_esc_html for a string).
+    assert!(main.contains("Inner <b>bold</b> "), "{main}");
+    assert!(main.contains("line"), "{main}");
+    assert!(!main.contains("<script>"), "{main}");
+}

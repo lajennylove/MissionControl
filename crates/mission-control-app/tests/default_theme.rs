@@ -12,13 +12,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mission_control::rocket_with_database;
+use mission_control::{AppOptions, rocket_with_database, rocket_with_options};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
 use mission_control_core::content::{
     NewPost, NewTerm, Post, PostStatus, Shortcodes, Taxonomy, Term, set_option,
 };
 use mission_control_core::hooks::Owner;
 use mission_control_core::migrations::migrator;
+use mission_control_core::types::{
+    Definition, FieldDef, FieldGroupDef, FieldKindDef, LocationOperator, LocationParam,
+    LocationRule, Origin, Registry, update_field,
+};
 use mission_control_testing::{TestDatabase, create_users_table, database, unique_email};
 use orbit_orm::{Database, raw};
 use rocket::http::Status;
@@ -128,6 +132,30 @@ impl Site {
     /// A client for the app with the shipped themes.
     async fn client(&self) -> Client {
         self.client_with_themes(shipped_themes()).await
+    }
+
+    /// A client for the app with the shipped themes and the post type and field group
+    /// `definitions`.
+    async fn client_with_definitions(&self, definitions: Vec<Definition>) -> Client {
+        let config = Config {
+            database_url: "unused: the database is passed in".to_owned(),
+            secret_key: "unused".to_owned(),
+            debug: false,
+            upload_max_bytes: 1024,
+            themes_dir: shipped_themes(),
+            uploads_dir: std::env::temp_dir().join("mc-unused-uploads"),
+            plugins_dir: std::env::temp_dir().join("mc-unused-plugins"),
+            environment: Environment::Production,
+            trusted_proxies: TrustedProxies::None,
+        };
+        let options = AppOptions {
+            database: Some(self.test.shared()),
+            definitions,
+            ..AppOptions::default()
+        };
+        Client::tracked(rocket_with_options(config, options))
+            .await
+            .expect("the app ignites")
     }
 }
 
@@ -779,6 +807,28 @@ async fn a_menu_assigned_to_the_primary_location_appears_in_the_header() {
     );
     assert!(header.contains(">Home &amp; away</a>"), "{header}");
 
+    // At phone width the menu has an Open button, as Twenty Twenty-Six's menu does: collapsed,
+    // labelled, controlling the list, with a Close button, a script, and the CSS that shows the
+    // button below 600px.
+    assert!(header.contains("aria-label=\"Open menu\""), "{header}");
+    assert!(header.contains("aria-expanded=\"false\""), "{header}");
+    assert!(header.contains("aria-label=\"Close menu\""), "{header}");
+    let controls = header
+        .split("aria-controls=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("the open button controls the list: {header}"));
+    assert!(
+        header.contains(&format!("<ul id=\"{controls}\"")),
+        "the button controls a list in the header: {header}"
+    );
+    assert!(header.contains("setAttribute('aria-expanded'"), "{header}");
+    assert!(header.contains("data-mc-menu"), "{header}");
+    assert!(
+        header.contains("@media (max-width:599px)") && header.contains("[data-mc-menu=ready]"),
+        "{header}"
+    );
+
     // Nested: Team's item is inside About's, in a sub-menu.
     let about_at = header.find(menu_li(header, about_item.id)).unwrap();
     let sub_menu = header[about_at..].find("<ul class=\"sub-menu\">").unwrap() + about_at;
@@ -932,4 +982,66 @@ async fn the_site_name_is_escaped_once() {
         assert!(body.contains(">Tom &amp; Jerry</a>"), "{uri}: {body}");
         assert!(body.contains("Cats &amp; &lt;mice&gt;"), "{uri}: {body}");
     }
+}
+
+// K06 on the front end: a repeater inside a repeater prints its inner rows, escaped, in the
+// default theme too.
+
+/// A group on posts: a repeater of sections, each holding a repeater of notes with a text.
+fn nested_group() -> FieldGroupDef {
+    let notes = FieldDef::new(
+        "field_notes",
+        "notes",
+        "Notes",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![FieldDef::new(
+        "field_note_text",
+        "text",
+        "Text",
+        FieldKindDef::Text,
+    )]);
+    let sections = FieldDef::new(
+        "field_sections",
+        "sections",
+        "Sections",
+        FieldKindDef::Repeater(Vec::new()),
+    )
+    .with_sub_fields(vec![notes]);
+    FieldGroupDef {
+        origin: Origin::Code,
+        fields: vec![sections],
+        location: vec![vec![LocationRule {
+            param: LocationParam::PostType,
+            operator: LocationOperator::Is,
+            value: "post".into(),
+        }]],
+        ..FieldGroupDef::new("group_nested", "Nested")
+    }
+}
+
+#[rocket::async_test]
+async fn a_repeater_inside_a_repeater_prints_its_inner_rows_escaped() {
+    let site = Site::new().await;
+    let post = site.published("Dune", "dune").await;
+    let registry = Registry::default();
+    registry.register(nested_group()).unwrap();
+    update_field(
+        site.db(),
+        &registry,
+        post.id,
+        "sections",
+        json!([{"notes": [{"text": "Inner <b>bold</b> <script>alert(1)</script>line"}]}]),
+    )
+    .await
+    .unwrap();
+    let client = site
+        .client_with_definitions(vec![nested_group().into()])
+        .await;
+
+    let (status, body) = get(&client, "/dune/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body.contains("Inner <b>bold</b> "), "{body}");
+    assert!(body.contains("line"), "{body}");
+    assert!(!body.contains("<script>"), "{body}");
 }

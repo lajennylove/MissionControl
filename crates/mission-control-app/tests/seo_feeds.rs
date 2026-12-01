@@ -8,7 +8,7 @@ mod seo_support;
 
 use admin_support::{choose_theme, get as admin_get, post, run, sidebar, sign_in, token, user};
 use mission_control_core::content::{NewTerm, Taxonomy, Term, set_option};
-use mission_control_core::seo::feeds::OPTION;
+use mission_control_core::seo::feeds::{self, OPTION};
 use rocket::http::Status;
 use rocket::local::asynchronous::Client;
 use seo_support::{Site, get, head_of};
@@ -347,7 +347,10 @@ fn the_screen_edits_the_feed_options_in_both_themes() {
         };
         assert_eq!(reading("posts_per_rss").await, json!(25));
         assert_eq!(reading("rss_use_excerpt").await, json!(1));
-        assert_eq!(reading(OPTION).await, json!({"links": false}));
+        assert_eq!(
+            reading(OPTION).await,
+            json!({"links": false, "before": "", "after": ""})
+        );
         let (_, html) = admin_get(&client, "/mc-admin/options-reading/1/edit").await;
         assert!(html.contains("value=\"25\""), "{html}");
         // A number that is not one is refused.
@@ -365,4 +368,37 @@ fn the_screen_edits_the_feed_options_in_both_themes() {
         assert_ne!(response.status(), Status::SeeOther);
         assert_eq!(reading("posts_per_rss").await, json!(25));
     });
+}
+
+#[rocket::async_test]
+async fn the_text_before_and_after_each_item_is_in_every_format() {
+    let site = site_with_posts().await;
+    feeds::Settings {
+        links: true,
+        before: "<p>Read on the site.</p>".to_owned(),
+        after: "<p>Thanks for reading.</p>".to_owned(),
+    }
+    .save(site.db())
+    .await
+    .unwrap();
+    let client = site.client(Vec::new()).await;
+    for (uri, item) in [
+        ("/feed/", "<item>"),
+        ("/feed/atom/", "<entry>"),
+        ("/feed/rdf/", "<item rdf:about="),
+    ] {
+        let (status, _, xml) = fetch(&client, uri).await;
+        assert_eq!(status, Status::Ok, "{uri}");
+        let close = if item == "<entry>" {
+            "</entry>"
+        } else {
+            "</item>"
+        };
+        let items = between(&xml, item, close);
+        assert_eq!(items.len(), 3, "{uri}: {xml}");
+        for body in items {
+            assert!(body.contains("<p>Read on the site.</p>"), "{uri}: {body}");
+            assert!(body.contains("<p>Thanks for reading.</p>"), "{uri}: {body}");
+        }
+    }
 }

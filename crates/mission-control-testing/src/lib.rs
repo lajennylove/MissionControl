@@ -40,6 +40,14 @@ pub const DATABASE_URL_VAR: &str = "MC_TEST_DATABASE_URL";
 pub const CORE_TABLES: &[&str] = &[
     "user_nicenames",
     "not_found_logs",
+    "site_audit_scans",
+    "site_audit_issues",
+    "broken_links",
+    "pagespeed_reports",
+    "insights_ranks",
+    "insights_competitor_ranks",
+    "insights_backlinks",
+    "insights_trends",
     "redirects",
     "mail_log",
     "plugin_migrations",
@@ -78,6 +86,11 @@ impl TestDatabase {
     /// The database connection.
     pub fn db(&self) -> &Database {
         &self.db
+    }
+
+    /// The database, shared: for a background task that outlives the borrow.
+    pub fn shared_db(&self) -> Arc<Database> {
+        Arc::clone(&self.db)
     }
 
     /// The connection, shared: for code that keeps it, such as the scheduler.

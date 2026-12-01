@@ -46,10 +46,22 @@ use crate::seo::front::PageSchema;
 /// default.
 pub const DEFAULT_TITLE_SEPARATOR: &str = "–";
 
+/// The headers of a visitor that the hooks may read: the referrer and the user agent (empty when
+/// the request has none).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Visitor {
+    /// The `Referer` header.
+    pub referrer: String,
+    /// The `User-Agent` header.
+    pub user_agent: String,
+}
+
 /// What a hook may ask about the page being built: the request, the site and the post of a
 /// singular request.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PageInfo {
+    /// The visitor's headers (see [`Visitor`]).
+    pub visitor: Visitor,
     /// The request's path from the site's root, as asked.
     pub path: String,
     /// The query string, without `?`.

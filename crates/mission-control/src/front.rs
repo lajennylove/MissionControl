@@ -28,7 +28,7 @@ pub(crate) fn routes(rank: isize) -> Vec<Route> {
     for route in &mut routes {
         route.rank = rank;
     }
-    routes.extend(rocket::routes![robots_txt]);
+    routes.extend(rocket::routes![robots_txt, llms_txt]);
     routes
 }
 
@@ -44,6 +44,20 @@ async fn robots_txt(db: &State<Arc<Database>>) -> (ContentType, String) {
         Err(e) => {
             log::error!("robots.txt could not be read from the database: {e}");
             robots::default_text(ADMIN_PATH, None)
+        }
+    };
+    (ContentType::Plain, text)
+}
+
+/// `/llms.txt`: the text saved on SEO > llms.txt, or the default for the site (its title, its
+/// tagline and its published posts as Markdown links).
+#[rocket::get("/llms.txt")]
+async fn llms_txt(db: &State<Arc<Database>>) -> (ContentType, String) {
+    let text = match mission_control_core::seo::llms::llms_txt(db).await {
+        Ok(text) => text,
+        Err(e) => {
+            log::error!("llms.txt could not be read from the database: {e}");
+            String::new()
         }
     };
     (ContentType::Plain, text)
@@ -103,6 +117,28 @@ impl<'r> Responder<'r, 'static> for Page {
     }
 }
 
+/// The visitor's `Referer` and `User-Agent` headers, for the hooks (empty when a request has none).
+struct VisitorHeaders(mission_control_core::front::Visitor);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for VisitorHeaders {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        let header = |name: &str| {
+            request
+                .headers()
+                .get_one(name)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Outcome::Success(Self(mission_control_core::front::Visitor {
+            referrer: header("Referer"),
+            user_agent: header("User-Agent"),
+        }))
+    }
+}
+
 /// Any path: resolved as WordPress resolves a URL, and rendered with the theme's template.
 /// HEAD requests are answered by this route too, without the body.
 #[rocket::get("/<_..>")]
@@ -112,6 +148,7 @@ async fn front(
     db: &State<Arc<Database>>,
     preview: Preview,
     theme_preview: ThemePreview,
+    visitor: VisitorHeaders,
 ) -> Result<Page, Status> {
     let path = origin.path().as_str();
     let query = origin.query().map_or("", |query| query.as_str());
@@ -126,7 +163,7 @@ async fn front(
         .map_or(frontend.inner().as_ref(), |(front, _)| front);
     let answer = match preview {
         Some(id) => front.respond_preview(path, query, id).await,
-        None => front.respond(path, query).await,
+        None => front.respond_visitor(path, query, visitor.0).await,
     };
     match answer {
         Ok(mut response) => {

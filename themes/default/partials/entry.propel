@@ -9,4 +9,7 @@
   <div class="entry-content">
     {!! $post.content !!}
   </div>
+  @if ($is.single)
+  @include('partials.post-fields')
+  @endif
 </article>

@@ -460,3 +460,32 @@ fn only_users_with_the_capabilities_see_and_use_the_screen() {
         assert_eq!(active(&db).await, serde_json::json!([]));
     });
 }
+
+#[test]
+fn the_bundled_mail_plugin_is_listed_inactive_with_an_activate_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins = dir.path().join("plugins");
+    // The install copies the bundled plugins in, inactive, as a fresh install does.
+    mission_control_app::install::plugins::copy_missing(&plugins).unwrap();
+    run_with_plugins(
+        "plugins_bundled_mail",
+        &plugins.clone(),
+        |client, db| async move {
+            let (_, email) = user(&db, "ada", "administrator").await;
+            sign_in(&client, &email).await;
+            for theme in [IGNITE, WORDPRESS] {
+                choose_theme(&client, theme).await;
+                let (status, html) = get(&client, "/mc-admin/plugins").await;
+                assert_eq!(status, Status::Ok, "{theme}");
+                assert!(
+                    html.contains("/mc-admin/plugins/mail/actions/activate"),
+                    "{theme}: the bundled Mail plugin has its Activate action"
+                );
+                assert!(
+                    !html.contains("No records found"),
+                    "{theme}: the plugin is listed"
+                );
+            }
+        },
+    );
+}

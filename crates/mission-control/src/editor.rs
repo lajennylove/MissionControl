@@ -114,6 +114,7 @@ static BUNDLE: &[Asset] = bundle! {
     "js/featured-image.js" => "featured.js",
     "js/post-tools.js" => "post-tools.js",
     "js/schema-preview.js" => "schema-preview.js",
+    "js/seo-check.js" => "seo-check.js",
     "css/editor.css" => "editor.css",
     "js/tinymce/tinymce.min.js" => "tinymce/tinymce.min.js",
     "js/tinymce/license.md" => "tinymce/license.md",

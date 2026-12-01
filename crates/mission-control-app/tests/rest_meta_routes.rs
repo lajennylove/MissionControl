@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mission_control::{AppOptions, rocket_with_options};
 use mission_control_core::config::{Config, Environment, TrustedProxies};
-use mission_control_core::content::{get_option, set_option};
+use mission_control_core::content::{NewPost, Post, PostStatus, get_option, set_option};
 use mission_control_core::migrations::migrator;
 use mission_control_core::rest::posts::{PostType, PostTypes, Supports};
 use mission_control_core::rest::settings::{Setting, SettingType, Settings};
@@ -194,6 +194,7 @@ impl Site {
             "POST" => self.client.post(uri.to_owned()),
             "PUT" => self.client.put(uri.to_owned()),
             "PATCH" => self.client.patch(uri.to_owned()),
+            "DELETE" => self.client.delete(uri.to_owned()),
             other => panic!("unexpected method {other}"),
         };
         request
@@ -954,4 +955,340 @@ async fn editable_settings_list_no_default_in_discovery() {
     assert_eq!(edit["posts_per_page"]["type"], "integer");
     assert!(edit["posts_per_page"].get("default").is_none());
     assert_eq!(edit["email"]["format"], "email");
+}
+
+/// The llms.txt text over REST (`/mc-json/mc/v2/seo/llms`, Mission Control's SEO texts, which
+/// have no WordPress equivalent): administrators read and write it as the settings are read,
+/// and the text is the one `/llms.txt` serves.
+#[rocket::async_test]
+async fn the_llms_text_is_read_and_written_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/llms", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/llms", Some("editor")).await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.send(
+            "PUT",
+            "/mc-json/mc/v2/seo/llms",
+            "editor",
+            json!({"text": "# Taken\n"}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    // Nothing is saved yet: the default names the site.
+    let read = ok(site.get("/mc-json/mc/v2/seo/llms", Some("admin")).await).await;
+    assert_eq!(read["saved"], false);
+    assert!(
+        read["text"].as_str().unwrap().starts_with("# Test Site"),
+        "{read}"
+    );
+
+    let written = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/llms",
+            "admin",
+            json!({"text": "# Mine\n> Hand written\n"}),
+        )
+        .await)
+    .await;
+    assert_eq!(written["saved"], true);
+    assert_eq!(written["text"], "# Mine\n> Hand written\n");
+    assert_eq!(
+        mission_control_core::seo::llms::saved_text(site.db())
+            .await
+            .unwrap(),
+        "# Mine\n> Hand written\n"
+    );
+
+    assert_error(
+        site.send(
+            "POST",
+            "/mc-json/mc/v2/seo/llms",
+            "admin",
+            json!({"text": 5}),
+        )
+        .await,
+        Status::BadRequest,
+        "rest_invalid_param",
+    )
+    .await;
+
+    // Empty text goes back to the default.
+    let reset = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/llms",
+            "admin",
+            json!({"text": ""}),
+        )
+        .await)
+    .await;
+    assert_eq!(reset["saved"], false);
+}
+
+/// The robots.txt text over REST (`/mc-json/mc/v2/seo/robots`): administrators read and write
+/// it, as they do the llms.txt text. The text is the one SEO > robots.txt saves and `/robots.txt`
+/// serves, and an empty text goes back to WordPress's default.
+#[rocket::async_test]
+async fn the_robots_text_is_read_and_written_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/robots", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.send(
+            "PUT",
+            "/mc-json/mc/v2/seo/robots",
+            "editor",
+            json!({"text": "User-agent: *\n"}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    let read = ok(site.get("/mc-json/mc/v2/seo/robots", Some("admin")).await).await;
+    assert_eq!(read["saved"], false);
+    assert!(
+        read["text"].as_str().unwrap().starts_with("User-agent: *"),
+        "{read}"
+    );
+
+    let written = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/robots",
+            "admin",
+            json!({"text": "User-agent: *\r\nDisallow: /private/\r\n"}),
+        )
+        .await)
+    .await;
+    assert_eq!(written["saved"], true);
+    // Line breaks are kept as `\n`, as the screen keeps them.
+    assert_eq!(written["text"], "User-agent: *\nDisallow: /private/\n");
+    assert_eq!(
+        mission_control_core::seo::robots::Settings::load(site.db())
+            .await
+            .unwrap()
+            .robots_txt,
+        "User-agent: *\nDisallow: /private/\n"
+    );
+
+    assert_error(
+        site.send(
+            "POST",
+            "/mc-json/mc/v2/seo/robots",
+            "admin",
+            json!({"text": ["not", "text"]}),
+        )
+        .await,
+        Status::BadRequest,
+        "rest_invalid_param",
+    )
+    .await;
+
+    let reset = ok(site
+        .send(
+            "PUT",
+            "/mc-json/mc/v2/seo/robots",
+            "admin",
+            json!({"text": ""}),
+        )
+        .await)
+    .await;
+    assert_eq!(reset["saved"], false);
+}
+
+/// The redirect rules over REST (`/mc-json/mc/v2/seo/redirects`): administrators list them, add
+/// one (refused with the rule's problems when it is not valid), and delete one. The rules are the
+/// ones SEO > Redirections keeps and the front end applies.
+#[rocket::async_test]
+async fn redirect_rules_are_listed_added_and_deleted_by_administrators_only() {
+    let site = site().await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/redirects", None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.send(
+            "POST",
+            "/mc-json/mc/v2/seo/redirects",
+            "editor",
+            json!({"source": "/a/", "target": "/b/", "status": 301}),
+        )
+        .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+
+    let created = site
+        .send(
+            "POST",
+            "/mc-json/mc/v2/seo/redirects",
+            "admin",
+            json!({"source": "/old-page/", "target": "/new-page/", "status": 301}),
+        )
+        .await;
+    assert_eq!(created.status(), Status::Created);
+    let created: Value = serde_json::from_str(&created.into_string().await.unwrap()).unwrap();
+    assert_eq!(created["source"], "/old-page/");
+    assert_eq!(created["target"], "/new-page/");
+    assert_eq!(created["status"], 301);
+    assert_eq!(created["match_type"], "exact");
+    assert_eq!(created["enabled"], true);
+    let id = created["id"].as_i64().unwrap();
+
+    let listed = ok(site
+        .get("/mc-json/mc/v2/seo/redirects", Some("admin"))
+        .await)
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], id);
+
+    // A rule with no source is refused, and nothing is added.
+    let refused = site
+        .send(
+            "POST",
+            "/mc-json/mc/v2/seo/redirects",
+            "admin",
+            json!({"source": "", "target": "/b/", "status": 301}),
+        )
+        .await;
+    assert_eq!(refused.status(), Status::BadRequest);
+    let refused: Value = serde_json::from_str(&refused.into_string().await.unwrap()).unwrap();
+    assert_eq!(refused["code"], "rest_invalid_param", "{refused}");
+    assert_eq!(
+        mission_control_core::seo::redirects::all(site.db())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let deleted = ok(site
+        .send(
+            "DELETE",
+            &format!("/mc-json/mc/v2/seo/redirects/{id}"),
+            "admin",
+            json!({}),
+        )
+        .await)
+    .await;
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        mission_control_core::seo::redirects::all(site.db())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The schemas of a post over REST (`/mc-json/mc/v2/seo/posts/{id}/schemas`, Mission Control's own
+/// routes): read by, and written by, a user who may edit the post (`edit_post` on it, as
+/// WordPress maps it), the rows are the ones the post's editor stores, and a row of a type the
+/// editor does not know is refused.
+#[rocket::async_test]
+async fn post_schemas_are_read_and_written_by_those_who_may_edit_the_post() {
+    let site = site().await;
+    // The first user created is the administrator; the post is theirs.
+    let author: i64 = orbit_orm::raw::fetch_scalar(site.db(), "SELECT MIN(id) FROM users", &[])
+        .await
+        .unwrap();
+    let post = Post::create(
+        site.db(),
+        NewPost {
+            status: PostStatus::Publish,
+            title: "Schema Post".to_owned(),
+            slug: "schema-post".to_owned(),
+            content: "<p>Text.</p>".to_owned(),
+            ..NewPost::new(author, "post")
+        },
+    )
+    .await
+    .unwrap();
+    let path = format!("/mc-json/mc/v2/seo/posts/{}/schemas", post.id);
+
+    assert_error(
+        site.get(&path, None).await,
+        Status::Unauthorized,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get(&path, Some("contributor")).await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    let empty = ok(site.get(&path, Some("editor")).await).await;
+    assert_eq!(empty["schemas"], json!([]));
+
+    let saved = ok(site
+        .send(
+            "PUT",
+            &path,
+            "editor",
+            json!({"schemas": [{"type": "faq", "data": {"question": "Why?"}}]}),
+        )
+        .await)
+    .await;
+    assert_eq!(saved["schemas"][0]["type"], "faq", "{saved}");
+    assert_eq!(saved["schemas"][0]["data"]["question"], "Why?", "{saved}");
+    let stored = mission_control_core::content::get_post_meta(
+        site.db(),
+        post.id,
+        mission_control_core::seo::schema::SCHEMAS_META,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(stored[0]["type"], "faq", "{stored}");
+
+    assert_error(
+        site.send(
+            "PUT",
+            &path,
+            "editor",
+            json!({"schemas": [{"type": "not-a-type", "data": {}}]}),
+        )
+        .await,
+        Status::BadRequest,
+        "rest_invalid_param",
+    )
+    .await;
+    assert_error(
+        site.send("PUT", &path, "contributor", json!({"schemas": []}))
+            .await,
+        Status::Forbidden,
+        "rest_forbidden",
+    )
+    .await;
+    assert_error(
+        site.get("/mc-json/mc/v2/seo/posts/999999/schemas", Some("admin"))
+            .await,
+        Status::NotFound,
+        "rest_post_invalid_id",
+    )
+    .await;
 }

@@ -30,16 +30,27 @@ pub const OPTION: &str = "mc_seo_feeds";
 /// The priority of the head callback: `feed_links` is at 2 (`default-filters.php`).
 pub const HEAD_PRIORITY: i32 = 2;
 
+/// The longest text of [`Settings::before`] or [`Settings::after`], in characters.
+pub const MAX_ITEM_TEXT: usize = 10_000;
+
 /// The settings of the feeds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Whether `mc_head` prints the feed link tags.
     pub links: bool,
+    /// HTML printed before the text of each item, in every format (empty: nothing).
+    pub before: String,
+    /// HTML printed after the text of each item, in every format (empty: nothing).
+    pub after: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { links: true }
+        Self {
+            links: true,
+            before: String::new(),
+            after: String::new(),
+        }
     }
 }
 
@@ -51,9 +62,20 @@ impl Settings {
     /// Fails with the database's error.
     pub async fn load(db: &Database) -> Result<Self, Error> {
         match get_option(db, OPTION).await {
-            Ok(Some(value)) => Ok(Self {
-                links: value.get("links").and_then(Value::as_bool).unwrap_or(true),
-            }),
+            Ok(Some(value)) => {
+                let text = |key: &str| {
+                    value
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                Ok(Self {
+                    links: value.get("links").and_then(Value::as_bool).unwrap_or(true),
+                    before: text("before"),
+                    after: text("after"),
+                })
+            }
             Ok(None) | Err(MetaError::InvalidJson(_)) => Ok(Self::default()),
             Err(MetaError::Database(e)) => Err(e),
         }
@@ -65,7 +87,8 @@ impl Settings {
     ///
     /// Fails with the database's error.
     pub async fn save(&self, db: &Database) -> Result<(), Error> {
-        match set_option(db, OPTION, &json!({"links": self.links})).await {
+        let value = json!({"links": self.links, "before": self.before, "after": self.after});
+        match set_option(db, OPTION, &value).await {
             Ok(()) => Ok(()),
             Err(MetaError::Database(e)) => Err(e),
             Err(MetaError::InvalidJson(e)) => Err(Error::Database(
@@ -73,6 +96,25 @@ impl Settings {
             )),
         }
     }
+
+    /// The problems with the settings, as `(field, message)` pairs; empty when they are valid.
+    pub fn problems(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        for (field, text) in [("item_before", &self.before), ("item_after", &self.after)] {
+            if text.chars().count() > MAX_ITEM_TEXT {
+                out.push((
+                    field,
+                    format!("The text is at most {MAX_ITEM_TEXT} characters."),
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// The body of an item with the text before and after it: `before`, the body, `after`.
+pub fn item_body(before: &str, body: &str, after: &str) -> String {
+    format!("{before}{body}{after}")
 }
 
 /// The feed link tags of a site: `name` is the site's title, `home` its address without a
@@ -175,5 +217,31 @@ mod tests {
         );
         assert!(plain.contains("href=\"https://x.test/?feed=comments-rss2\""));
         assert_eq!(link_tags("S", "", false), "");
+    }
+}
+
+#[cfg(test)]
+mod item_text_tests {
+    use super::*;
+
+    #[test]
+    fn the_text_goes_around_the_body_of_each_item() {
+        assert_eq!(
+            item_body("<p>Before</p>", "Body", "<p>After</p>"),
+            "<p>Before</p>Body<p>After</p>"
+        );
+        assert_eq!(item_body("", "Body", ""), "Body");
+    }
+
+    #[test]
+    fn the_text_has_a_limit() {
+        let long = "x".repeat(MAX_ITEM_TEXT + 1);
+        let settings = Settings {
+            links: true,
+            before: long,
+            after: String::new(),
+        };
+        assert_eq!(settings.problems().len(), 1);
+        assert!(Settings::default().problems().is_empty());
     }
 }
