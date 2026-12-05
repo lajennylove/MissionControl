@@ -682,7 +682,7 @@ fn page_templates_are_found_by_their_header_and_merged_with_the_parents() {
                 "landing.propel",
                 "{{--\nTemplate Name: Landing\n--}}\nlanding",
             ),
-            // No header: not a page template.
+            // The child's file without a header hides this one (below).
             ("plain.propel", "{{-- Template Name: Parent plain --}}"),
             // A template for another post type only.
             (
@@ -737,6 +737,54 @@ fn page_templates_are_found_by_their_header_and_merged_with_the_parents() {
             ("templates/both".to_owned(), "Both".to_owned()),
             ("templates/wide".to_owned(), "Full width".to_owned()),
         ]
+    );
+}
+
+#[test]
+fn a_template_file_without_the_header_is_not_listed() {
+    // Only the `Template Name:` header makes a template (G48): a file that mentions the words in
+    // its body, or has no header at all, is not a page template.
+    let themes = Themes::new();
+    let dir = themes.theme(
+        "plain",
+        "name = \"Plain\"\n",
+        &[
+            ("index.propel", ""),
+            (
+                "templates/named.propel",
+                "{{-- Template Name: Named --}}\nbody",
+            ),
+            (
+                "templates/headerless.propel",
+                "@extends('layouts.app')\n<p>Template Name: Nope</p>",
+            ),
+            ("loose.propel", "{{-- A comment, not a header --}}\n"),
+        ],
+    );
+    let theme = load_theme(&dir).unwrap();
+    let names: Vec<String> = theme.page_templates().into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["templates/named"]);
+}
+
+#[test]
+fn the_shipped_themes_list_their_page_templates() {
+    // The default theme has no page templates; Twenty Twenty-Six's `page-no-title` is found by
+    // its header, with no [templates] table in its theme.toml.
+    let themes_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
+    let default = load_theme(&themes_dir.join("default")).unwrap();
+    assert!(default.page_templates().is_empty());
+    let twenty = load_theme(&themes_dir.join("twentytwentysix")).unwrap();
+    let names: Vec<(String, String)> = twenty
+        .page_templates()
+        .into_iter()
+        .map(|t| (t.name, t.title))
+        .collect();
+    assert_eq!(
+        names,
+        [(
+            "templates/page-no-title".to_owned(),
+            "Page No Title".to_owned()
+        )]
     );
 }
 
