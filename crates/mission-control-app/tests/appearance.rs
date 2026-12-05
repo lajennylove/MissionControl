@@ -1221,12 +1221,10 @@ fn activating_a_theme_shows_the_moved_widgets_as_inactive_in_both_admin_themes()
             assert_eq!(status, Status::Ok, "{admin_theme}: {form}");
             assert!(form.contains("Moved along"), "{admin_theme}: {form}");
             assert!(form.contains(&id), "{admin_theme}");
-            assert!(
-                plain(&form).contains("kept, and not shown on the site"),
-                "{admin_theme}"
-            );
-            assert!(!form.contains(">Save</button>"), "{admin_theme}");
-            // A save of the inactive area is refused.
+            // The owner keeps Save on the Inactive screen.
+            assert!(form.contains(">Save</button>"), "{admin_theme}");
+            // The inactive area is editable: a save that omits the widget (its Delete) succeeds
+            // and removes it, as the repeater's empty marker does for any other area.
             let csrf = token(&client).await;
             let response = post(
                 &client,
@@ -1234,9 +1232,90 @@ fn activating_a_theme_shows_the_moved_widgets_as_inactive_in_both_admin_themes()
                 &[("_token", &csrf), ("widgets", "")],
             )
             .await;
-            assert_eq!(response.status(), Status::Forbidden, "{admin_theme}");
+            assert_eq!(response.status(), Status::SeeOther, "{admin_theme}");
             drop(response);
-            assert!(widget_instance(&db, &id).await.unwrap().is_some());
+            assert!(widget_instance(&db, &id).await.unwrap().is_none());
+            assert!(
+                sidebars_widgets(&db)
+                    .await
+                    .unwrap()
+                    .remove("mc_inactive_widgets")
+                    .unwrap_or_default()
+                    .is_empty()
+            );
+
+            // Clean for the next pass.
+            set_option(&db, "sidebars_widgets", &json!({"array_version": 3}))
+                .await
+                .unwrap();
+        }
+        choose_theme(&client, "").await;
+    });
+}
+
+#[test]
+fn the_inactive_view_lists_its_widgets_with_no_move_delete_or_add_controls() {
+    run("appearance_inactive_readonly", |client, db| async move {
+        let (_, email) = user(&db, "ada", "administrator").await;
+        sign_in(&client, &email).await;
+        let data = WidgetsData::new(&shipped_themes());
+        for admin_theme in [IGNITE, WORDPRESS] {
+            choose_theme(&client, admin_theme).await;
+            activate_theme(&db, &shipped_themes(), "default")
+                .await
+                .unwrap();
+            save(
+                &data,
+                &db,
+                "footer",
+                vec![
+                    row(None, "text", "First widget", &[]),
+                    row(None, "text", "Second widget", &[]),
+                ],
+            )
+            .await
+            .expect("saves");
+
+            // The active area keeps its controls.
+            let (status, active) = get(&client, "/mc-admin/widgets/footer/edit").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {active}");
+            for control in ["Move up", "Move down", "Add a widget", ">Delete<"] {
+                assert!(
+                    active.contains(control),
+                    "{admin_theme}: active has {control}"
+                );
+            }
+
+            // Activate Twenty Twenty-Six: the two widgets move to the inactive area.
+            let csrf = token(&client).await;
+            let response = post(
+                &client,
+                "/mc-admin/themes/twentytwentysix/actions/activate",
+                &[("_token", &csrf), ("_back", "/mc-admin/themes")],
+            )
+            .await;
+            assert_eq!(response.status(), Status::SeeOther, "{admin_theme}");
+            drop(response);
+
+            // The inactive view lists both widgets and has no controls to change them.
+            let (status, form) = get(&client, "/mc-admin/widgets/mc_inactive_widgets/edit").await;
+            assert_eq!(status, Status::Ok, "{admin_theme}: {form}");
+            assert!(form.contains("First widget"), "{admin_theme}: {form}");
+            assert!(form.contains("Second widget"), "{admin_theme}: {form}");
+            // WordPress's Inactive widgets area: each widget has its own Delete, and there is
+            // no Add a widget and no move controls.
+            assert!(
+                form.contains(">Delete<"),
+                "{admin_theme}: inactive has no Delete"
+            );
+            for control in ["Move up", "Move down", "Add a widget"] {
+                assert!(
+                    !form.contains(control),
+                    "{admin_theme}: inactive has {control}"
+                );
+            }
+            // The owner keeps Save on the Inactive screen.
+            assert!(form.contains(">Save</button>"), "{admin_theme}");
 
             // Clean for the next pass.
             set_option(&db, "sidebars_widgets", &json!({"array_version": 3}))

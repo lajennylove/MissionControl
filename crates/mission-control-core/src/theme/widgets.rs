@@ -194,6 +194,28 @@ pub async fn set_sidebar_widgets(
     if !is_area_id(sidebar_id) || RESERVED_AREAS.contains(&sidebar_id) {
         return Err(WidgetError::InvalidSidebarId);
     }
+    write_area(db, sidebar_id, widget_ids).await
+}
+
+/// Puts `widget_ids` in the inactive area ([`INACTIVE_AREA`]), for the administrator's Inactive
+/// widgets screen. The public [`set_sidebar_widgets`] refuses that area, so this is the one
+/// write path for it. The other areas are kept.
+///
+/// # Errors
+///
+/// Fails with [`WidgetError::InvalidWidgetId`], or with the database's error.
+pub(crate) async fn set_inactive_widgets(
+    db: &Database,
+    widget_ids: &[&str],
+) -> Result<(), WidgetError> {
+    write_area(db, INACTIVE_AREA, widget_ids).await
+}
+
+async fn write_area(
+    db: &Database,
+    sidebar_id: &str,
+    widget_ids: &[&str],
+) -> Result<(), WidgetError> {
     if widget_ids.iter().any(|id| parse_widget_id(id).is_none()) {
         return Err(WidgetError::InvalidWidgetId);
     }

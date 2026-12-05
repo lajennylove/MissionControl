@@ -1427,9 +1427,9 @@ dependencies = [
 
 [[package]]
 name = "ignite-core"
-version = "0.7.1"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90879f888ec0de3af844fd317db48994f4a9d08a8200804de181e7689facf22d"
+checksum = "3d63cfecf27f398590834a07f8b43c7a668cb9ad1841d78e4b11420e6ec10d80"
 dependencies = [
  "argon2",
  "chrono",
@@ -1443,9 +1443,9 @@ dependencies = [
 
 [[package]]
 name = "ignite-macros"
-version = "0.7.1"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b32dea241ef76a02d6e7de41a28fc05bafc60dee40e306dff22d88a21858a1d0"
+checksum = "e9381ae23136ff8c2f775ebbce8b140cef7d4a3300dafd67ebac8dacfb71a334"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1454,9 +1454,9 @@ dependencies = [
 
 [[package]]
 name = "ignite-panel"
-version = "0.7.1"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e3113d4a82e77a3188ead10c622e3f5f1b31778a8628d8cd06c73dc371933b"
+checksum = "cb240dd1ca76a5ee1e716cd4c64ee433485755b9a349f7e696db16a4fbed88b6"
 dependencies = [
  "argon2",
  "base64 0.22.1",
