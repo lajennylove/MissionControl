@@ -984,6 +984,32 @@ async fn the_site_name_is_escaped_once() {
     }
 }
 
+/// Task A11 in both shipped themes: the site name prints escaped once in the header, the
+/// footer and the page title.
+#[rocket::async_test]
+async fn the_site_name_is_escaped_once_in_both_shipped_themes() {
+    let site = Site::new().await;
+    let stored = mission_control_core::content::sanitize_option("blogname", json!("Tom & Jerry"))
+        .expect("valid");
+    site.option("blogname", stored).await;
+    site.published("Hello world", "hello-world").await;
+    for theme in ["default", "twentytwentysix"] {
+        site.option("stylesheet", json!(theme)).await;
+        let client = site.client().await;
+        let (status, body) = get(&client, "/hello-world/").await;
+        assert_eq!(status, Status::Ok, "{theme}: {body}");
+        assert!(!body.contains("&amp;amp;"), "{theme}: {body}");
+        assert!(
+            body.contains("<title>Hello world – Tom &amp; Jerry</title>"),
+            "{theme}: {body}"
+        );
+        assert!(
+            body.contains(">Tom &amp; Jerry</a>"),
+            "{theme}: header link: {body}"
+        );
+    }
+}
+
 // K06 on the front end: a repeater inside a repeater prints its inner rows, escaped, in the
 // default theme too.
 
