@@ -70,16 +70,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ignite_core::{
-    ActingUser, ColumnDef, FieldDef, FieldKindDef, FormLayout, Group, ListQuery, Page, Row,
-    RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, Section, ValidationError,
+    ActingUser, ColumnDef, FieldDef, FieldErrors, FieldKindDef, FormInput, FormLayout, Group,
+    ListQuery, Operation, Page, Row, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource,
+    Section, ValidationError,
 };
 use orbit_orm::{Database, Error, Value as Sql, raw};
 use serde_json::{Value, json};
 
 use super::posts::{PostScreen, Refusal};
 use crate::content::{
-    MetaError, OptionError, PostStatus, get_option, is_timezone, sanitize_option, set_option,
-    utc_offset,
+    MetaError, OptionError, PostStatus, TIMEZONE_INVALID, get_option, is_timezone, sanitize_option,
+    set_option, utc_offset,
 };
 use crate::front::MAX_POSTS_PER_PAGE;
 use crate::hooks::Owner;
@@ -1391,6 +1392,17 @@ pub async fn save_settings(
         })?,
     };
     let mut errors = screen_errors(db, screen, input).await?;
+    // The field checks again, on the row itself: the save refuses nothing `field_refusals` would
+    // refuse, whichever caller saves it.
+    let form = FormInput::new(
+        input
+            .iter()
+            .map(|(name, value)| (name.clone(), text_of(value)))
+            .collect(),
+    );
+    for (field, message) in field_refusals(screen, &form) {
+        errors.entry(field).or_insert(message);
+    }
     for (field, _, result) in &sanitized {
         if let Err(OptionError { message, .. }) = result {
             errors
@@ -1432,8 +1444,8 @@ pub const POSTS_PER_PAGE_INVALID: &str = "Please enter a valid number of posts p
 /// The checks of `screen`'s save that need more than one field, or the database, by field: the
 /// Writing screen's Default Post Category must name a category (it is required, so a blank or
 /// missing category is refused rather than leaving the option as it was); the Reading screen's
-/// static homepage needs a page, its posts page cannot be the same page (WordPress warns
-/// "these pages should not be the same!"), and "Blog pages show at most" must be at least 1.
+/// static homepage needs a page, and its posts page cannot be the same page (WordPress warns
+/// "these pages should not be the same!"). The single-field checks are in [`field_refusals`].
 async fn screen_errors(
     db: &Database,
     screen: SettingsScreen,
@@ -1483,28 +1495,8 @@ async fn screen_errors(
             if static_front && front.is_some() && front == posts {
                 errors.insert("page_for_posts".to_owned(), SAME_PAGES.to_owned());
             }
-            if input
-                .get("posts_per_page")
-                .is_some_and(|v| int_of(v).unwrap_or(0) < 1)
-            {
-                errors.insert(
-                    "posts_per_page".to_owned(),
-                    POSTS_PER_PAGE_INVALID.to_owned(),
-                );
-            }
         }
-        SettingsScreen::Media => {
-            // A thumbnail is at least one pixel wide; zero and negative widths are refused.
-            if input
-                .get("thumbnail_size_w")
-                .is_some_and(|v| int_of(v).unwrap_or(0) < 1)
-            {
-                errors.insert(
-                    "thumbnail_size_w".to_owned(),
-                    THUMBNAIL_WIDTH_INVALID.to_owned(),
-                );
-            }
-        }
+        SettingsScreen::Media => {}
         SettingsScreen::Permalink => {
             // WordPress's Custom Structure needs a tag: an empty one is no structure at all
             // (Plain is its own choice), so it gets the message of a structure without a tag.
@@ -1539,6 +1531,119 @@ pub const DATE_FORMAT_REQUIRED: &str = "Please enter a custom date format.";
 
 /// The message of a thumbnail width below one pixel.
 pub const THUMBNAIL_WIDTH_INVALID: &str = "The thumbnail width must be at least 1 pixel.";
+
+/// The message of a thumbnail height below one pixel.
+pub const THUMBNAIL_HEIGHT_INVALID: &str = "The thumbnail height must be at least 1 pixel.";
+
+/// The longest value of a single-line settings field (Text, Url and Email), in characters. The
+/// form's `maxlength` shows the same limit.
+pub const FIELD_MAX_LENGTH: usize = 255;
+
+/// The checks of a settings form that need no database, by field: a required field left blank,
+/// a single-line field longer than [`FIELD_MAX_LENGTH`], a number that is not whole or is below
+/// its minimum (a thumbnail is at least one pixel; a post count at least one), a choice that is
+/// none of the field's choices, and a timezone that is no timezone. A field the form did not send
+/// is not checked: its stored value stays, as `options` keeps it.
+///
+/// Ignite's own checks of the same fields run as well; this layer decides the message, and
+/// `SettingsData` hands it to Ignite before those checks (`RuntimeData::validate_form`). A
+/// value that passes is saved as [`save_settings`] saves it: post counts are kept between 1 and
+/// the maximum (Ruling R136) and absolute numbers are taken as their absolute value.
+pub fn field_refusals(screen: SettingsScreen, form: &FormInput) -> SettingsErrors {
+    let mut errors = SettingsErrors::new();
+    for field in settings_fields(screen) {
+        if !form.has(&field.name) {
+            continue;
+        }
+        // `get` is None for a blank value, so a blank field is read as empty here.
+        let raw = form.get(&field.name).unwrap_or_default();
+        let label = field.label.as_str();
+        let value = raw.trim();
+        if value.is_empty() {
+            if field.required && !matches!(field.kind, FieldKindDef::Checkbox) {
+                errors.insert(
+                    field.name.clone(),
+                    format!("The {label} field is required."),
+                );
+            }
+            continue;
+        }
+        let refusal = match &field.kind {
+            FieldKindDef::Text | FieldKindDef::Url | FieldKindDef::Email
+                if raw.chars().count() > FIELD_MAX_LENGTH =>
+            {
+                Some(format!(
+                    "The {label} field must not be greater than {FIELD_MAX_LENGTH} characters."
+                ))
+            }
+            FieldKindDef::Number => number_refusal(&field.name, value, label),
+            FieldKindDef::Select(choices) | FieldKindDef::Radio(choices)
+                if !choices.iter().any(|(choice, _)| choice == value) =>
+            {
+                Some(format!("The selected {label} is invalid."))
+            }
+            FieldKindDef::Lookup
+                if field.name == "timezone_string"
+                    && !is_timezone(value)
+                    && utc_offset(value).is_none() =>
+            {
+                Some(TIMEZONE_INVALID.to_owned())
+            }
+            _ => None,
+        };
+        if let Some(message) = refusal {
+            errors.insert(field.name.clone(), message);
+        }
+    }
+    errors
+}
+
+/// The HTML attributes of each settings field, by field name, as the form's inputs take them: a
+/// `required` field (not a checkbox), `maxlength` on a single-line text field, and `min` on a
+/// number ([`number_minimum`]). A field with none is left out.
+pub fn field_attributes(screen: SettingsScreen) -> Vec<(String, String)> {
+    settings_fields(screen)
+        .into_iter()
+        .filter_map(|field| {
+            let mut attrs = String::new();
+            if field.required && !matches!(field.kind, FieldKindDef::Checkbox) {
+                attrs.push_str(" required");
+            }
+            match field.kind {
+                FieldKindDef::Text | FieldKindDef::Url | FieldKindDef::Email => {
+                    attrs.push_str(&format!(" maxlength=\"{FIELD_MAX_LENGTH}\""));
+                }
+                FieldKindDef::Number => {
+                    attrs.push_str(&format!(" min=\"{}\"", number_minimum(&field.name)));
+                }
+                _ => {}
+            }
+            (!attrs.is_empty()).then_some((field.name, attrs))
+        })
+        .collect()
+}
+
+/// The smallest whole number a number field takes in the form's `min`: a thumbnail's size and a
+/// post count are at least 1, the other numbers at least 0 (WordPress takes an absolute value).
+pub fn number_minimum(name: &str) -> i64 {
+    match name {
+        "posts_per_page" | "posts_per_rss" | "thumbnail_size_w" | "thumbnail_size_h" => 1,
+        _ => 0,
+    }
+}
+
+/// The message of a number field's value that is not whole or is below its minimum, if any.
+fn number_refusal(name: &str, value: &str, label: &str) -> Option<String> {
+    let Ok(number) = value.parse::<i64>() else {
+        return Some(format!("{label} must be a whole number."));
+    };
+    match name {
+        "posts_per_page" if number < 1 => Some(POSTS_PER_PAGE_INVALID.to_owned()),
+        "thumbnail_size_w" if number < 1 => Some(THUMBNAIL_WIDTH_INVALID.to_owned()),
+        "thumbnail_size_h" if number < 1 => Some(THUMBNAIL_HEIGHT_INVALID.to_owned()),
+        _ => None,
+    }
+}
 
 /// The message of a custom permalink structure without a structure tag, an empty one included.
 pub const STRUCTURE_TAG_REQUIRED: &str =
@@ -1691,6 +1796,12 @@ impl RuntimeData for SettingsData {
         })
     }
 
+    /// The checks of [`field_refusals`], which Ignite runs before its own field checks: a refused
+    /// value shows its message under its field, with 422, and nothing is saved.
+    fn validate_form(&self, form: &FormInput, _operation: Operation) -> FieldErrors {
+        field_refusals(self.screen, form).into_iter().collect()
+    }
+
     /// Saves the screen ([`save_settings`]). Ruling R135: when `sanitize_option` refuses a value,
     /// nothing is saved, and the form comes back (422) with the typed values and WordPress's
     /// message under each refused field, as Laravel's `ValidationException::withMessages()`;
@@ -1814,5 +1925,125 @@ mod tests {
         assert_eq!(permalink_path("//a//#b/%post_id%/"), "/a/b/%post_id%/");
         assert_eq!(permalink_path("  "), "");
         assert_eq!(permalink_path("topics"), "/topics");
+    }
+
+    fn form_of(pairs: &[(&str, &str)]) -> FormInput {
+        FormInput::new(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn field_refusals_check_length_numbers_choices_and_timezones() {
+        let long = "x".repeat(FIELD_MAX_LENGTH + 1);
+        let refused = field_refusals(
+            SettingsScreen::General,
+            &form_of(&[
+                ("blogname", &long),
+                ("timezone_string", "Mars/Olympus"),
+                ("start_of_week", "9"),
+                ("blogdescription", &long),
+            ]),
+        );
+        assert_eq!(
+            refused.get("blogname").map(String::as_str),
+            Some("The Site Title field must not be greater than 255 characters.")
+        );
+        assert_eq!(
+            refused.get("timezone_string").map(String::as_str),
+            Some(TIMEZONE_INVALID)
+        );
+        assert_eq!(
+            refused.get("start_of_week").map(String::as_str),
+            Some("The selected Week Starts On is invalid.")
+        );
+        assert!(refused.contains_key("blogdescription"));
+
+        // Accepted: a whole timezone, an offset, a value at the limit, and a field not sent.
+        let accepted = field_refusals(
+            SettingsScreen::General,
+            &form_of(&[
+                ("blogname", &"x".repeat(FIELD_MAX_LENGTH)),
+                ("timezone_string", "Europe/Paris"),
+                ("start_of_week", "1"),
+            ]),
+        );
+        assert!(accepted.is_empty(), "{accepted:?}");
+        let offset = field_refusals(
+            SettingsScreen::General,
+            &form_of(&[("timezone_string", "UTC-3")]),
+        );
+        assert!(offset.is_empty(), "{offset:?}");
+    }
+
+    #[test]
+    fn field_refusals_check_required_fields_and_thumbnail_and_post_minimums() {
+        let refused = field_refusals(
+            SettingsScreen::General,
+            &form_of(&[("home", "   "), ("admin_email", "")]),
+        );
+        assert_eq!(
+            refused.get("home").map(String::as_str),
+            Some("The Site Address (URL) field is required.")
+        );
+        assert!(refused.contains_key("admin_email"));
+
+        let media = field_refusals(
+            SettingsScreen::Media,
+            &form_of(&[
+                ("thumbnail_size_w", "0"),
+                ("thumbnail_size_h", "0"),
+                ("medium_size_w", "0"),
+            ]),
+        );
+        assert_eq!(
+            media.get("thumbnail_size_w").map(String::as_str),
+            Some(THUMBNAIL_WIDTH_INVALID)
+        );
+        assert_eq!(
+            media.get("thumbnail_size_h").map(String::as_str),
+            Some(THUMBNAIL_HEIGHT_INVALID)
+        );
+        // Zero is no size limit for the medium and large sizes, as WordPress takes it.
+        assert!(!media.contains_key("medium_size_w"));
+
+        let reading = field_refusals(
+            SettingsScreen::Reading,
+            &form_of(&[("posts_per_page", "0"), ("posts_per_rss", "0")]),
+        );
+        assert_eq!(
+            reading.get("posts_per_page").map(String::as_str),
+            Some(POSTS_PER_PAGE_INVALID)
+        );
+        // A feed's count is kept at 1 by the save (Ruling R136), not refused.
+        assert!(!reading.contains_key("posts_per_rss"));
+    }
+
+    #[test]
+    fn field_attributes_give_each_input_its_constraints() {
+        let attrs: BTreeMap<String, String> = field_attributes(SettingsScreen::General)
+            .into_iter()
+            .collect();
+        assert_eq!(attrs["blogname"], " maxlength=\"255\"");
+        assert_eq!(attrs["admin_email"], " required maxlength=\"255\"");
+        assert_eq!(attrs["timezone_string"], " required");
+        assert!(
+            !attrs.contains_key("blogdescription")
+                || !attrs["blogdescription"].contains("required")
+        );
+
+        let media: BTreeMap<String, String> = field_attributes(SettingsScreen::Media)
+            .into_iter()
+            .collect();
+        assert_eq!(media["thumbnail_size_w"], " required min=\"1\"");
+        assert_eq!(media["medium_size_w"], " required min=\"0\"");
+        assert!(
+            !field_attributes(SettingsScreen::Privacy)
+                .iter()
+                .any(|(_, a)| a.contains("maxlength"))
+        );
     }
 }
