@@ -25,6 +25,7 @@
 //! assert_eq!(routes.namespaces(), ["acme/v1", "mc/v2"]);
 //! ```
 
+mod acf;
 pub mod auth;
 pub mod discovery;
 pub mod media;

@@ -13,6 +13,7 @@ use mission_control_core::rest::KsesLimiter;
 use mission_control_core::rest::meta::MetaKeys;
 use mission_control_core::rest::posts::PostTypes;
 use mission_control_core::rest::terms::{Taxonomies, TaxonomySpec, TermsController};
+use mission_control_core::types::Registry;
 use mission_control_core::users::UserCaps;
 use orbit_orm::Database;
 use rocket::data::Limits;
@@ -50,6 +51,7 @@ struct App<'r> {
     kses: &'r KsesLimiter,
     post_types: &'r PostTypes,
     meta: &'r MetaKeys,
+    registry: &'r Registry,
 }
 
 #[rocket::async_trait]
@@ -63,13 +65,17 @@ impl<'r> FromRequest<'r> for App<'r> {
             rocket.state::<Arc<KsesLimiter>>(),
             rocket.state::<Arc<PostTypes>>(),
             rocket.state::<Arc<MetaKeys>>(),
+            rocket.state::<Arc<Registry>>(),
         ) {
-            (Some(db), Some(kses), Some(post_types), Some(meta)) => Outcome::Success(Self {
-                db,
-                kses,
-                post_types,
-                meta,
-            }),
+            (Some(db), Some(kses), Some(post_types), Some(meta), Some(registry)) => {
+                Outcome::Success(Self {
+                    db,
+                    kses,
+                    post_types,
+                    meta,
+                    registry,
+                })
+            }
             _ => {
                 log::error!("The terms routes ran before the app was ready");
                 Outcome::Error((Status::InternalServerError, ()))
@@ -92,6 +98,7 @@ impl App<'_> {
             user: caps,
             kses: self.kses,
             meta: self.meta,
+            registry: self.registry,
         }
     }
 }

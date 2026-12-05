@@ -46,6 +46,7 @@ const VIEW_KEYS: &[&str] = &[
     "ping_status",
     "template",
     "meta",
+    "acf",
     "class_list",
     "description",
     "caption",

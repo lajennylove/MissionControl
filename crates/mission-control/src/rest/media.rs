@@ -23,6 +23,7 @@ use mission_control_core::rest::media::{
 use mission_control_core::rest::meta::MetaKeys;
 use mission_control_core::rest::posts::PostTypes;
 use mission_control_core::rest::{KsesLimiter, MAX_INPUT_VARS, Params, RestError, parse_form};
+use mission_control_core::types::Registry;
 use mission_control_core::users::UserCaps;
 use orbit_orm::Database;
 use rocket::data::{Limits, ToByteUnit};
@@ -54,6 +55,7 @@ struct App<'r> {
     settings: &'r UploadSettings,
     meta: &'r MetaKeys,
     post_types: &'r PostTypes,
+    registry: &'r Registry,
 }
 
 #[rocket::async_trait]
@@ -71,6 +73,7 @@ impl<'r> FromRequest<'r> for App<'r> {
             rocket.state::<UploadSettings>(),
             rocket.state::<Arc<MetaKeys>>(),
             rocket.state::<Arc<PostTypes>>(),
+            rocket.state::<Arc<Registry>>(),
         ) {
             (
                 Some(db),
@@ -81,6 +84,7 @@ impl<'r> FromRequest<'r> for App<'r> {
                 Some(settings),
                 Some(meta),
                 Some(post_types),
+                Some(registry),
             ) => Outcome::Success(Self {
                 db,
                 hooks,
@@ -90,6 +94,7 @@ impl<'r> FromRequest<'r> for App<'r> {
                 settings,
                 meta,
                 post_types,
+                registry,
             }),
             _ => {
                 log::error!("The media routes ran before the app was ready");
@@ -112,6 +117,7 @@ impl App<'_> {
             upload_max_bytes: self.settings.max_bytes,
             meta: self.meta,
             post_types: self.post_types,
+            registry: self.registry,
         }
     }
 }
