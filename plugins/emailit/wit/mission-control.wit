@@ -16,6 +16,7 @@
 /// | `types`         | `register-types` |
 /// | `http`          | `http`           |
 /// | `env`           | `env`            |
+/// | `smtp`          | `smtp`           |
 ///
 /// One interface goes the other way: a plugin that ships database tables exports
 /// `migrations`, which needs the `migrations` permission (world `plugin-with-migrations`).
@@ -238,6 +239,65 @@ interface env {
     env-get: func(name: string) -> option<string>;
 }
 
+/// Settings and secrets (permission `settings`). `config-get` returns the value of a name the
+/// manifest lists: a site setting the admin saved (listed under `settings`), read from the
+/// database, or an environment variable (listed under `env`, a secret, never stored). Any other
+/// name returns `none`, so a plugin gets only the values it asked for by name (MC-T49).
+interface config {
+    /// The value of `key`, or `none` when it is not listed or not set.
+    config-get: func(key: string) -> option<string>;
+}
+
+/// Sending mail over SMTP (permission `smtp`), for a mail plugin whose transport is an SMTP
+/// server: any server, on any port. A WebAssembly component has no socket of its own, so the
+/// host speaks SMTP for it, and this is the one host piece of the mail transport (MC-T49).
+///
+/// The password is never in the call: `password-env` names an environment variable, which the
+/// host reads, and only when the manifest's `env` lists it. Any other name, or an unset one, is
+/// refused. AUTH is sent only over TLS (`starttls` or `tls`), or to a loopback address.
+interface smtp {
+    /// How the connection is secured. `none` is plain text; `starttls` upgrades a plain
+    /// connection with STARTTLS (port 587 usually); `tls` is TLS from the first byte (port 465).
+    enum encryption {
+        /// Plain text.
+        none,
+        /// Upgraded with STARTTLS.
+        starttls,
+        /// TLS from the first byte.
+        tls,
+    }
+
+    /// The SMTP authentication mechanism, used when `username` is set.
+    enum auth-mechanism {
+        /// `AUTH PLAIN`.
+        plain,
+        /// `AUTH LOGIN`.
+        login,
+    }
+
+    /// The server and the account to send through.
+    record config {
+        /// The server's host name or address, without a scheme.
+        host: string,
+        /// The port.
+        port: u16,
+        /// How the connection is secured.
+        encryption: encryption,
+        /// The account's user name, if the server needs one.
+        username: option<string>,
+        /// The name of the environment variable that holds the password, if any.
+        password-env: option<string>,
+        /// The mechanism to authenticate with.
+        auth: auth-mechanism,
+    }
+
+    /// Sends the message `message-json` (the mail transport's message: `from`, `to`, `cc`, `bcc`,
+    /// `subject`, `text`, `html`, `headers`) through the server. The envelope sender is the
+    /// address of `from`. Returns the server's reply to the end of the data, which carries the
+    /// queue id on most servers. Fails with a message that never includes the password.
+    smtp-send: func(config: config, message-json: string) -> result<string, string>;
+}
+
 /// What the site calls in the plugin. Every plugin exports it.
 interface handler {
     /// Called each time the site loads the plugin: at every start, and when the owner activates
@@ -335,6 +395,8 @@ world plugin {
     import types;
     import http;
     import env;
+    import smtp;
+    import config;
 
     export handler;
 }

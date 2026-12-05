@@ -4,7 +4,7 @@
 //! Emailit's request, reading the answer, and the settings text. `component` is the glue to the
 //! host: the `handler` export of `wit/mission-control.wit` (`init` subscribes to the filter
 //! `mc_mail_transport` with `hooks.add-filter`; `apply-filter` calls `emailit::apply_filter` with
-//! the host's `env-get` and `http-request` imports). It is built for `wasm32-wasip2` only.
+//! the host's `env-get` and `http-request` imports). It is built for `wasm32` only.
 
 pub mod emailit;
 
