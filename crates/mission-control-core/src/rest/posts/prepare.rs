@@ -18,8 +18,9 @@ use crate::front::{post_links, term_links, trim_excerpt};
 use crate::hooks::THE_CONTENT;
 use crate::rest::meta::{MetaObject, MetaValues};
 use crate::rest::shared::{Context, Fields, Site, curies, database_error};
-use crate::rest::{RestError, media, users};
+use crate::rest::{RestError, acf, media, users};
 use crate::text::{escape_html, html_class};
+use crate::types::{FieldLocation, ScreenContext};
 
 /// How many ids one `IN (...)` binds.
 const IN_CHUNK: usize = 500;
@@ -69,6 +70,8 @@ pub(crate) struct Batch {
     revisions: HashMap<i64, (i64, i64)>,
     /// The registered meta shown under `meta`.
     registered: MetaValues,
+    /// Each post's `acf` values, by post id; empty unless the request shows `acf`.
+    acf: HashMap<i64, Map<String, Value>>,
 }
 
 /// The JSON of `posts` for `options`, in order.
@@ -101,6 +104,9 @@ pub(crate) async fn items(
     {
         batch.registered =
             MetaValues::load(db, ctl.meta, MetaObject::Post, &ctl.post_type.name, &ids).await?;
+    }
+    if options.context != Context::Embed && options.fields.includes("acf") {
+        batch.acf = post_acf(ctl, posts, &batch).await?;
     }
     if with_links && ctl.post_type.supports.revisions {
         batch.revisions = revision_counts(db, &ids).await?;
@@ -316,6 +322,10 @@ fn full_item(
     if supports.custom_fields {
         put("meta", batch.registered.json(post.id));
     }
+    if options.context != Context::Embed {
+        let acf = batch.acf.get(&post.id).cloned().unwrap_or_default();
+        put("acf", Value::Object(acf));
+    }
     let terms = batch.terms.get(&post.id).map_or(&[][..], Vec::as_slice);
     for taxonomy in &post_type.taxonomies {
         let ids: Vec<i64> = terms
@@ -409,6 +419,31 @@ fn class_list(
         classes.push(format!("{prefix}-{name}"));
     }
     classes
+}
+
+/// Each post's `acf` values: the fields of the groups that match it, by its type and page
+/// template (Task 10.6).
+async fn post_acf(
+    ctl: &PostsController<'_>,
+    posts: &[Post],
+    batch: &Batch,
+) -> Result<HashMap<i64, Map<String, Value>>, RestError> {
+    let mut values = HashMap::new();
+    for post in posts {
+        let mut context = ScreenContext::post(&ctl.post_type.name);
+        let template = batch
+            .meta
+            .get(&(post.id, TEMPLATE.to_owned()))
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty() && *t != "default");
+        if let Some(template) = template {
+            context = context.with_page_template(template);
+        }
+        let fields =
+            acf::values(ctl.db, ctl.registry, FieldLocation::Post(post.id), &context).await?;
+        values.insert(post.id, fields);
+    }
+    Ok(values)
 }
 
 /// A meta value that holds a post id.

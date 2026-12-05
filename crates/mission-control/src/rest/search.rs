@@ -14,6 +14,7 @@ use mission_control_core::rest::meta::MetaKeys;
 use mission_control_core::rest::posts::PostTypes;
 use mission_control_core::rest::search::SearchController;
 use mission_control_core::rest::terms::Taxonomies;
+use mission_control_core::types::Registry;
 use orbit_orm::Database;
 use rocket::Route;
 use rocket::http::Status;
@@ -32,6 +33,7 @@ struct App<'r> {
     kses: &'r KsesLimiter,
     frontend: Option<&'r Frontend>,
     meta: &'r MetaKeys,
+    registry: &'r Registry,
 }
 
 #[rocket::async_trait]
@@ -47,18 +49,26 @@ impl<'r> FromRequest<'r> for App<'r> {
             rocket.state::<Arc<Taxonomies>>(),
             rocket.state::<Arc<KsesLimiter>>(),
             rocket.state::<Arc<MetaKeys>>(),
+            rocket.state::<Arc<Registry>>(),
         ) {
-            (Some(db), Some(hooks), Some(post_types), Some(taxonomies), Some(kses), Some(meta)) => {
-                Outcome::Success(Self {
-                    db,
-                    hooks,
-                    post_types,
-                    taxonomies,
-                    kses,
-                    frontend: rocket.state::<Arc<Frontend>>().map(|f| &**f),
-                    meta,
-                })
-            }
+            (
+                Some(db),
+                Some(hooks),
+                Some(post_types),
+                Some(taxonomies),
+                Some(kses),
+                Some(meta),
+                Some(registry),
+            ) => Outcome::Success(Self {
+                db,
+                hooks,
+                post_types,
+                taxonomies,
+                kses,
+                frontend: rocket.state::<Arc<Frontend>>().map(|f| &**f),
+                meta,
+                registry,
+            }),
             _ => {
                 log::error!("The search route ran before the app was ready");
                 Outcome::Error((Status::InternalServerError, ()))
@@ -88,6 +98,7 @@ async fn search(origin: &Origin<'_>, auth: RestAuth, app: App<'_>) -> Reply {
         kses: app.kses,
         theme: app.frontend.map(Frontend::theme),
         meta: app.meta,
+        registry: app.registry,
     };
     Reply(controller.search(query_of(origin)).await)
 }

@@ -21,7 +21,10 @@ use mission_control_core::migrations::migrator;
 use mission_control_core::rest::RestRoutes;
 use mission_control_core::rest::posts::{PostType, PostTypes, Supports};
 use mission_control_core::rest::terms::Taxonomies;
-use mission_control_core::types::{Origin, PostTypeDef, Registry, TaxonomyDef};
+use mission_control_core::types::{
+    FieldDef, FieldGroupDef, FieldKindDef, LocationOperator, LocationParam, LocationRule, Origin,
+    PostTypeDef, Registry, TaxonomyDef, update_field,
+};
 use mission_control_core::users::app_password::{self, PlainPassword};
 use mission_control_core::users::{
     ADMINISTRATOR, AUTHOR, CONTRIBUTOR, EDITOR, InMemoryUserRoles, RoleAssignment, SUBSCRIBER,
@@ -56,6 +59,7 @@ const POST_VIEW_KEYS: &[&str] = &[
     "template",
     "format",
     "meta",
+    "acf",
     "categories",
     "tags",
     "class_list",
@@ -86,6 +90,7 @@ const PAGE_VIEW_KEYS: &[&str] = &[
     "ping_status",
     "template",
     "meta",
+    "acf",
     "class_list",
     "_links",
 ];
@@ -2235,4 +2240,75 @@ async fn a_template_is_one_the_theme_declares_for_pages() {
     .await;
     assert_eq!(status, Status::Ok, "{json}");
     assert_eq!(json["template"], json!("old.tpl"));
+}
+
+/// A group of two fields, shown on the posts of `post_type` (Task 10.6).
+fn acf_group(post_type: &str) -> FieldGroupDef {
+    FieldGroupDef {
+        origin: Origin::Code,
+        fields: vec![
+            FieldDef::new("field_subtitle", "subtitle", "Subtitle", FieldKindDef::Text),
+            FieldDef::new("field_rating", "rating", "Rating", FieldKindDef::Number),
+        ],
+        location: vec![vec![LocationRule {
+            param: LocationParam::PostType,
+            operator: LocationOperator::Is,
+            value: post_type.into(),
+        }]],
+        ..FieldGroupDef::new("group_details", "Details")
+    }
+}
+
+/// The field registry of the app, to register the groups a test needs on.
+fn app_registry(site: &Site) -> Arc<Registry> {
+    Arc::clone(
+        site.client
+            .rocket()
+            .state::<Arc<Registry>>()
+            .expect("the app manages its registry"),
+    )
+}
+
+/// A post's `acf` key holds every field of the groups that match it, with its value, or `null`
+/// when the field has none, as ACF's REST output does (Task 10.6).
+#[rocket::async_test]
+async fn a_post_carries_the_acf_fields_of_its_groups() {
+    let site = site().await;
+    let registry = app_registry(&site);
+    registry.register(acf_group("post")).unwrap();
+    let (status, json) = body(
+        site.post(
+            "/mc-json/mc/v2/posts",
+            Some("author"),
+            json!({"title": "A post", "status": "publish"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, Status::Created, "{json}");
+    let id = json["id"].as_i64().unwrap();
+    update_field(site.db(), &registry, id, "subtitle", json!("Messiah"))
+        .await
+        .expect("writes the field");
+
+    let (status, json) = body(site.get(&format!("/mc-json/mc/v2/posts/{id}"), None).await).await;
+    assert_eq!(status, Status::Ok, "{json}");
+    assert_eq!(json["acf"], json!({"subtitle": "Messiah", "rating": null}));
+}
+
+/// A post that no group matches has an `acf` key holding an empty object (Task 10.6).
+#[rocket::async_test]
+async fn a_post_without_a_matching_group_has_an_empty_acf_object() {
+    let site = site().await;
+    let registry = app_registry(&site);
+    registry.register(acf_group("book")).unwrap();
+    let post = site.published("author", "post", "Plain").await;
+
+    let (status, json) = body(
+        site.get(&format!("/mc-json/mc/v2/posts/{}", post.id), None)
+            .await,
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{json}");
+    assert_eq!(json["acf"], json!({}));
 }

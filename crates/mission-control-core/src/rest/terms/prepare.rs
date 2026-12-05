@@ -11,9 +11,10 @@ use serde_json::{Map, Value, json};
 use super::TermsController;
 use crate::content::{Term, terms_by_term_id};
 use crate::front::term_links;
-use crate::rest::RestError;
 use crate::rest::meta::{MetaObject, MetaValues};
 use crate::rest::shared::{Context, Fields, Site, curies, database_error};
+use crate::rest::{RestError, acf};
+use crate::types::{FieldLocation, ScreenContext};
 
 /// How the terms of a request are shown.
 #[derive(Debug, Clone)]
@@ -116,6 +117,15 @@ async fn render(
     } else {
         MetaValues::default()
     };
+    let mut acf_values = HashMap::new();
+    if options.context != Context::Embed && options.fields.includes("acf") {
+        let context = ScreenContext::term(&ctl.taxonomy.taxonomy.name);
+        for term in terms {
+            let location = FieldLocation::Term(term.term_id);
+            let values = acf::values(ctl.db, ctl.registry, location, &context).await?;
+            acf_values.insert(term.term_id, values);
+        }
+    }
     Ok(terms
         .iter()
         .zip(paths)
@@ -127,7 +137,10 @@ async fn render(
                     site.home, term.taxonomy, term.slug
                 ),
             };
-            let item = full_item(ctl, term, link, meta.json(term.term_id));
+            let mut item = full_item(ctl, term, link, meta.json(term.term_id));
+            if let Some(values) = acf_values.get(&term.term_id) {
+                item.insert("acf".to_owned(), Value::Object(values.clone()));
+            }
             let mut item = options.fields.filter(by_context(item, options.context));
             if with_links {
                 item.insert(

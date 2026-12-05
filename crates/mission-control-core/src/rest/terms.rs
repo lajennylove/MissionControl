@@ -66,6 +66,7 @@ use super::posts::PostTypes;
 use super::shared::{authorization_status, database_error};
 use super::{Endpoint, KsesLimiter, RestError, RestResponse, RestRoutes, RouteSpec};
 use crate::content::{Taxonomy, Term, default_term_ids, terms_by_term_id};
+use crate::types::Registry;
 use crate::users::{Object, TaxonomyCaps, TermContext, UserCaps, can};
 
 /// A taxonomy as the REST API serves it: what the controller reads from the taxonomy's
@@ -247,6 +248,7 @@ fn route_specs(taxonomy: &TaxonomySpec) -> [RouteSpec; 2] {
 ///     user: &caps,
 ///     kses: &kses,
 ///     meta: &meta_keys,
+///     registry: &registry,
 /// };
 /// let response = controller.list("hide_empty=true").await?;
 /// ```
@@ -263,6 +265,8 @@ pub struct TermsController<'a> {
     pub kses: &'a KsesLimiter,
     /// The registered meta keys, shown and written under `meta`.
     pub meta: &'a MetaKeys,
+    /// The field groups in use, whose fields the `acf` key shows.
+    pub registry: &'a Registry,
 }
 
 impl TermsController<'_> {

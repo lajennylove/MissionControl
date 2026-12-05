@@ -43,6 +43,7 @@ use crate::content::{Post, PostStatus, Term, sanitize_text_field};
 use crate::front::{escape_like, post_links, search_terms, term_links};
 use crate::hooks::Hooks;
 use crate::theme::Theme;
+use crate::types::Registry;
 use crate::users::UserCaps;
 
 /// The handlers' types, in the order WordPress registers them.
@@ -134,6 +135,7 @@ pub fn register_routes(routes: &RestRoutes, post_types: &PostTypes, taxonomies: 
 ///     kses: &kses,
 ///     theme: Some(&theme),
 ///     meta: &meta_keys,
+///     registry: &registry,
 /// };
 /// let response = controller.search("search=rocket&type=post").await?;
 /// ```
@@ -154,6 +156,8 @@ pub struct SearchController<'a> {
     pub theme: Option<&'a Theme>,
     /// The registered meta keys, for the embedded posts and terms.
     pub meta: &'a MetaKeys,
+    /// The field groups in use, for the `acf` key of the posts and terms.
+    pub registry: &'a Registry,
 }
 
 /// A search request's parameters.
@@ -354,6 +358,7 @@ impl SearchController<'_> {
                 image_sizes: None,
                 meta: self.meta,
                 post_types: self.post_types,
+                registry: self.registry,
             }
             .get(found.id, "context=embed")
             .await
@@ -368,6 +373,7 @@ impl SearchController<'_> {
                 user: self.user,
                 kses: self.kses,
                 meta: self.meta,
+                registry: self.registry,
             }
             .get(found.id, "context=embed")
             .await

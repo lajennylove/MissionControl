@@ -18,6 +18,10 @@ use mission_control_core::content::{
 use mission_control_core::migrations::migrator;
 use mission_control_core::rest::RestRoutes;
 use mission_control_core::rest::terms::{Taxonomies, TaxonomySpec};
+use mission_control_core::types::{
+    FieldDef, FieldGroupDef, FieldKindDef, FieldLocation, LocationOperator, LocationParam,
+    LocationRule, Origin, Registry, update_field,
+};
 use mission_control_core::users::app_password::{self, PlainPassword};
 use mission_control_core::users::{
     ADMINISTRATOR, AUTHOR, CONTRIBUTOR, EDITOR, InMemoryUserRoles, RoleAssignment, UserRoles,
@@ -39,6 +43,7 @@ const CATEGORY_KEYS: &[&str] = &[
     "taxonomy",
     "parent",
     "meta",
+    "acf",
     "_links",
 ];
 
@@ -52,6 +57,7 @@ const TAG_KEYS: &[&str] = &[
     "slug",
     "taxonomy",
     "meta",
+    "acf",
     "_links",
 ];
 
@@ -1148,4 +1154,77 @@ async fn a_description_over_64_kb_round_trips_on_every_database() {
     let (status, json) = body(site.get(&format!("/mc-json/mc/v2/tags/{id}"), None).await).await;
     assert_eq!(status, Status::Ok);
     assert_eq!(json["description"], json!(description));
+}
+
+/// A group of one field, shown on the terms of `taxonomy` (Task 10.6).
+fn acf_group(taxonomy: &str) -> FieldGroupDef {
+    FieldGroupDef {
+        origin: Origin::Code,
+        fields: vec![FieldDef::new(
+            "field_subtitle",
+            "subtitle",
+            "Subtitle",
+            FieldKindDef::Text,
+        )],
+        location: vec![vec![LocationRule {
+            param: LocationParam::Taxonomy,
+            operator: LocationOperator::Is,
+            value: taxonomy.into(),
+        }]],
+        ..FieldGroupDef::new("group_details", "Details")
+    }
+}
+
+/// The field registry of the app, to register the groups a test needs on.
+fn app_registry(site: &Site) -> Arc<Registry> {
+    Arc::clone(
+        site.client
+            .rocket()
+            .state::<Arc<Registry>>()
+            .expect("the app manages its registry"),
+    )
+}
+
+/// A term's `acf` key holds the fields of the groups that match its taxonomy, with their values
+/// (Task 10.6).
+#[rocket::async_test]
+async fn a_term_carries_the_acf_fields_of_its_groups() {
+    let (site, _) = site().await;
+    let registry = app_registry(&site);
+    registry.register(acf_group("category")).unwrap();
+    let news = site.category("News", None).await;
+    update_field(
+        site.db(),
+        &registry,
+        FieldLocation::Term(news.term_id),
+        "subtitle",
+        json!("Local"),
+    )
+    .await
+    .expect("writes the field");
+
+    let (status, json) = body(
+        site.get(&format!("/mc-json/mc/v2/categories/{}", news.term_id), None)
+            .await,
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{json}");
+    assert_eq!(json["acf"], json!({"subtitle": "Local"}));
+}
+
+/// A term that no group matches has an `acf` key holding an empty object (Task 10.6).
+#[rocket::async_test]
+async fn a_term_without_a_matching_group_has_an_empty_acf_object() {
+    let (site, _) = site().await;
+    let registry = app_registry(&site);
+    registry.register(acf_group("post_tag")).unwrap();
+    let news = site.category("News", None).await;
+
+    let (status, json) = body(
+        site.get(&format!("/mc-json/mc/v2/categories/{}", news.term_id), None)
+            .await,
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{json}");
+    assert_eq!(json["acf"], json!({}));
 }

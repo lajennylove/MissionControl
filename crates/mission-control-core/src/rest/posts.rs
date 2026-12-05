@@ -73,6 +73,7 @@ use crate::media::ImageSizes;
 use crate::rest::meta::{MetaKeys, MetaObject};
 use crate::rest::{Endpoint, KsesLimiter, RestError, RestRoutes, RouteSpec};
 use crate::theme::Theme;
+use crate::types::Registry;
 use crate::users::{Object, PostContext, PostTypeCaps, UserCaps, can, has_cap};
 
 /// A taxonomy as a post type shows it in the REST API: the taxonomy and the name of its field
@@ -403,6 +404,7 @@ fn route_specs(post_type: &PostType) -> [RouteSpec; 2] {
 ///     theme: Some(&theme),
 ///     image_sizes: None,
 ///     meta: &meta_keys,
+///     registry: &registry,
 ///     post_types: &post_types,
 /// };
 /// let response = controller.list("per_page=5").await?;
@@ -429,6 +431,8 @@ pub struct PostsController<'a> {
     /// The registered post types, for the capability names of a post of another type the
     /// controller checks: a parent up an `inherit` chain, or the post media is attached to.
     pub post_types: &'a PostTypes,
+    /// The field groups in use, whose fields the `acf` key shows.
+    pub registry: &'a Registry,
 }
 
 impl PostsController<'_> {

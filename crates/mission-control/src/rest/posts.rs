@@ -13,6 +13,7 @@ use mission_control_core::hooks::Hooks;
 use mission_control_core::rest::meta::MetaKeys;
 use mission_control_core::rest::posts::{PostType, PostTypes, PostsController};
 use mission_control_core::rest::{KsesLimiter, RestResponse, discovery};
+use mission_control_core::types::Registry;
 use mission_control_core::users::UserCaps;
 use orbit_orm::Database;
 use rocket::data::Limits;
@@ -69,6 +70,7 @@ struct App<'r> {
     frontend: Option<&'r Frontend>,
     meta: &'r MetaKeys,
     post_types: &'r PostTypes,
+    registry: &'r Registry,
 }
 
 #[rocket::async_trait]
@@ -83,8 +85,9 @@ impl<'r> FromRequest<'r> for App<'r> {
             rocket.state::<Arc<KsesLimiter>>(),
             rocket.state::<Arc<MetaKeys>>(),
             rocket.state::<Arc<PostTypes>>(),
+            rocket.state::<Arc<Registry>>(),
         ) {
-            (Some(db), Some(hooks), Some(kses), Some(meta), Some(post_types)) => {
+            (Some(db), Some(hooks), Some(kses), Some(meta), Some(post_types), Some(registry)) => {
                 Outcome::Success(Self {
                     db,
                     hooks,
@@ -92,6 +95,7 @@ impl<'r> FromRequest<'r> for App<'r> {
                     frontend: rocket.state::<Arc<Frontend>>().map(|f| &**f),
                     meta,
                     post_types,
+                    registry,
                 })
             }
             _ => {
@@ -119,6 +123,7 @@ impl<'r> App<'r> {
             image_sizes: None,
             meta: self.meta,
             post_types: self.post_types,
+            registry: self.registry,
         }
     }
 }

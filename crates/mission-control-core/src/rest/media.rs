@@ -73,6 +73,7 @@ use crate::media::{
     update_attachment_details, validate,
 };
 use crate::text::{escape_html, sanitize_text_field};
+use crate::types::Registry;
 use crate::users::UserCaps;
 
 /// Where uploads are served: `/mc-content/uploads` (WordPress's `wp-content/uploads`), under
@@ -247,6 +248,7 @@ pub fn filename_from_disposition(header: &str) -> Option<String> {
 ///     sizes: &sizes,
 ///     upload_max_bytes: config.upload_max_bytes,
 ///     meta: &meta_keys,
+///     registry: &registry,
 ///     post_types: &post_types,
 /// };
 /// let response = controller.list("media_type=image").await?;
@@ -270,6 +272,8 @@ pub struct MediaController<'a> {
     pub meta: &'a MetaKeys,
     /// The registered post types, for the capability names of the post media is attached to.
     pub post_types: &'a PostTypes,
+    /// The field groups in use, for the `acf` key of the attachments.
+    pub registry: &'a Registry,
 }
 
 /// The fields an upload or an update writes. `None` leaves a field as it is.
@@ -344,6 +348,7 @@ impl MediaController<'_> {
             image_sizes: Some(self.sizes),
             meta: self.meta,
             post_types: self.post_types,
+            registry: self.registry,
         }
     }
 
