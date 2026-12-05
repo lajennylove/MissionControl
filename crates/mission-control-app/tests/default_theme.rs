@@ -262,6 +262,56 @@ async fn a_post_renders_with_the_single_template_and_its_content_filtered() {
 }
 
 #[rocket::async_test]
+async fn a_post_body_gets_paragraphs_then_shortcodes_as_wordpress_does() {
+    let site = Site::new().await;
+    site.post(
+        "post",
+        PostStatus::Publish,
+        "Hello world",
+        "hello-world",
+        "First line.\nSecond line.\n\nAfter a blank line [greeting name=\"Ann\"].\n\n\
+         <div class=\"note\">A block</div>\n\n\
+         <a onclick=\"[greeting name=Cy]\">link</a>\n\n\
+         [greeting name=\"Dee\"]",
+    )
+    .await;
+    let client = site.client().await;
+    let shortcodes = client
+        .rocket()
+        .state::<Arc<Shortcodes>>()
+        .expect("the app manages its shortcodes");
+    shortcodes
+        .add_shortcode("greeting", Owner::Core, |attrs, _| {
+            format!("<strong>Hi {}</strong>", attrs.get("name").unwrap_or("you"))
+        })
+        .unwrap();
+
+    let (status, body) = get(&client, "/hello-world/").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    // Blank lines make paragraphs; a single newline is a line break inside one.
+    assert!(
+        body.contains("<p>First line.<br />\nSecond line.</p>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<p>After a blank line <strong>Hi Ann</strong>.</p>"),
+        "{body}"
+    );
+    // A block tag is not wrapped in a paragraph.
+    assert!(body.contains("<div class=\"note\">A block</div>"), "{body}");
+    assert!(!body.contains("<p><div"), "{body}");
+    // A shortcode in an attribute kses drops is left as text, never run.
+    assert!(
+        body.contains("<a onclick=\"[greeting name=Cy]\">link</a>"),
+        "{body}"
+    );
+    assert!(!body.contains("Hi Cy"), "{body}");
+    // A shortcode alone in its paragraph is taken out of it, as shortcode_unautop does.
+    assert!(body.contains("<strong>Hi Dee</strong>"), "{body}");
+    assert!(!body.contains("<p><strong>Hi Dee</strong></p>"), "{body}");
+}
+
+#[rocket::async_test]
 async fn a_page_renders_with_the_page_template() {
     let site = Site::new().await;
     site.post(
