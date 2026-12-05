@@ -28,7 +28,7 @@
 //! | `excerpt`         | `excerpt`        | textarea                                     |
 //! | `author`          | `author`         | user: who may edit the type's posts (`post_author_meta_box`), read from Ignite's roles |
 //! | `page-attributes` | `parent`         | post object (a hierarchical type only); the post itself is refused ("A page cannot be its own parent.") |
-//! | `page` only       | `template`       | select: "Default template" and the theme's page templates, when it has any (`_wp_page_template`) |
+//! | `page` only       | `template`       | lookup: "Default template" and the theme's page templates, when it has any (`_wp_page_template`); a stored one the theme no longer has is kept as "(not in list)" (Task A2) |
 //! | `page-attributes` | `menu_order`     | number                                       |
 //! | `thumbnail`       | `featured_media` | number: the media id (`_thumbnail_id`); an id that is not an image's is refused with "Invalid featured media ID." (`set_post_thumbnail`) |
 //! | always            | `status`         | select: Draft, Pending, Private, Published, Scheduled, and Trash on edit only; blank keeps the post's (Draft on a new post) |
@@ -134,9 +134,10 @@
 //! select shows only when the theme has some. A stored value is matched by its template name, so
 //! an imported `templates/wide.tpl` is the theme's `templates/wide`, and is kept as stored while
 //! the form leaves it unchanged. A page whose stored template the theme no
-//! longer has shows "Default template", and its next save stores none, as `wp_insert_post`
-//! resets a template that is not valid. The page set as the posts page still gets the select
-//! (WordPress hides it there): the resource does not know which page the form edits.
+//! longer has keeps it: the Template select lists it marked "(not in list)", and a save that
+//! sends it back leaves the stored template unchanged (WordPress's `include_selected`, Task A2).
+//! The page set as the posts page still gets the select (WordPress hides it there): the resource
+//! does not know which page the form edits.
 //!
 //! Not on the form yet: comment and ping status (comments, phase 2), the post format, and the
 //! field group rules that depend on the post (page template, status, user role) and ACF's
@@ -634,20 +635,9 @@ pub fn post_type_resource_with_access(
         fields.push(field(PARENT, "Parent", FieldKindDef::PostObject, false));
     }
     if !data.templates.is_empty() {
-        let choices =
-            std::iter::once((DEFAULT_TEMPLATE.0.to_owned(), DEFAULT_TEMPLATE.1.to_owned()))
-                .chain(
-                    data.templates
-                        .iter()
-                        .map(|t| (t.name.clone(), t.title.clone())),
-                )
-                .collect();
-        fields.push(field(
-            TEMPLATE,
-            "Template",
-            FieldKindDef::Select(choices),
-            false,
-        ));
+        // A lookup: its choices come from `options` and `options_for_record` for the record
+        // being edited, so a stored template the theme no longer has is kept (Task A2).
+        fields.push(field(TEMPLATE, "Template", FieldKindDef::Lookup, false));
     }
     if data.page_attributes {
         fields.push(field(MENU_ORDER, "Order", FieldKindDef::Number, false));
@@ -1792,10 +1782,15 @@ impl PostTypeData {
         if !self.templates.is_empty() {
             let stored = stored_template(db, post.id).await?;
             // A stored value is matched by its template name, so WordPress's `wide.tpl` is the
-            // theme's `wide`; one the theme does not have (any more) shows as the default.
-            let template = stored
-                .and_then(|value| self.template_named(&value))
-                .map_or_else(|| DEFAULT_TEMPLATE.0.to_owned(), |t| t.name.clone());
+            // theme's `wide`. One the theme does not have (any more) is shown as stored, so the
+            // form lists it marked "(not in list)" and a save keeps it (Task A2).
+            let template =
+                match stored.filter(|value| !value.is_empty() && value != DEFAULT_TEMPLATE.0) {
+                    None => DEFAULT_TEMPLATE.0.to_owned(),
+                    Some(value) => self
+                        .template_named(&value)
+                        .map_or(value, |t| t.name.clone()),
+                };
             row.insert(TEMPLATE.into(), Value::from(template));
         }
         if self.thumbnail {
@@ -2005,6 +2000,20 @@ impl PostTypeData {
         if field == PARENT && self.has_parent() {
             // `page_attributes_meta_box`'s `wp_dropdown_pages` lists published posts only.
             return published_posts_of(db, &self.post_type).await;
+        }
+        if field == TEMPLATE && !self.templates.is_empty() {
+            // `page_template_dropdown`: the default, then the theme's templates. They do not
+            // depend on the record, so `options_for_record` gives the same list.
+            return Ok(std::iter::once((
+                DEFAULT_TEMPLATE.0.to_owned(),
+                DEFAULT_TEMPLATE.1.to_owned(),
+            ))
+            .chain(
+                self.templates
+                    .iter()
+                    .map(|t| (t.name.clone(), t.title.clone())),
+            )
+            .collect());
         }
         if let Some(taxonomy) = self.taxonomies.iter().find(|t| t.field == field) {
             if taxonomy.taxonomy.hierarchical {

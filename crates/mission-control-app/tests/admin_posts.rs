@@ -1496,13 +1496,51 @@ async fn pages(client: &Client, db: &Database) {
     assert_eq!(response.status(), Status::Forbidden);
     assert_eq!(find(db, parent).await.unwrap().status, PostStatus::Publish);
 
-    // A stored template the theme no longer has shows as the default, and the next save
-    // stores none, as `wp_insert_post` resets it.
+    // Task A2: a stored template the theme no longer has stays in the list, marked "(not in
+    // list)", as WordPress's include_selected does, and a save that sends it back keeps it.
     set_post_meta(db, id, "_wp_page_template", &json!("templates/gone"))
         .await
         .unwrap();
     let (_, edit) = get(client, &format!("/mc-admin/page/{id}/edit")).await;
-    assert!(edit.contains("value=\"default\" selected"), "{edit}");
+    assert!(edit.contains("value=\"templates/gone\" selected"), "{edit}");
+    assert!(edit.contains("(not in list)"), "{edit}");
+    save(
+        client,
+        "page",
+        id,
+        &[
+            ("title", "Team!"),
+            ("status", "publish"),
+            ("template", "templates/gone"),
+        ],
+    )
+    .await;
+    assert_eq!(find(db, id).await.unwrap().title, "Team!");
+    assert_eq!(
+        get_post_meta(db, id, "_wp_page_template").await.unwrap(),
+        Some(json!("templates/gone"))
+    );
+    // A different value the theme does not list is refused, and nothing is saved.
+    let csrf = token(client).await;
+    let response = post(
+        client,
+        &format!("/mc-admin/page/{id}"),
+        &[
+            ("_token", &csrf),
+            ("title", "Refused"),
+            ("status", "publish"),
+            ("template", "templates/other"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), Status::UnprocessableEntity);
+    let body = response.into_string().await.unwrap_or_default();
+    assert!(body.contains("Choose one of the options."), "{body}");
+    assert_eq!(find(db, id).await.unwrap().title, "Team!");
+    assert_eq!(
+        get_post_meta(db, id, "_wp_page_template").await.unwrap(),
+        Some(json!("templates/gone"))
+    );
 }
 
 /// Task A1: authors and contributors on the post screens, through Ignite's policy and the
