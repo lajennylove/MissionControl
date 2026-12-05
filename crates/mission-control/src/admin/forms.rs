@@ -44,7 +44,7 @@ use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use mission_control_core::admin::{CATEGORY_SCREEN, SeoScreen, SettingsScreen};
+use mission_control_core::admin::{CATEGORY_SCREEN, SeoScreen, SettingsScreen, field_attributes};
 use mission_control_core::content::{Post, PostStatus, Taxonomy, Term, is_email};
 use mission_control_core::types::PostTypeResources;
 use orbit_orm::{Database, Error, Model};
@@ -200,7 +200,10 @@ impl Fairing for FormViews {
                 .map(|screen| screen.title())
                 .or_else(|| SeoScreen::from_slug(slug).map(SeoScreen::title)),
         ) {
-            let html = with_screen_title(&html, title, *id);
+            let mut html = with_screen_title(&html, title, *id);
+            if let Some(screen) = SettingsScreen::from_slug(slug) {
+                html = with_field_constraints(&html, screen);
+            }
             response.set_sized_body(html.len(), Cursor::new(html));
             return;
         }
@@ -270,6 +273,51 @@ impl Fairing for FormViews {
         });
         response.set_sized_body(html.len(), Cursor::new(html));
     }
+}
+
+/// `html`, a settings screen's form, with the HTML constraints of its fields (see
+/// `field_attributes`). The browser checks them before the form is sent; the server checks the
+/// same values (`field_refusals`) and refuses what gets through.
+fn with_field_constraints(html: &str, screen: SettingsScreen) -> String {
+    let mut html = html.to_owned();
+    for (field, attrs) in field_attributes(screen) {
+        html = add_attributes(&html, &field, &attrs);
+    }
+    html
+}
+
+/// `html`, with `attrs` added to the `<input>` and `<select>` tags named `field`, before each
+/// tag's `>`. A hidden input is left alone.
+fn add_attributes(html: &str, field: &str, attrs: &str) -> String {
+    let marker = format!("name=\"{field}\"");
+    let mut inserts = Vec::new();
+    let mut from = 0;
+    while let Some(found) = html[from..].find(&marker) {
+        let at = from + found;
+        from = at + marker.len();
+        let Some(open) = html[..at].rfind('<') else {
+            continue;
+        };
+        let Some(close) = html[at..].find('>').map(|i| at + i) else {
+            continue;
+        };
+        let tag = &html[open..close];
+        if (!tag.starts_with("<input") && !tag.starts_with("<select"))
+            || tag.contains("type=\"hidden\"")
+        {
+            continue;
+        }
+        inserts.push(close);
+    }
+    let mut out = String::with_capacity(html.len() + inserts.len() * attrs.len());
+    let mut last = 0;
+    for close in inserts {
+        out.push_str(&html[last..close]);
+        out.push_str(attrs);
+        last = close;
+    }
+    out.push_str(&html[last..]);
+    out
 }
 
 /// `html`, a settings screen's form, with its own name as its heading and title: Ignite's

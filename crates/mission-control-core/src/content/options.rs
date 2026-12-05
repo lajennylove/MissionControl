@@ -23,6 +23,10 @@ use super::kses_data;
 use super::permalink::PermalinkStructure;
 use crate::rest::params::as_integer;
 
+/// WordPress's message for a timezone name that is no timezone.
+pub const TIMEZONE_INVALID: &str =
+    "The timezone you have entered is not valid. Please select a valid timezone.";
+
 /// Why [`sanitize_option`] refused a value: the option and WordPress's message for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionError {
@@ -142,9 +146,7 @@ pub fn sanitize_option(option: &str, value: Value) -> Result<Value, OptionError>
         "timezone_string" => {
             let zone = text()?;
             if !zone.is_empty() && !is_timezone(&zone) {
-                return Err(refuse(
-                    "The timezone you have entered is not valid. Please select a valid timezone.",
-                ));
+                return Err(refuse(TIMEZONE_INVALID));
             }
             Value::String(zone)
         }

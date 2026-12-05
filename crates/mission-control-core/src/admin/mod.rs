@@ -56,9 +56,10 @@ pub use seo::{
     SEO_RECORD, SeoScreen, SeoServices, authorize_seo_screen, register_seo_resources, seo_resource,
 };
 pub use settings::{
-    SETTINGS_RECORD, SettingsData, SettingsErrors, SettingsScreen, SettingsServices,
-    apply_media_sizes, authorize_settings_screen, read_settings, register_settings_resources,
-    save_settings, settings_choices, settings_fields, settings_resource, timezone_choices,
+    FIELD_MAX_LENGTH, SETTINGS_RECORD, SettingsData, SettingsErrors, SettingsScreen,
+    SettingsServices, apply_media_sizes, authorize_settings_screen, field_attributes,
+    field_refusals, number_minimum, read_settings, register_settings_resources, save_settings,
+    settings_choices, settings_fields, settings_resource, timezone_choices,
 };
 pub use terms::{
     CATEGORY_SCREEN, POST_TAG_SCREEN, TERM_SCREENS, TaxonomyScreens, TermsData, TermsPolicy,
