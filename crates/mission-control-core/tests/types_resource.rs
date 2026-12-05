@@ -1393,10 +1393,11 @@ async fn ignite_roles_are_read_as_wordpress_roles() {
     assert_eq!(assignment.roles, ["not-a-wordpress-role", ADMINISTRATOR]);
     let caps = assignment.user_caps(ann);
     assert!(has_cap(&caps, "manage_options"));
-    let nobody = add_user(db, "nobody").await;
+    // Not "nobody": the shared test database keeps this row, and the app tests probe that login.
+    let roleless = add_user(db, "roleless-user").await;
     assert!(
         IgniteUserRoles
-            .roles(db, nobody)
+            .roles(db, roleless)
             .await
             .unwrap()
             .roles
