@@ -1421,13 +1421,9 @@ async fn the_page_template_select_saves_as_wordpress_does() {
     let names = field_names(&resource);
     let parent_at = names.iter().position(|n| *n == "parent").unwrap();
     assert_eq!(names[parent_at + 1], "template");
-    assert_eq!(
-        field(&resource, "template").kind,
-        FieldKindDef::Select(vec![
-            ("default".to_owned(), "Default template".to_owned()),
-            ("templates/wide".to_owned(), "Full width".to_owned()),
-        ])
-    );
+    // A2: the choices come from the theme through the lookup's options, so a stored template the
+    // theme no longer has stays visible and savable (WordPress's include_selected).
+    assert_eq!(field(&resource, "template").kind, FieldKindDef::Lookup);
     // Only pages get it, and only when the theme has templates (WordPress's Page Attributes box).
     let posts = post_type_resource_with_templates(&post, &Registry::default(), &templates);
     assert!(!field_names(&posts).contains(&"template"));
@@ -1480,7 +1476,7 @@ async fn the_page_template_select_saves_as_wordpress_does() {
             .unwrap(),
         None
     );
-    // A stored template the theme no longer has reads as the default.
+    // A stored template the theme no longer has is shown as stored (A2: "(not in list)").
     mission_control_core::content::set_post_meta(
         db,
         draft.id,
@@ -1490,7 +1486,7 @@ async fn the_page_template_select_saves_as_wordpress_does() {
     .await
     .unwrap();
     let row = resource.data.find(db, draft.id).await.unwrap().unwrap();
-    assert_eq!(row["template"], "default");
+    assert_eq!(row["template"], "templates/gone");
 }
 
 /// A template stored with WordPress's file name (`templates/wide.tpl`, as an import brings it)
