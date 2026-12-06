@@ -12,7 +12,10 @@
 //!   left: `POST /mc-admin/admin-ajax?action=heartbeat` (the action also in the body, as
 //!   WordPress sends it; other actions forward) answers
 //!   `{"wp-refresh-post-lock": {"new_lock": ...}}`, or `{"lock_error": {"name", "text"}}` when
-//!   someone took over; `action=wp-remove-post-lock` releases the user's lock.
+//!   someone took over; `action=wp-remove-post-lock` releases the lock the form holds
+//!   (`active_post_lock`, answering 1, or 0 when it is not the stored lock).
+//! - A save of the form while another user holds a fresh lock is refused (409) and changes
+//!   nothing; the user takes over first. WordPress refuses it only in the browser.
 //!
 //! The lock is set only for a user Ignite will let edit the post (`edit_post`, Task A1); for
 //! anyone else the request goes on to Ignite, which refuses it.
@@ -180,34 +183,59 @@ impl<'r> FromRequest<'r> for LockedBy {
     }
 }
 
-/// A save of a post's edit form (`POST /<post type>/<id>`): the post is locked for the user,
-/// as WordPress's `edit_post` calls `wp_set_post_lock`, and the request forwards to Ignite's
-/// save. It never answers itself.
-struct LockOnSave;
+/// A save of a post's edit form (`POST /<post type>/<id>`) while another user holds a fresh
+/// lock on the post: their name. The save is refused, so a form left open after a take-over
+/// cannot overwrite the new editor's work, in the words of WordPress's Quick Edit refusal
+/// (`wp_ajax_inline_save`); WordPress's full edit form blocks it in the browser only. When the post is free, or the lock is the user's own, the post is locked for
+/// the user, as WordPress's `edit_post` calls `wp_set_post_lock`, and the request forwards to
+/// Ignite's save.
+struct LockedSave {
+    name: String,
+}
 
 #[rocket::async_trait]
-impl<'r> FromRequest<'r> for LockOnSave {
+impl<'r> FromRequest<'r> for LockedSave {
     type Error = ();
 
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
-        if let (Some(slug), Some(id), Outcome::Success(user), Outcome::Success(app)) = (
+        let (Some(slug), Some(id), Outcome::Success(user), Outcome::Success(app)) = (
             request.routed_segment(0),
             request.routed_segment(1),
             request.guard::<AdminUser>().await,
             request.guard::<App>().await,
-        ) && let Some(post) = editable(&app, &user, slug, id).await
-            && let Err(e) = set_post_lock(&post.db, post.post_id, post.user_id).await
-        {
+        ) else {
+            return Outcome::Forward(Status::NotFound);
+        };
+        let Some(post) = editable(&app, &user, slug, id).await else {
+            return Outcome::Forward(Status::NotFound);
+        };
+        match check_post_lock(&post.db, post.post_id, post.user_id).await {
+            Ok(Some((_, name))) => return Outcome::Success(Self { name }),
+            Ok(None) => {}
+            Err(e) => log::error!("Could not read the lock of post {}: {e}", post.post_id),
+        }
+        if let Err(e) = set_post_lock(&post.db, post.post_id, post.user_id).await {
             log::error!("Could not lock post {}: {e}", post.post_id);
         }
         Outcome::Forward(Status::NotFound)
     }
 }
 
-/// Locks the post on a save of its form, then forwards to Ignite's save ([`LockOnSave`]).
+/// Refuses the save of a post another user is editing (409, [`LockedSave`]); any other save
+/// locks the post and forwards to Ignite's.
 #[rocket::post("/<_>/<_>")]
-fn lock_on_save(_lock: LockOnSave) -> Status {
-    Status::NotFound
+fn lock_on_save(locked: LockedSave) -> (Status, RawHtml<String>) {
+    (
+        Status::Conflict,
+        error_page(
+            "This content is currently locked.",
+            None,
+            &format!(
+                "Saving is disabled: {} is currently editing this post.",
+                escape(&locked.name)
+            ),
+        ),
+    )
 }
 
 /// The edit form of a post another user is editing: WordPress's post lock dialog, as a page.
@@ -363,15 +391,14 @@ async fn admin_ajax_post(
         (Status::InternalServerError, RawJson("0".to_owned()))
     };
     if action == "wp-remove-post-lock" {
-        release_post_lock(
-            db,
-            post.post_id,
-            post.user_id,
-            form.active_post_lock.as_deref(),
-        )
-        .await
-        .map_err(failed)?;
-        return Ok(RawJson("1".to_owned()));
+        // WordPress answers 0 without the lock the form holds (`active_post_lock`).
+        let Some(active) = form.active_post_lock.as_deref() else {
+            return Ok(RawJson("0".to_owned()));
+        };
+        let released = release_post_lock(db, post.post_id, post.user_id, active)
+            .await
+            .map_err(failed)?;
+        return Ok(RawJson(if released { "1" } else { "0" }.to_owned()));
     }
     let lock = refresh_post_lock(db, post.post_id, post.user_id)
         .await

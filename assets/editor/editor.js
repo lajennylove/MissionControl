@@ -747,9 +747,13 @@
 
   /*
    * Post locks (Task A6), as WordPress's heartbeat (`wp-refresh-post-lock`) and `post.js` keep
-   * them: while a post's edit form is open its lock is renewed every 60 seconds (a lock lasts
-   * 150); when someone else takes over, a notice says so and the form's save is disabled; when
-   * the form is left, the lock is released (`wp-remove-post-lock`).
+   * them: while a post's edit form is open its lock is renewed every 60 seconds, WordPress's
+   * heartbeat interval (a lock lasts 150); when someone else takes over, a notice says so and the
+   * form's save is disabled; when the form is left, the lock this form holds is released
+   * (`wp-remove-post-lock` with `active_post_lock`). The first beat runs when the form opens, so
+   * the form knows its lock (WordPress prints it in the page as `#active_post_lock`): a release
+   * from a page left earlier, arriving after this one opened, names that page's lock and leaves
+   * this one alone.
    */
   var LOCK_INTERVAL = 60000;
 
@@ -784,7 +788,7 @@
     var activeLock = '';
     var locked = false;
     var saving = false;
-    var timer = window.setInterval(function () {
+    var beat = function () {
       fetch(url('heartbeat'), {
         method: 'POST',
         credentials: 'same-origin',
@@ -803,7 +807,9 @@
           showTakenOver(form, lock.lock_error.text);
         }
       }).catch(function () {});
-    }, LOCK_INTERVAL);
+    };
+    var timer = window.setInterval(beat, LOCK_INTERVAL);
+    beat();
     form.addEventListener('submit', function (event) {
       if (locked) {
         // Someone took over: this form is no longer saved (WordPress's dialog blocks it).
@@ -814,7 +820,7 @@
       saving = true;
     });
     window.addEventListener('pagehide', function () {
-      if (!locked && !saving && navigator.sendBeacon) {
+      if (!locked && !saving && activeLock && navigator.sendBeacon) {
         navigator.sendBeacon(url('wp-remove-post-lock'), fields('wp-remove-post-lock'));
       }
     });
