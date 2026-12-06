@@ -42,25 +42,48 @@ async fn meta(db: &Database, post_id: i64, key: &str) -> Result<Option<String>, 
     }
 }
 
+/// A lock's text, `"<timestamp>:<user id>"`, as `(timestamp, user id)`; a lock that names no
+/// user is `last_editor`'s (`_edit_last`), as `wp_check_post_lock` reads it. `None` when the
+/// text is not a lock (empty, or a part that is not a number).
+#[must_use]
+pub fn parse_lock(lock: &str, last_editor: Option<i64>) -> Option<(i64, i64)> {
+    let mut parts = lock.splitn(2, ':');
+    let time = parts.next()?.trim().parse::<i64>().ok()?;
+    let user = match parts.next() {
+        Some(user) => user.trim().parse::<i64>().ok()?,
+        None => last_editor?,
+    };
+    Some((time, user))
+}
+
+/// Who holds the lock `lock` against `user_id` at `now` (seconds since the epoch): the other
+/// user's id when the lock is younger than [`LOCK_WINDOW`], as `wp_check_post_lock` decides.
+/// The user's own lock, an older lock, and a lock that cannot be read are free.
+#[must_use]
+pub fn lock_holder(lock: &str, last_editor: Option<i64>, user_id: i64, now: i64) -> Option<i64> {
+    fresh_holder(parse_lock(lock, last_editor)?, user_id, now)
+}
+
+/// The holder of the lock `(time, holder)` when it is someone other than `user_id` and the lock
+/// is younger than [`LOCK_WINDOW`] at `now`.
+fn fresh_holder((time, holder): (i64, i64), user_id: i64, now: i64) -> Option<i64> {
+    (holder > 0 && holder != user_id && time > now - LOCK_WINDOW).then_some(holder)
+}
+
 /// The lock of post `post_id` as stored: `(timestamp, user id)`, the user from `_edit_last`
 /// when the lock names none, as `wp_check_post_lock` reads it.
 async fn stored_lock(db: &Database, post_id: i64) -> Result<Option<(i64, i64)>, Error> {
     let Some(lock) = meta(db, post_id, EDIT_LOCK).await? else {
         return Ok(None);
     };
-    let mut parts = lock.splitn(2, ':');
-    let time = parts
-        .next()
-        .and_then(|t| t.trim().parse::<i64>().ok())
-        .unwrap_or(0);
-    let user = match parts.next() {
-        Some(user) => user.trim().parse::<i64>().unwrap_or(0),
-        None => meta(db, post_id, EDIT_LAST)
+    let last_editor = if lock.contains(':') {
+        None
+    } else {
+        meta(db, post_id, EDIT_LAST)
             .await?
             .and_then(|u| u.trim().parse().ok())
-            .unwrap_or(0),
     };
-    Ok(Some((time, user)))
+    Ok(parse_lock(&lock, last_editor))
 }
 
 /// The user who holds the lock of post `post_id`, when it is someone other than `user_id`
@@ -74,12 +97,12 @@ pub async fn check_post_lock(
     post_id: i64,
     user_id: i64,
 ) -> Result<Option<(i64, String)>, Error> {
-    let Some((time, holder)) = stored_lock(db, post_id).await? else {
+    let Some(holder) = stored_lock(db, post_id)
+        .await?
+        .and_then(|lock| fresh_holder(lock, user_id, now()))
+    else {
         return Ok(None);
     };
-    if holder == user_id || time <= now() - LOCK_WINDOW {
-        return Ok(None);
-    }
     // A lock held by a user who no longer exists is free.
     let name: Option<(String,)> = raw::fetch_optional(
         db,
@@ -108,9 +131,9 @@ pub async fn set_post_lock(db: &Database, post_id: i64, user_id: i64) -> Result<
 
 /// Releases `user_id`'s lock on post `post_id`, as `wp_ajax_wp_remove_post_lock` does when the
 /// editor is left: the lock is kept, dated so it ends in 5 seconds. Only the lock the leaving
-/// form holds is released (`active`, the `"<timestamp>:<user id>"` it last set; any lock of the
-/// user when `None`), so another tab of the same user keeps its lock. Returns whether a lock was
-/// released.
+/// form holds is released (`active`, the `"<timestamp>:<user id>"` it last set, which WordPress
+/// also requires), so another tab of the same user, or the same form opened again before the
+/// old page's release arrives, keeps its lock. Returns whether a lock was released.
 ///
 /// # Errors
 ///
@@ -119,12 +142,12 @@ pub async fn release_post_lock(
     db: &Database,
     post_id: i64,
     user_id: i64,
-    active: Option<&str>,
+    active: &str,
 ) -> Result<bool, Error> {
     let Some((time, holder)) = stored_lock(db, post_id).await? else {
         return Ok(false);
     };
-    if holder != user_id || active.is_some_and(|active| active != format!("{time}:{holder}")) {
+    if holder != user_id || active.trim() != format!("{time}:{holder}") {
         return Ok(false);
     }
     let lock = format!("{}:{user_id}", now() - LOCK_WINDOW + 5);
@@ -153,5 +176,58 @@ pub async fn refresh_post_lock(db: &Database, post_id: i64, user_id: i64) -> Res
             }
         })),
         None => Ok(json!({ "new_lock": set_post_lock(db, post_id, user_id).await? })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOCK_WINDOW, lock_holder, parse_lock};
+
+    const NOW: i64 = 1_000_000;
+
+    #[test]
+    fn a_lock_is_a_timestamp_and_a_user() {
+        assert_eq!(parse_lock("999990:7", None), Some((999_990, 7)));
+        assert_eq!(parse_lock(" 999990 : 7 ", None), Some((999_990, 7)));
+    }
+
+    #[test]
+    fn a_lock_without_a_user_reads_the_last_editor() {
+        assert_eq!(parse_lock("999990", Some(4)), Some((999_990, 4)));
+        assert_eq!(parse_lock("999990", None), None);
+    }
+
+    #[test]
+    fn an_empty_or_malformed_lock_is_free() {
+        for lock in [
+            "", ":", "abc", "abc:7", "999990:", "999990:x", "999990:0", ":7",
+        ] {
+            assert_eq!(lock_holder(lock, Some(4), 3, NOW), None, "{lock:?}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_lock_of_another_user_is_a_conflict() {
+        assert_eq!(
+            lock_holder(&format!("{}:7", NOW - 10), None, 3, NOW),
+            Some(7)
+        );
+        let last_second = NOW - LOCK_WINDOW + 1;
+        assert_eq!(
+            lock_holder(&format!("{last_second}:7"), None, 3, NOW),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn a_lock_older_than_150_seconds_is_free() {
+        assert_eq!(LOCK_WINDOW, 150);
+        assert_eq!(lock_holder(&format!("{}:7", NOW - 150), None, 3, NOW), None);
+        assert_eq!(lock_holder(&format!("{}:7", NOW - 600), None, 3, NOW), None);
+    }
+
+    #[test]
+    fn the_current_users_own_lock_is_not_a_conflict() {
+        assert_eq!(lock_holder(&format!("{}:3", NOW - 10), None, 3, NOW), None);
     }
 }

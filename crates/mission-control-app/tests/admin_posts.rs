@@ -568,6 +568,53 @@ async fn post_locks(client: &Client, db: &Database) {
     let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
     let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
     assert!(lock.ends_with(&format!(":{first}")), "{lock}");
+    // Leaving the form releases the lock only when the request names the lock that form holds
+    // (`active_post_lock`, as WordPress requires): a stale tab's release, sent after the same
+    // form was opened again, leaves the new lock alone.
+    let release = |active: Option<String>| {
+        let id = id.to_string();
+        async move {
+            let csrf = token(client).await;
+            let mut fields = vec![
+                ("action", "wp-remove-post-lock".to_owned()),
+                ("post_type", "post".to_owned()),
+                ("post_id", id),
+                ("_token", csrf),
+            ];
+            if let Some(active) = active {
+                fields.push(("active_post_lock", active));
+            }
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let response = post(
+                client,
+                "/mc-admin/admin-ajax?action=wp-remove-post-lock",
+                &fields,
+            )
+            .await;
+            assert_eq!(response.status(), Status::Ok);
+            response.into_string().await.unwrap()
+        }
+    };
+    assert_eq!(release(None).await, "0");
+    assert_eq!(release(Some(format!("1:{first}"))).await, "0");
+    let kept = get_post_meta(db, id, "_edit_lock").await.unwrap();
+    assert_eq!(
+        kept.and_then(|v| v.as_str().map(str::to_owned)),
+        Some(lock.clone())
+    );
+    assert_eq!(release(Some(lock.clone())).await, "1");
+    let released = get_post_meta(db, id, "_edit_lock").await.unwrap();
+    let released = released
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap();
+    let time: i64 = released.split(':').next().unwrap().parse().unwrap();
+    assert!(time <= chrono::Utc::now().timestamp() - 140, "{released}");
+    // Opening the form again locks it again.
+    let (status, _) = get(client, &format!("/mc-admin/post/{id}/edit")).await;
+    assert_eq!(status, Status::Ok);
+    let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
+    let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
+    assert!(lock.ends_with(&format!(":{first}")), "{lock}");
     sign_out(client).await;
 
     // The second editor sees the lock and nothing else.
@@ -652,7 +699,42 @@ async fn post_locks(client: &Client, db: &Database) {
     assert_eq!(response.status(), Status::Ok);
     let (_, page) = get(client, &edit).await;
     assert!(page.contains("otto is currently editing"), "{page}");
-    // A save locks the post for the one who saves, as WordPress's `edit_post`.
+    // The heartbeat renews only its owner's lock: lena's beat left otto's lock alone.
+    let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
+    let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
+    assert!(lock.ends_with(&format!(":{second}")), "{lock}");
+    // The server refuses a save while someone else holds the lock, and changes nothing.
+    let csrf = token(client).await;
+    let response = post(
+        client,
+        &format!("/mc-admin/post/{id}"),
+        &[
+            ("_token", &csrf),
+            ("title", "Saved over otto"),
+            ("status", "draft"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), Status::Conflict);
+    let body = response.into_string().await.unwrap_or_default();
+    assert!(
+        body.contains("Saving is disabled: otto is currently editing this post."),
+        "{body}"
+    );
+    let stored = Post::query().find(db, id).await.unwrap().unwrap();
+    assert_eq!(stored.title, "Locked");
+    let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
+    let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
+    assert!(lock.ends_with(&format!(":{second}")), "{lock}");
+    // After a take-over, the save goes through and locks the post for the one who saves, as
+    // WordPress's `edit_post`.
+    let response = post(
+        client,
+        &format!("/mc-admin/post/{id}/lock"),
+        &[("_token", &csrf)],
+    )
+    .await;
+    assert_eq!(response.status(), Status::SeeOther);
     save(
         client,
         "post",
@@ -663,6 +745,21 @@ async fn post_locks(client: &Client, db: &Database) {
     let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
     let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
     assert!(lock.ends_with(&format!(":{first}")), "{lock}");
+    sign_out(client).await;
+
+    // A lock older than 150 seconds is free: otto opens the form without the notice, and the
+    // lock is his.
+    let stale = format!("{}:{first}", chrono::Utc::now().timestamp() - 151);
+    set_post_meta(db, id, "_edit_lock", &json!(stale))
+        .await
+        .unwrap();
+    sign_in(client, &second_email).await;
+    let (status, page) = get(client, &edit).await;
+    assert_eq!(status, Status::Ok);
+    assert!(!page.contains("currently editing"), "{page}");
+    let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
+    let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
+    assert!(lock.ends_with(&format!(":{second}")), "{lock}");
     // A heartbeat with a wrong token is refused.
     let response = post(
         client,
