@@ -822,6 +822,26 @@ fn the_editor_script_does_what_wordpress_s_post_js_does() {
     );
 }
 
+/// OK on the Permalink editor works as WordPress's `post.js` does: it puts the new link on the
+/// line and the slug in the form's field, and the post saves the slug on Update or Publish.
+/// Nothing is saved on OK, so the line must not say "Permalink saved".
+#[test]
+fn ok_on_the_permalink_editor_does_not_claim_the_slug_is_saved() {
+    let script = repository_file("assets/editor/post-tools.js");
+    assert!(!script.contains("Permalink saved"), "{script}");
+    // The success path clears the live region rather than announcing a save.
+    let success = script
+        .find("var slug = made ? made.textContent : wanted;")
+        .unwrap_or_else(|| panic!("the OK success path sets the slug: {script}"));
+    let rest = &script[success..];
+    let end = rest
+        .find("focusEdit();")
+        .unwrap_or_else(|| panic!("the OK success path ends with focusEdit: {script}"));
+    let block = &rest[..end];
+    assert!(block.contains("realSlug.value = slug;"), "{block}");
+    assert!(block.contains("live.textContent = '';"), "{block}");
+}
+
 #[test]
 fn an_image_field_gets_the_media_picker_with_a_preview() {
     let script = repository_file("assets/editor/featured.js");

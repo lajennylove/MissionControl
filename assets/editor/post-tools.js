@@ -440,7 +440,8 @@
           realSlug.value = slug;
           changed(realSlug);
         }
-        live.textContent = 'Permalink saved';
+        // As WordPress: OK only changes the line and the slug field; the post saves the slug.
+        live.textContent = '';
         focusEdit();
       }).catch(function (error) {
         save.disabled = false;
