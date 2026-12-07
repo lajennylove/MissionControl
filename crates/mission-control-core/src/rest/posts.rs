@@ -40,8 +40,11 @@
 //!   header that is not an HTTP date is ignored (RFC 9110, section 13.1.4), so that update also
 //!   proceeds unconditionally.
 //!
-//! Left out, for now: comments (`comment_status` and `ping_status` read `closed` and writes are
-//! checked but not stored; no `replies` link), post formats (`format` reads `standard`; writes
+//! `comment_status` and `ping_status` are the post's stored statuses (Task A9); a new post
+//! without them takes the Discussion screen's defaults, as `wp_insert_post` does
+//! (`get_default_comment_status`).
+//!
+//! Left out, for now: comments (no `replies` link), post formats (`format` reads `standard`; writes
 //! are checked, not stored), the `Allow`
 //! header, `before`/`after` and the other date filters, `search_columns`, `tax_relation`,
 //! embedding featured media (`mc:featuredmedia` is linked, not embedded), autosaves and revisions
@@ -114,8 +117,10 @@ pub struct Supports {
     pub excerpt: bool,
     /// `thumbnail`: the featured image.
     pub thumbnail: bool,
-    /// `comments`.
+    /// `comments`: `comment_status` and `ping_status`.
     pub comments: bool,
+    /// `trackbacks`: a new post's `ping_status` default (`get_default_comment_status`).
+    pub trackbacks: bool,
     /// `revisions`.
     pub revisions: bool,
     /// `page-attributes`: the template, and for a hierarchical type the parent and order.
@@ -135,6 +140,7 @@ impl Supports {
         excerpt: true,
         thumbnail: true,
         comments: true,
+        trackbacks: true,
         revisions: true,
         page_attributes: true,
         post_formats: true,
@@ -215,6 +221,7 @@ impl PostType {
                 excerpt: false,
                 thumbnail: false,
                 comments: true,
+                trackbacks: false,
                 revisions: false,
                 page_attributes: false,
                 post_formats: false,

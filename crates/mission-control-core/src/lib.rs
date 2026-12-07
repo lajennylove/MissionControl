@@ -5,6 +5,7 @@
 pub mod admin;
 mod api_base64;
 pub mod bundle;
+pub mod comments;
 pub mod config;
 pub mod content;
 pub mod dns;

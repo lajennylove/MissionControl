@@ -2312,3 +2312,79 @@ async fn a_post_without_a_matching_group_has_an_empty_acf_object() {
     assert_eq!(status, Status::Ok, "{json}");
     assert_eq!(json["acf"], json!({}));
 }
+
+/// Task A9: `comment_status` and `ping_status` are stored. A post created without them takes the
+/// Discussion screen's defaults (`wp_insert_post`'s `get_default_comment_status`), a page's
+/// comments start closed, and a write changes them.
+#[rocket::async_test]
+async fn discussion_statuses_default_from_the_options_and_are_stored() {
+    let site = site().await;
+    set_option(site.db(), "default_comment_status", &json!("open"))
+        .await
+        .unwrap();
+    set_option(site.db(), "default_ping_status", &json!("closed"))
+        .await
+        .unwrap();
+    let (status, json) = body(
+        site.post(
+            "/mc-json/mc/v2/posts",
+            Some("editor"),
+            json!({"title": "Defaults"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, Status::Created, "{json}");
+    assert_eq!(json["comment_status"], json!("open"));
+    assert_eq!(json["ping_status"], json!("closed"));
+    let id = json["id"].as_i64().unwrap();
+
+    let (status, json) = body(
+        site.send(
+            "PUT",
+            &format!("/mc-json/mc/v2/posts/{id}"),
+            Some("editor"),
+            Some(json!({"comment_status": "closed", "ping_status": "open"})),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{json}");
+    assert_eq!(json["comment_status"], json!("closed"));
+    assert_eq!(json["ping_status"], json!("open"));
+    let (_, json) = body(
+        site.get(
+            &format!("/mc-json/mc/v2/posts/{id}?context=edit"),
+            Some("editor"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(json["comment_status"], json!("closed"));
+
+    // A page: comments closed whatever the default, as WordPress gives pages.
+    let (status, json) = body(
+        site.post(
+            "/mc-json/mc/v2/pages",
+            Some("editor"),
+            json!({"title": "A page"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, Status::Created, "{json}");
+    assert_eq!(json["comment_status"], json!("closed"));
+
+    // Given on create, the value wins over the default.
+    let (_, json) = body(
+        site.post(
+            "/mc-json/mc/v2/posts",
+            Some("editor"),
+            json!({"title": "Given", "comment_status": "closed"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(json["comment_status"], json!("closed"));
+}

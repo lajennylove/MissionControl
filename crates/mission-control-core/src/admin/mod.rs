@@ -9,6 +9,7 @@
 
 use ignite_core::{RedirectAfter, ResourceAction, RuntimeResource};
 
+pub mod admin_email;
 pub mod appearance;
 pub mod dashboard;
 pub mod location_fields;
@@ -59,7 +60,7 @@ pub use settings::{
     FIELD_MAX_LENGTH, SETTINGS_RECORD, SettingsData, SettingsErrors, SettingsScreen,
     SettingsServices, apply_media_sizes, authorize_settings_screen, field_attributes,
     field_refusals, number_minimum, read_settings, register_settings_resources, save_settings,
-    settings_choices, settings_fields, settings_resource, timezone_choices,
+    save_settings_as, settings_choices, settings_fields, settings_resource, timezone_choices,
 };
 pub use terms::{
     CATEGORY_SCREEN, POST_TAG_SCREEN, TERM_SCREENS, TaxonomyScreens, TermsData, TermsPolicy,

@@ -45,8 +45,11 @@
 //!   `crate::front`). The feed options (`posts_per_rss`, `rss_use_excerpt`) are stored with no
 //!   effect yet: Mission Control has no feeds (Task A9).
 //! - Discussion: "Allow link notifications" and "Allow people to submit comments" store `open`
-//!   or `closed`. The Discussion options are stored with no effect yet: Mission Control has no
-//!   comments, pingbacks or avatars (Task A9).
+//!   or `closed`, the defaults a new post's Discussion box starts with
+//!   ([`crate::content::get_default_comment_status`], Task A9). "Email me whenever" decides the
+//!   comment notices ([`crate::comments`]), which the comments feature (phase 2) sends; the
+//!   other Discussion options wait for it (Mission Control has no comments, pingbacks or
+//!   avatars yet).
 //! - Media: the sizes are stored and the image size registry ([`ImageSizes`]) takes them at
 //!   once, so the next upload is resized to them ([`apply_media_sizes`] does the same at start).
 //! - Permalinks (`options-permalink`): one of WordPress's common structures, or a custom one,
@@ -63,8 +66,11 @@
 //! front page shows the pages, but no "Add New Page" link; Discussion's avatar previews (the
 //! option values are offered as text); Media's "Organize my uploads into month- and year-based
 //! folders" (uploads are always in `YYYY/MM`); Permalinks' optional bases for custom post types;
-//! Privacy's "Create a new Privacy Policy page". The new admin email is stored at once: WordPress
-//! mails a confirmation link first (`new_admin_email`), and Mission Control sends no mail yet.
+//! Privacy's "Create a new Privacy Policy page".
+//!
+//! General's Administration Email Address is not stored at once: as WordPress, a new address is
+//! kept in `new_admin_email` and mailed a confirmation link, and becomes `admin_email` once the
+//! link is followed ([`super::admin_email`], Task A9).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -83,7 +89,7 @@ use crate::content::{
     set_option, utc_offset,
 };
 use crate::front::MAX_POSTS_PER_PAGE;
-use crate::hooks::Owner;
+use crate::hooks::{Hooks, Owner};
 use crate::media::ImageSizes;
 use crate::rest::KsesLimiter;
 use crate::types::MAX_OPTIONS;
@@ -568,14 +574,28 @@ pub fn settings_fields(screen: SettingsScreen) -> Vec<FieldDef> {
 }
 
 /// What the settings screens use from the app: the image size registry the Media screen
-/// updates, and the limiter `sanitize_option`'s kses work runs under, as the REST API's does.
-/// Without a limiter it runs on a blocking thread of its own.
-#[derive(Debug, Clone, Default)]
+/// updates, the limiter `sanitize_option`'s kses work runs under, as the REST API's does, and
+/// the hooks the mail transport is on, for the General screen's admin email confirmation.
+/// Without a limiter the kses work runs on a blocking thread of its own; without hooks the
+/// confirmation is asked for but not mailed (logged).
+#[derive(Clone, Default)]
 pub struct SettingsServices {
     /// The image size registry.
     pub image_sizes: Option<Arc<ImageSizes>>,
     /// The app's kses limiter.
     pub kses: Option<KsesLimiter>,
+    /// The app's hooks, which [`crate::mail::mc_send_mail`] sends through.
+    pub hooks: Option<Arc<Hooks>>,
+}
+
+impl std::fmt::Debug for SettingsServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsServices")
+            .field("image_sizes", &self.image_sizes)
+            .field("kses", &self.kses)
+            .field("hooks", &self.hooks.is_some())
+            .finish()
+    }
 }
 
 /// The layout of `screen`'s form: two equal columns (the owner's rule for settings screens,
@@ -1375,6 +1395,25 @@ pub async fn save_settings(
     input: &Row,
     services: &SettingsServices,
 ) -> Result<SettingsErrors, Error> {
+    save_settings_as(db, screen, input, services, None).await
+}
+
+/// [`save_settings`] by the signed-in user `user_id`, whom the General screen's admin email
+/// confirmation names (WordPress's `###USERNAME###`). The General screen's
+/// `admin_email` is not written: it goes to
+/// [`request_admin_email_change`](super::admin_email::request_admin_email_change), as
+/// WordPress's `new_admin_email`.
+///
+/// # Errors
+///
+/// As [`save_settings`].
+pub async fn save_settings_as(
+    db: &Database,
+    screen: SettingsScreen,
+    input: &Row,
+    services: &SettingsServices,
+    user_id: Option<i64>,
+) -> Result<SettingsErrors, Error> {
     let writes = writes_of(screen, input);
     // `sanitize_option` runs `wp_kses_data` on the formats: on a blocking thread.
     let sanitize = move || {
@@ -1415,6 +1454,17 @@ pub async fn save_settings(
     }
     for (_, option, result) in sanitized {
         let Ok(mut value) = result else { continue };
+        if option == "admin_email" {
+            // WordPress's `new_admin_email`: confirmed from the new address first.
+            super::admin_email::request_admin_email_change(
+                db,
+                services.hooks.as_deref(),
+                value.as_str().unwrap_or_default(),
+                user_id,
+            )
+            .await?;
+            continue;
+        }
         if matches!(option, "posts_per_page" | "posts_per_rss") {
             value = json!(value.as_i64().unwrap_or(1).clamp(1, MAX_POSTS_PER_PAGE));
         }
@@ -1720,11 +1770,12 @@ impl SettingsData {
         db: &Database,
         id: i64,
         input: Row,
+        user_id: Option<i64>,
     ) -> Result<Result<Row, ValidationError>, Error> {
         if id != SETTINGS_RECORD {
             return Err(Error::NotFound { table: "options" });
         }
-        let errors = save_settings(db, self.screen, &input, &self.services).await?;
+        let errors = save_settings_as(db, self.screen, &input, &self.services, user_id).await?;
         if errors.is_empty() {
             return read_settings(db, self.screen).await.map(Ok);
         }
@@ -1789,7 +1840,7 @@ impl RuntimeData for SettingsData {
     /// The panel calls [`try_update_for`](RuntimeData::try_update_for), which shows them.
     fn update<'a>(&'a self, db: &'a Database, id: i64, input: Row) -> RuntimeFuture<'a, Row> {
         Box::pin(async move {
-            match self.save(db, id, input).await? {
+            match self.save(db, id, input, None).await? {
                 Ok(row) => Ok(row),
                 Err(refusal) => Err(refused_save(&refusal.to_string())),
             }
@@ -1809,11 +1860,11 @@ impl RuntimeData for SettingsData {
     fn try_update_for<'a>(
         &'a self,
         db: &'a Database,
-        _user: &'a ActingUser,
+        user: &'a ActingUser,
         id: i64,
         input: Row,
     ) -> RuntimeFuture<'a, Result<Row, ValidationError>> {
-        Box::pin(async move { self.save(db, id, input).await })
+        Box::pin(async move { self.save(db, id, input, Some(user.id())).await })
     }
 
     /// Refuses: a settings screen's record is never deleted.

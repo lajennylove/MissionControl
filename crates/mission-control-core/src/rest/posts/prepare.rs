@@ -72,6 +72,8 @@ pub(crate) struct Batch {
     registered: MetaValues,
     /// Each post's `acf` values, by post id; empty unless the request shows `acf`.
     acf: HashMap<i64, Map<String, Value>>,
+    /// Each post's discussion statuses, by post id; empty for a type without comments.
+    discussion: HashMap<i64, crate::content::Discussion>,
 }
 
 /// The JSON of `posts` for `options`, in order.
@@ -110,6 +112,11 @@ pub(crate) async fn items(
     }
     if with_links && ctl.post_type.supports.revisions {
         batch.revisions = revision_counts(db, &ids).await?;
+    }
+    if ctl.post_type.supports.comments {
+        batch.discussion = crate::content::post_discussions(db, &ids)
+            .await
+            .map_err(|e| database_error(&e))?;
     }
     let embedded = match (&options.embed, with_links) {
         (Some(embed), true) => Some(Embeds::load(ctl, site, posts, &batch, embed).await?),
@@ -302,9 +309,9 @@ fn full_item(
         put("menu_order", json!(post.menu_order));
     }
     if supports.comments {
-        // No comments yet: closed, whatever the type's default.
-        put("comment_status", json!("closed"));
-        put("ping_status", json!("closed"));
+        let discussion = batch.discussion.get(&post.id).cloned().unwrap_or_default();
+        put("comment_status", json!(discussion.comment_status));
+        put("ping_status", json!(discussion.ping_status));
     }
     if post_type.has_sticky() {
         put("sticky", json!(site.sticky.contains(&post.id)));
