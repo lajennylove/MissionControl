@@ -703,31 +703,30 @@ async fn post_locks(client: &Client, db: &Database) {
     let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
     let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
     assert!(lock.ends_with(&format!(":{second}")), "{lock}");
-    // The server refuses a save while someone else holds the lock, and changes nothing.
-    let csrf = token(client).await;
-    let response = post(
+    // The server does not refuse a save while someone else holds the lock: WordPress's
+    // `editpost` (wp-admin/post.php) calls `edit_post` without checking the lock, and only the
+    // lock dialog blocks the form, in the browser. The save goes through and, as `edit_post`
+    // calls `wp_set_post_lock`, locks the post for the one who saves.
+    save(
         client,
-        &format!("/mc-admin/post/{id}"),
-        &[
-            ("_token", &csrf),
-            ("title", "Saved over otto"),
-            ("status", "draft"),
-        ],
+        "post",
+        id,
+        &[("title", "Saved over otto"), ("status", "draft")],
     )
     .await;
-    assert_eq!(response.status(), Status::Conflict);
-    let body = response.into_string().await.unwrap_or_default();
-    assert!(
-        body.contains("Saving is disabled: otto is currently editing this post."),
-        "{body}"
-    );
     let stored = Post::query().find(db, id).await.unwrap().unwrap();
-    assert_eq!(stored.title, "Locked");
+    assert_eq!(stored.title, "Saved over otto");
     let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
     let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
-    assert!(lock.ends_with(&format!(":{second}")), "{lock}");
-    // After a take-over, the save goes through and locks the post for the one who saves, as
-    // WordPress's `edit_post`.
+    assert!(lock.ends_with(&format!(":{first}")), "{lock}");
+    sign_out(client).await;
+
+    // Take over hands the lock to the taker: otto sees lena's notice, takes over, and the lock
+    // is his.
+    sign_in(client, &second_email).await;
+    let (_, page) = get(client, &edit).await;
+    assert!(page.contains("lena is currently editing"), "{page}");
+    let csrf = token(client).await;
     let response = post(
         client,
         &format!("/mc-admin/post/{id}/lock"),
@@ -735,16 +734,9 @@ async fn post_locks(client: &Client, db: &Database) {
     )
     .await;
     assert_eq!(response.status(), Status::SeeOther);
-    save(
-        client,
-        "post",
-        id,
-        &[("title", "Locked"), ("status", "draft")],
-    )
-    .await;
     let lock = get_post_meta(db, id, "_edit_lock").await.unwrap();
     let lock = lock.and_then(|v| v.as_str().map(str::to_owned)).unwrap();
-    assert!(lock.ends_with(&format!(":{first}")), "{lock}");
+    assert!(lock.ends_with(&format!(":{second}")), "{lock}");
     sign_out(client).await;
 
     // A lock older than 150 seconds is free: otto opens the form without the notice, and the

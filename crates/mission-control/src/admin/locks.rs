@@ -14,8 +14,10 @@
 //!   `{"wp-refresh-post-lock": {"new_lock": ...}}`, or `{"lock_error": {"name", "text"}}` when
 //!   someone took over; `action=wp-remove-post-lock` releases the lock the form holds
 //!   (`active_post_lock`, answering 1, or 0 when it is not the stored lock).
-//! - A save of the form while another user holds a fresh lock is refused (409) and changes
-//!   nothing; the user takes over first. WordPress refuses it only in the browser.
+//! - A save of the form locks the post for the user, as `edit_post` does, and goes on to
+//!   Ignite's save. It is not refused while another user holds the lock: WordPress's `editpost`
+//!   does not check the lock; the lock dialog and the editor script block the form in the
+//!   browser.
 //!
 //! The lock is set only for a user Ignite will let edit the post (`edit_post`, Task A1); for
 //! anyone else the request goes on to Ignite, which refuses it.
@@ -183,59 +185,36 @@ impl<'r> FromRequest<'r> for LockedBy {
     }
 }
 
-/// A save of a post's edit form (`POST /<post type>/<id>`) while another user holds a fresh
-/// lock on the post: their name. The save is refused, so a form left open after a take-over
-/// cannot overwrite the new editor's work, in the words of WordPress's Quick Edit refusal
-/// (`wp_ajax_inline_save`); WordPress's full edit form blocks it in the browser only. When the post is free, or the lock is the user's own, the post is locked for
-/// the user, as WordPress's `edit_post` calls `wp_set_post_lock`, and the request forwards to
-/// Ignite's save.
-struct LockedSave {
-    name: String,
-}
+/// A save of a post's edit form (`POST /<post type>/<id>`): the post is locked for the user,
+/// as WordPress's `edit_post` calls `wp_set_post_lock`, and the request forwards to Ignite's
+/// save. It never answers itself, and it does not refuse a save while another user holds the
+/// lock: WordPress's `editpost` (`wp-admin/post.php`) does not check the lock either; only the
+/// lock dialog blocks the form, in the browser.
+struct LockOnSave;
 
 #[rocket::async_trait]
-impl<'r> FromRequest<'r> for LockedSave {
+impl<'r> FromRequest<'r> for LockOnSave {
     type Error = ();
 
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
-        let (Some(slug), Some(id), Outcome::Success(user), Outcome::Success(app)) = (
+        if let (Some(slug), Some(id), Outcome::Success(user), Outcome::Success(app)) = (
             request.routed_segment(0),
             request.routed_segment(1),
             request.guard::<AdminUser>().await,
             request.guard::<App>().await,
-        ) else {
-            return Outcome::Forward(Status::NotFound);
-        };
-        let Some(post) = editable(&app, &user, slug, id).await else {
-            return Outcome::Forward(Status::NotFound);
-        };
-        match check_post_lock(&post.db, post.post_id, post.user_id).await {
-            Ok(Some((_, name))) => return Outcome::Success(Self { name }),
-            Ok(None) => {}
-            Err(e) => log::error!("Could not read the lock of post {}: {e}", post.post_id),
-        }
-        if let Err(e) = set_post_lock(&post.db, post.post_id, post.user_id).await {
+        ) && let Some(post) = editable(&app, &user, slug, id).await
+            && let Err(e) = set_post_lock(&post.db, post.post_id, post.user_id).await
+        {
             log::error!("Could not lock post {}: {e}", post.post_id);
         }
         Outcome::Forward(Status::NotFound)
     }
 }
 
-/// Refuses the save of a post another user is editing (409, [`LockedSave`]); any other save
-/// locks the post and forwards to Ignite's.
+/// Locks the post on a save of its form, then forwards to Ignite's save ([`LockOnSave`]).
 #[rocket::post("/<_>/<_>")]
-fn lock_on_save(locked: LockedSave) -> (Status, RawHtml<String>) {
-    (
-        Status::Conflict,
-        error_page(
-            "This content is currently locked.",
-            None,
-            &format!(
-                "Saving is disabled: {} is currently editing this post.",
-                escape(&locked.name)
-            ),
-        ),
-    )
+fn lock_on_save(_lock: LockOnSave) -> Status {
+    Status::NotFound
 }
 
 /// The edit form of a post another user is editing: WordPress's post lock dialog, as a page.

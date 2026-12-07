@@ -56,14 +56,6 @@ pub fn parse_lock(lock: &str, last_editor: Option<i64>) -> Option<(i64, i64)> {
     Some((time, user))
 }
 
-/// Who holds the lock `lock` against `user_id` at `now` (seconds since the epoch): the other
-/// user's id when the lock is younger than [`LOCK_WINDOW`], as `wp_check_post_lock` decides.
-/// The user's own lock, an older lock, and a lock that cannot be read are free.
-#[must_use]
-pub fn lock_holder(lock: &str, last_editor: Option<i64>, user_id: i64, now: i64) -> Option<i64> {
-    fresh_holder(parse_lock(lock, last_editor)?, user_id, now)
-}
-
 /// The holder of the lock `(time, holder)` when it is someone other than `user_id` and the lock
 /// is younger than [`LOCK_WINDOW`] at `now`.
 fn fresh_holder((time, holder): (i64, i64), user_id: i64, now: i64) -> Option<i64> {
@@ -181,7 +173,13 @@ pub async fn refresh_post_lock(db: &Database, post_id: i64, user_id: i64) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCK_WINDOW, lock_holder, parse_lock};
+    use super::{LOCK_WINDOW, fresh_holder, parse_lock};
+
+    /// Who holds the lock `lock` against `user_id` at `now`, as `check_post_lock` decides it
+    /// from the stored text.
+    fn lock_holder(lock: &str, last_editor: Option<i64>, user_id: i64, now: i64) -> Option<i64> {
+        fresh_holder(parse_lock(lock, last_editor)?, user_id, now)
+    }
 
     const NOW: i64 = 1_000_000;
 
