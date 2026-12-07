@@ -151,9 +151,10 @@ use std::time::{Duration as StdDuration, Instant};
 use chrono::{Duration, FixedOffset, NaiveDate, NaiveDateTime};
 use ignite_core::{
     ActingUser, ActionAbility, ActionResult, BadgeColor, BulkAction, ColumnDef, Direction,
-    FieldDef as IgniteFieldDef, FormLayout, Group, ListFilter, ListQuery, Page, Row, RowAction,
-    RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, Section, ValidationError,
-    register_policy, register_runtime, unregister_policy, unregister_runtime,
+    FieldDef as IgniteFieldDef, FieldErrors, FormInput, FormLayout, Group, ListFilter, ListQuery,
+    Operation, Page, Row, RowAction, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource,
+    Section, ValidationError, register_policy, register_runtime, unregister_policy,
+    unregister_runtime,
 };
 use orbit_orm::{Database, Error, Model, Value as Sql, raw};
 use serde_json::{Value, json};
@@ -165,6 +166,7 @@ use super::definition::{
 use super::location::ScreenContext;
 use super::registry::Registry;
 use super::status_tabs;
+use crate::admin::field_checks::{self, FieldRule};
 use crate::admin::location_fields::{self, LocationField};
 use crate::admin::navigation::{PostTypePositions, place_post_type};
 use crate::admin::posts::{PostTypePolicy, Refusal};
@@ -828,6 +830,10 @@ pub fn post_type_resource_with_access(
         .navigation_create_item(true)
         .navigation_create_label(crate::admin::navigation::CREATE_LABEL);
     resource = crate::admin::stay_on_edit(resource);
+    field_checks::register_rules(
+        &def.slug,
+        &post_rules(def.supports(Support::PageAttributes)),
+    );
     status_tabs::add_status_tabs(&mut resource);
     // A field whose conditional logic does not hold is shown on the form only when it does (as
     // ACF's conditional logic shows and hides it); the save leaves it out the same way.
@@ -3379,6 +3385,31 @@ impl RuntimeData for PostTypeData {
             self.choices(db, field).await
         })
     }
+
+    /// The limits of the type's form that Ignite's checks do not know ([`post_rules`]): a refused
+    /// value shows its message under its field, with 422, and nothing is saved.
+    fn validate_form(&self, form: &FormInput, _operation: Operation) -> FieldErrors {
+        field_checks::refusals(&post_rules(self.page_attributes), form)
+    }
+}
+
+/// The longest post password, the size of the `posts.password` column (`wp_posts.post_password`
+/// is `varchar(255)`).
+pub const MAX_POST_PASSWORD: usize = 255;
+
+/// The limits of a post type's form (see [`field_checks`]): the password's length, and the
+/// Order of a type with page attributes, which is an `INT` (`wp_posts.menu_order`).
+pub fn post_rules(page_attributes: bool) -> Vec<FieldRule> {
+    let mut rules = vec![FieldRule::chars(PASSWORD, "Password", MAX_POST_PASSWORD)];
+    if page_attributes {
+        rules.push(FieldRule::between(
+            MENU_ORDER,
+            "Order",
+            field_checks::INT_RANGE.0,
+            field_checks::INT_RANGE.1,
+        ));
+    }
+    rules
 }
 
 /// Whether a field of `kind` holds rich text, itself or in a sub-field.

@@ -60,7 +60,7 @@ pub fn make_slug(title: &str) -> String {
 
 /// [`make_slug`] without the length cap, for callers that refuse a slug that is too long rather
 /// than cut it, such as a term's given slug.
-pub(super) fn sanitize_title(title: &str) -> String {
+pub fn sanitize_title(title: &str) -> String {
     let stripped = strip_tags(title);
     let mut ascii = String::with_capacity(stripped.len());
     // The characters that gave no letter or digit, for the fallback.

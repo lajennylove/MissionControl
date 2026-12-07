@@ -1,5 +1,7 @@
 //! Each settings screen's refused value shows its own message on its field, and the form's
-//! inputs carry the HTML constraints of their fields (A3, plan Workstream A).
+//! inputs carry the HTML constraints of their fields (A3, plan Workstream A). The other admin
+//! forms do too: posts, pages, categories, tags, users, menus, post types and field groups,
+//! in both admin themes.
 //!
 //! A refusal is a 422 with the typed values and one message under each invalid field, never
 //! Ignite's "Something went wrong" page. The checks run before Ignite's field checks
@@ -9,8 +11,10 @@
 
 mod admin_support;
 
-use admin_support::{get, post, run, sign_in, token, user};
+use admin_support::{choose_theme, get, post, run, sign_in, token, user};
 use mission_control_core::content::get_option;
+use mission_control_core::content::{Taxonomy, Term};
+use orbit_orm::raw;
 use serde_json::{Value, json};
 
 const HOME: &str = "http://localhost";
@@ -299,5 +303,349 @@ fn the_form_inputs_carry_their_html_constraints() {
             tag(&reading, "posts_per_page").contains(" required"),
             "{reading}"
         );
+    });
+}
+
+/// The two admin themes, by their profile value.
+const THEMES: [&str; 2] = ["ignite", "wordpress"];
+
+/// `(path, fields, field, message)`: a create form of another screen, with a refused value, and
+/// the message its field shows.
+type FormCase = (
+    &'static str,
+    Vec<(&'static str, String)>,
+    &'static str,
+    &'static str,
+);
+
+fn form_cases() -> Vec<FormCase> {
+    let s = |k: &'static str, v: &str| (k, v.to_owned());
+    vec![
+        // Values Ignite's own checks refuse: a blank required field, an unknown choice and a
+        // number that is not whole.
+        (
+            "post",
+            vec![s("title", ""), s("status", "draft")],
+            "title",
+            "Title is required.",
+        ),
+        (
+            "post",
+            vec![s("title", "A3"), s("status", "bogus")],
+            "status",
+            "Choose one of the options.",
+        ),
+        (
+            "page",
+            vec![
+                s("title", "A3"),
+                s("status", "draft"),
+                s("menu_order", "abc"),
+            ],
+            "menu_order",
+            "Order must be a whole number.",
+        ),
+        (
+            "users",
+            vec![
+                s("name", "a3role"),
+                s("email", "a3role@example.test"),
+                s("password", "Secret-12345"),
+                s("role", "emperor"),
+            ],
+            "role",
+            "Choose one of the options.",
+        ),
+        // Values past the limits of what is stored, which answered Ignite's error page or were
+        // dropped.
+        (
+            "post",
+            vec![
+                s("title", "A3"),
+                s("status", "draft"),
+                s("password", &"p".repeat(256)),
+            ],
+            "password",
+            "The Password field must not be greater than 255 characters.",
+        ),
+        (
+            "page",
+            vec![
+                s("title", "A3"),
+                s("status", "draft"),
+                s("menu_order", "99999999999"),
+            ],
+            "menu_order",
+            "The Order field must be between -2147483648 and 2147483647.",
+        ),
+        (
+            "category",
+            vec![s("name", "A3 long slug"), s("slug", &"c".repeat(201))],
+            "slug",
+            "Slug must not exceed 200 characters.",
+        ),
+        (
+            // 100 letters that `sanitize_title` stores percent-encoded, as 900 characters.
+            "category",
+            vec![
+                s("name", "A3 encoded slug"),
+                s("slug", &"\u{6f22}".repeat(100)),
+            ],
+            "slug",
+            "Slug must not exceed 200 characters.",
+        ),
+        (
+            "post_tag",
+            vec![s("name", "A3 tag"), s("slug", &"t".repeat(201))],
+            "slug",
+            "Slug must not exceed 200 characters.",
+        ),
+        (
+            "users",
+            vec![
+                s("name", &"u".repeat(61)),
+                s("email", "a3long@example.test"),
+                s("password", "Secret-12345"),
+            ],
+            "name",
+            "Username may not be longer than 60 characters.",
+        ),
+        (
+            "users",
+            vec![
+                s("name", "a3email"),
+                s("email", &format!("{}@example.test", "e".repeat(90))),
+                s("password", "Secret-12345"),
+            ],
+            "email",
+            "User email may not be longer than 100 characters.",
+        ),
+        (
+            "nav-menus",
+            vec![s("name", &"m".repeat(201))],
+            "name",
+            "The Menu Name field must not be greater than 200 characters.",
+        ),
+        (
+            "post-types",
+            vec![
+                s("plural_label", "Books"),
+                s("singular_label", "Book"),
+                s("key", "a3book"),
+                s("menu_position", "99999999999"),
+            ],
+            "menu_position",
+            "The Menu Position field must be between -2147483648 and 2147483647.",
+        ),
+        (
+            "field-groups",
+            vec![s("title", "A3 group"), s("menu_order", "-99999999999")],
+            "menu_order",
+            "The Order No. field must be between -2147483648 and 2147483647.",
+        ),
+    ]
+}
+
+#[test]
+fn each_refused_value_on_the_other_forms_shows_its_message_on_its_field() {
+    run("a3_forms", |client, db| async move {
+        let (_, email) = user(&db, "a3forms", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in THEMES {
+            choose_theme(&client, theme).await;
+            for (path, fields, field, message) in form_cases() {
+                let csrf = token(&client).await;
+                let mut all: Vec<(&str, &str)> = vec![("_token", csrf.as_str())];
+                all.extend(fields.iter().map(|(k, v)| (*k, v.as_str())));
+                let response = post(&client, &format!("/mc-admin/{path}"), &all).await;
+                let status = response.status();
+                let body = response.into_string().await.unwrap_or_default();
+                assert!(
+                    !body.contains("Something went wrong"),
+                    "{theme} {path} {field}: Ignite's error page: {body}"
+                );
+                assert_eq!(
+                    status.code, 422,
+                    "{theme} {path} {field} is refused: {body}"
+                );
+                let segment = under(&body, field);
+                assert!(
+                    segment.contains(message),
+                    "{theme} {path} {field} shows \"{message}\" under it: {segment}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn refused_values_on_the_other_forms_are_not_saved() {
+    run("a3_forms_not_saved", |client, db| async move {
+        let (_, email) = user(&db, "a3nosave", "administrator").await;
+        sign_in(&client, &email).await;
+        let send = async |path: &str, fields: &[(&str, &str)]| {
+            let csrf = token(&client).await;
+            let mut all: Vec<(&str, &str)> = vec![("_token", csrf.as_str())];
+            all.extend_from_slice(fields);
+            post(&client, &format!("/mc-admin/{path}"), &all)
+                .await
+                .status()
+                .code
+        };
+        let password = "p".repeat(256);
+        let fields = [("title", "A3 unsaved"), ("status", "draft")];
+        let mut with_password = fields.to_vec();
+        with_password.push(("password", &password));
+        assert_eq!(send("post", &with_password).await, 422);
+        let posts: Option<i64> = raw::fetch_scalar(
+            db.as_ref(),
+            "SELECT COUNT(*) FROM posts WHERE title = 'A3 unsaved'",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(posts, Some(0), "the refused post is not saved");
+
+        let slug = "c".repeat(201);
+        assert_eq!(
+            send("category", &[("name", "A3 unsaved"), ("slug", &slug)]).await,
+            422
+        );
+        let terms = Term::all(db.as_ref(), &Taxonomy::CATEGORY).await.unwrap();
+        assert!(
+            !terms.iter().any(|t| t.name == "A3 unsaved"),
+            "the refused category is not saved"
+        );
+
+        let long_email = format!("{}@example.test", "e".repeat(90));
+        assert_eq!(
+            send(
+                "users",
+                &[
+                    ("name", "a3unsaved"),
+                    ("email", &long_email),
+                    ("password", "Secret-12345"),
+                ],
+            )
+            .await,
+            422
+        );
+        let users: Option<i64> = raw::fetch_scalar(
+            db.as_ref(),
+            "SELECT COUNT(*) FROM users WHERE name = 'a3unsaved'",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(users, Some(0), "the refused user is not saved");
+
+        // A value within the limits is still saved.
+        let order = i32::MAX.to_string();
+        assert_eq!(
+            send(
+                "page",
+                &[
+                    ("title", "A3 saved"),
+                    ("status", "draft"),
+                    ("menu_order", &order)
+                ],
+            )
+            .await,
+            303
+        );
+        let kept = "c".repeat(200);
+        assert_eq!(
+            send("category", &[("name", "A3 saved"), ("slug", &kept)]).await,
+            303
+        );
+    });
+}
+
+#[test]
+fn the_other_forms_carry_their_html_constraints_and_the_check_script() {
+    run("a3_forms_html", |client, db| async move {
+        let (id, email) = user(&db, "a3formhtml", "administrator").await;
+        sign_in(&client, &email).await;
+        for theme in THEMES {
+            choose_theme(&client, theme).await;
+            let (status, post_new) = get(&client, "/mc-admin/post/new").await;
+            assert_eq!(status.code, 200, "{theme}");
+            assert!(
+                tag(&post_new, "title").contains(" required"),
+                "{theme}: {post_new}"
+            );
+            assert!(
+                tag(&post_new, "password").contains("maxlength=\"255\""),
+                "{theme}: {post_new}"
+            );
+            assert!(
+                !tag(&post_new, "excerpt").contains(" required"),
+                "{theme}: {post_new}"
+            );
+            assert!(
+                post_new.contains("data-mc-field-check"),
+                "{theme}: {post_new}"
+            );
+
+            let (_, page_new) = get(&client, "/mc-admin/page/new").await;
+            let order = tag(&page_new, "menu_order");
+            assert!(
+                order.contains("min=\"-2147483648\"") && order.contains("max=\"2147483647\""),
+                "{theme}: {order}"
+            );
+
+            let (_, category) = get(&client, "/mc-admin/category/new").await;
+            assert!(tag(&category, "name").contains(" required"), "{theme}");
+            assert!(
+                tag(&category, "name").contains("maxlength=\"200\""),
+                "{theme}: {category}"
+            );
+            assert!(
+                tag(&category, "slug").contains("maxlength=\"200\""),
+                "{theme}: {category}"
+            );
+
+            let (_, users_new) = get(&client, "/mc-admin/users/new").await;
+            let name = tag(&users_new, "name");
+            assert!(
+                name.contains(" required") && name.contains("maxlength=\"60\""),
+                "{theme}: {name}"
+            );
+            assert!(
+                tag(&users_new, "email").contains("maxlength=\"100\""),
+                "{theme}: {users_new}"
+            );
+            assert!(
+                tag(&users_new, "password").contains(" required"),
+                "{theme}: {users_new}"
+            );
+            // On Edit User a blank password keeps the stored one: it is not required.
+            let (_, user_edit) = get(&client, &format!("/mc-admin/users/{id}/edit")).await;
+            assert!(
+                !tag(&user_edit, "password").contains(" required"),
+                "{theme}: {user_edit}"
+            );
+
+            let (_, menu) = get(&client, "/mc-admin/nav-menus/new").await;
+            assert!(
+                tag(&menu, "name").contains("maxlength=\"200\""),
+                "{theme}: {menu}"
+            );
+
+            // A refused form keeps its constraints when it comes back.
+            let csrf = token(&client).await;
+            let response = post(
+                &client,
+                "/mc-admin/post",
+                &[("_token", &csrf), ("title", ""), ("status", "draft")],
+            )
+            .await;
+            let again = response.into_string().await.unwrap_or_default();
+            assert!(
+                tag(&again, "title").contains(" required"),
+                "{theme}: {again}"
+            );
+            assert!(again.contains("data-mc-field-check"), "{theme}: {again}");
+        }
     });
 }

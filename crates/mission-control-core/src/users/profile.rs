@@ -61,6 +61,18 @@ pub const MIN_PASSWORD_CHARS: usize = 8;
 /// The longest website WordPress stores (`wp_insert_user`).
 pub const MAX_URL_CHARS: usize = 100;
 
+/// The longest username WordPress stores (`wp_insert_user`, `user_login` is `varchar(60)`).
+pub const MAX_USERNAME_CHARS: usize = 60;
+
+/// The longest email WordPress stores (`wp_insert_user`, `user_email` is `varchar(100)`).
+pub const MAX_EMAIL_CHARS: usize = 100;
+
+/// `wp_insert_user`: a username longer than [`MAX_USERNAME_CHARS`].
+pub const USERNAME_TOO_LONG: &str = "Username may not be longer than 60 characters.";
+
+/// `wp_insert_user`: an email longer than [`MAX_EMAIL_CHARS`].
+pub const EMAIL_TOO_LONG: &str = "User email may not be longer than 100 characters.";
+
 /// WordPress's message after a save (`profile?updated=1`).
 pub const PROFILE_UPDATED: &str = "Profile updated.";
 /// `edit_user`: an empty email.
@@ -329,6 +341,8 @@ impl ProfileForm {
             errors.push(("email", EMPTY_EMAIL));
         } else if !is_email(&email) {
             errors.push(("email", INVALID_EMAIL));
+        } else if email.chars().count() > MAX_EMAIL_CHARS {
+            errors.push(("email", EMAIL_TOO_LONG));
         }
         let raw_url = get("url").unwrap_or_default();
         let url = match normalize_url(&raw_url) {
@@ -597,6 +611,16 @@ mod tests {
             ("pass2", "a\\bcdefgh"),
         ]);
         assert_eq!(form.errors, [("pass1", PASSWORD_BACKSLASH)]);
+        // `wp_insert_user`'s limit: 100 characters are kept, 101 are refused on the field.
+        let kept = format!("{}@example.test", "a".repeat(MAX_EMAIL_CHARS - 13));
+        assert!(
+            read(&[("nickname", "n"), ("email", &kept)])
+                .errors
+                .is_empty()
+        );
+        let long = format!("a{kept}");
+        let form = read(&[("nickname", "n"), ("email", &long)]);
+        assert_eq!(form.errors, [("email", EMAIL_TOO_LONG)]);
     }
 
     #[test]
