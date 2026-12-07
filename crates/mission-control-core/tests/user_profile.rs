@@ -149,7 +149,7 @@ async fn a_login_without_letters_or_digits_has_a_profile_without_a_nicename() {
     assert_eq!(profile_rows(&db, id).await, 1);
     let profile = UserProfile::find(&db, id).await.unwrap().unwrap();
     assert_eq!(profile.nicename, "");
-    assert!(nicenames(&db).await.unwrap().get(&id).is_none());
+    assert!(!nicenames(&db).await.unwrap().contains_key(&id));
 }
 
 #[tokio::test]
