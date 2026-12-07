@@ -43,8 +43,8 @@ use std::sync::Arc;
 
 use ignite_panel::{AdminUser, CsrfToken, ignite_core};
 use mission_control_core::admin::media::{
-    AttachmentDetails, AttachmentQuery, Attachments, UploadRefusal, attachment_details,
-    attachment_for_js, attachment_for_user, may_upload, query_attachments,
+    AttachmentDetails, AttachmentQuery, Attachments, MediaMode, UploadRefusal, attachment_details,
+    attachment_for_js, attachment_for_user, may_upload, media_library_mode, query_attachments,
     register_attachment_resource, size_format, upload_to_library,
 };
 use mission_control_core::media::{ImageSizes, Storage, validate};
@@ -846,10 +846,11 @@ mod tests {
 ///
 /// - The list (`/mc-admin/attachment`): it adds the grid/list switch under the heading, and in
 ///   the grid mode, the default, it puts the grid (`assets/editor/grid.js`) where Ignite's table
-///   is. WordPress keeps the mode in `media_library_mode`; here it is in the address,
-///   `?mode=grid` or `?mode=list`, so the switch is two links and works without JavaScript.
-///   Without `mode`, the list's own search, sort and page mean the list, as Ignite's links to
-///   them carry no `mode`; the plain address is the grid. In the list mode, the Thumbnail
+///   is. The switch is two links, `?mode=grid` and `?mode=list`, and works without
+///   JavaScript; as `upload.php` does, the mode chosen is saved in the user option
+///   `media_library_mode`, and the plain address shows the user's saved mode (the grid when
+///   none is saved). Without `mode`, the list's own search, sort and page mean the list, as
+///   Ignite's links to them carry no `mode`. In the list mode, the Thumbnail
 ///   column shows each image's thumbnail, as `WP_Media_List_Table::column_title` does.
 /// - The upload page (`/mc-admin/attachment/new`, `media-new`): Ignite's New screen, titled
 ///   "Add New Media File", with the upload area ([`upload_markup`]) in place of its form, and
@@ -913,7 +914,7 @@ impl Fairing for MediaViews {
             return;
         };
         let html = match page {
-            MediaPage::List => with_views(&html, wants_grid(request), token.value()),
+            MediaPage::List => with_views(&html, wants_grid(request).await, token.value()),
             MediaPage::Upload => {
                 let max_bytes = request
                     .rocket()
@@ -1098,15 +1099,37 @@ fn details_markup(details: &AttachmentDetails) -> String {
     )
 }
 
-/// Whether the request asks for the grid: `mode=grid`, or no `mode` and none of the list's own
-/// search, sort or page.
-fn wants_grid(request: &Request<'_>) -> bool {
-    match request.query_value::<&str>("mode").and_then(Result::ok) {
-        Some("grid") => true,
-        Some("list") => false,
-        _ => !["q", "sort", "dir", "page"]
+/// Whether the request shows the grid, as `upload.php` decides: `mode=grid` or `mode=list` is
+/// used and saved as the signed-in user's [`media_library_mode`]; the list's own search, sort or
+/// page (Ignite's links, which carry no `mode`) are the list; otherwise the user's saved mode,
+/// the grid by default. When the user or the database cannot be read, the request's own
+/// `mode`, or the grid.
+async fn wants_grid(request: &Request<'_>) -> bool {
+    let requested = request.query_value::<&str>("mode").and_then(Result::ok);
+    let explicit = requested.and_then(MediaMode::parse);
+    if explicit.is_none()
+        && ["q", "sort", "dir", "page"]
             .iter()
-            .any(|name| request.query_value::<&str>(name).is_some()),
+            .any(|name| request.query_value::<&str>(name).is_some())
+    {
+        return false;
+    }
+    let fallback = explicit.unwrap_or(MediaMode::Grid) == MediaMode::Grid;
+    let Some(user) = request.guard::<AdminUser>().await.succeeded() else {
+        return fallback;
+    };
+    let Some(db) = request.rocket().state::<Arc<Database>>() else {
+        return fallback;
+    };
+    match media_library_mode(db, user.user_id(), requested).await {
+        Ok(mode) => mode == MediaMode::Grid,
+        Err(e) => {
+            log::error!(
+                "Could not read or save the media library mode of user {}: {e}",
+                user.user_id()
+            );
+            fallback
+        }
     }
 }
 

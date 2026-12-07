@@ -12,11 +12,13 @@ use ignite_core::{Direction, ListQuery, MediaLibrary, Row};
 use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use mission_control_core::admin::media::{
-    AttachmentQuery, Attachments, UploadRefusal, attachment_for_js, attachment_post_type,
-    attachment_resource, query_attachments, upload_to_library,
+    AttachmentQuery, Attachments, MEDIA_LIBRARY_MODE, MediaMode, UploadRefusal, attachment_for_js,
+    attachment_post_type, attachment_resource, media_library_mode, query_attachments,
+    upload_to_library,
 };
 use mission_control_core::content::{
-    NewPost, Post, PostStatus, get_post_meta, set_option, set_post_meta,
+    NewPost, Post, PostStatus, get_post_meta, get_user_meta, set_option, set_post_meta,
+    set_user_meta,
 };
 use mission_control_core::media::{ImageSizes, LocalStorage, Storage, validate};
 use mission_control_core::migrations::migrator;
@@ -633,4 +635,68 @@ async fn ignite_media_fields_find_attachments_only() {
     );
     assert!(library.find(db, &[]).await.unwrap().is_empty());
     assert!(Attachments::default().browse_url().is_none());
+}
+
+/// WordPress's `upload.php`: `?mode=grid` or `?mode=list` is used and saved in the user option
+/// `media_library_mode`; without a valid `mode` the saved one is used, and the grid when there
+/// is none. Each user has their own.
+#[tokio::test]
+async fn the_library_mode_is_remembered_per_user() {
+    let test = database().await;
+    let db = test.db();
+    setup(db).await;
+    let ada = add_user(db, "Ada").await;
+    let bo = add_user(db, "Bo").await;
+
+    assert_eq!(
+        media_library_mode(db, ada, None).await.unwrap(),
+        MediaMode::Grid
+    );
+    assert_eq!(
+        get_user_meta(db, ada, MEDIA_LIBRARY_MODE).await.unwrap(),
+        None,
+        "nothing saved without a mode"
+    );
+    assert_eq!(
+        media_library_mode(db, ada, Some("list")).await.unwrap(),
+        MediaMode::List
+    );
+    assert_eq!(
+        get_user_meta(db, ada, MEDIA_LIBRARY_MODE).await.unwrap(),
+        Some(json!("list"))
+    );
+    assert_eq!(
+        media_library_mode(db, ada, None).await.unwrap(),
+        MediaMode::List
+    );
+    // A mode that is neither is ignored, as `in_array( $_GET['mode'], $modes, true )`.
+    assert_eq!(
+        media_library_mode(db, ada, Some("tiles")).await.unwrap(),
+        MediaMode::List
+    );
+    assert_eq!(
+        get_user_meta(db, ada, MEDIA_LIBRARY_MODE).await.unwrap(),
+        Some(json!("list"))
+    );
+    // Another user keeps the grid.
+    assert_eq!(
+        media_library_mode(db, bo, None).await.unwrap(),
+        MediaMode::Grid
+    );
+    assert_eq!(
+        media_library_mode(db, ada, Some("grid")).await.unwrap(),
+        MediaMode::Grid
+    );
+    assert_eq!(
+        media_library_mode(db, ada, None).await.unwrap(),
+        MediaMode::Grid
+    );
+    // A stored value that is neither is the grid.
+    set_user_meta(db, bo, MEDIA_LIBRARY_MODE, &json!("tiles"))
+        .await
+        .unwrap();
+    assert_eq!(
+        media_library_mode(db, bo, None).await.unwrap(),
+        MediaMode::Grid
+    );
 }

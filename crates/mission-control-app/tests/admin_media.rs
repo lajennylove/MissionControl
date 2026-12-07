@@ -542,20 +542,27 @@ async fn flow(scratch: &ScratchDatabase) {
     assert!(list.contains("<table"), "{list}");
     let (_, sorted) = get(&client, "/mc-admin/attachment?sort=col_title&dir=asc").await;
     assert!(!sorted.contains("mc-media-grid"), "{sorted}");
-    // The mode is not remembered (Ruling R147): the plain address is the grid again, kept out
-    // of caches (the page carries the session's token).
+    // The mode is remembered per user, as `upload.php` saves `?mode=` in the user option
+    // `media_library_mode`: after List view, the plain address (the Media menu) is the list,
+    // kept out of caches (the page carries the session's token).
     let response = client.get("/mc-admin/attachment").dispatch().await;
     assert_eq!(
         response.headers().get_one("Cache-Control"),
         Some("no-store")
     );
+    let remembered = response.into_string().await.unwrap();
+    assert!(!remembered.contains("mc-media-grid"), "{remembered}");
+    assert!(remembered.contains("<table"), "{remembered}");
     assert!(
-        response
-            .into_string()
-            .await
-            .unwrap()
-            .contains("mc-media-grid")
+        remembered.contains("href=\"/mc-admin/attachment?mode=grid\""),
+        "{remembered}"
     );
+    // A mode that is neither is ignored; the saved list stays.
+    let (_, ignored) = get(&client, "/mc-admin/attachment?mode=tiles").await;
+    assert!(!ignored.contains("mc-media-grid"), "{ignored}");
+    // Grid view is saved in turn: the plain address is the grid again.
+    let (_, regrid) = get(&client, "/mc-admin/attachment?mode=grid").await;
+    assert!(regrid.contains("mc-media-grid"), "{regrid}");
     let (_, plain) = get(&client, "/mc-admin/attachment").await;
     assert!(plain.contains("mc-media-grid"), "{plain}");
     // The list's Thumbnail column shows each image's thumbnail (WordPress's 60 by 60 icon in
