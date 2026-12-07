@@ -13,8 +13,9 @@
 //!   `private` (attachments have no trash, as WordPress without `MEDIA_TRASH`), newest first,
 //!   with the title, the file name, the MIME type, the author and the upload date. The search
 //!   matches the title, the caption, the description and the file name (`_wp_attached_file`),
-//!   as `WP_Query::parse_search` and `wp_query_attachment_filenames` do. Ignite has no grid view;
-//!   the grid is a follow-up.
+//!   as `WP_Query::parse_search` and `wp_query_attachment_filenames` do. The `mission-control`
+//!   crate shows the grid in its place, WordPress's default, and the list in list mode; each
+//!   user's choice is the user option [`MEDIA_LIBRARY_MODE`] ([`media_library_mode`]).
 //! - The form, WordPress's attachment details: the title, the alternative text
 //!   (`_wp_attachment_image_alt`, its tags stripped as `edit_post` strips them), the caption (the
 //!   excerpt) and the description (the content). Saved with
@@ -531,6 +532,62 @@ async fn page_ids(
     )
     .await?;
     Ok((ids.into_iter().map(|(id,)| id).collect(), total))
+}
+
+/// The user option that holds the media library's view, as WordPress names it.
+pub const MEDIA_LIBRARY_MODE: &str = "media_library_mode";
+
+/// The media library's view: WordPress's grid (the default) or its list table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaMode {
+    /// The attachments as thumbnails, with the details panel.
+    Grid,
+    /// The list table.
+    List,
+}
+
+impl MediaMode {
+    /// The mode named `name` (`grid` or `list`), if it is one.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "grid" => Some(Self::Grid),
+            "list" => Some(Self::List),
+            _ => None,
+        }
+    }
+
+    /// The mode's name, as stored.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::List => "list",
+        }
+    }
+}
+
+/// The media library's view for user `user_id`, as `upload.php` decides it: a `requested` mode
+/// that is `grid` or `list` is used and saved in the user option [`MEDIA_LIBRARY_MODE`]
+/// (`update_user_option`); otherwise the saved mode, and the grid when none is saved.
+///
+/// # Errors
+///
+/// The database's error.
+pub async fn media_library_mode(
+    db: &Database,
+    user_id: i64,
+    requested: Option<&str>,
+) -> Result<MediaMode, MetaError> {
+    if let Some(mode) = requested.and_then(MediaMode::parse) {
+        crate::content::set_user_meta(db, user_id, MEDIA_LIBRARY_MODE, &json!(mode.as_str()))
+            .await?;
+        return Ok(mode);
+    }
+    let saved = crate::content::get_user_meta(db, user_id, MEDIA_LIBRARY_MODE).await?;
+    Ok(saved
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(MediaMode::parse)
+        .unwrap_or(MediaMode::Grid))
 }
 
 /// The upload date of an attachment: its `published_at` (set at upload), or its last change.
