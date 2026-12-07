@@ -69,7 +69,7 @@ Source: `docs/mc-t17a-seo.md`, `seo/schema.rs`, `seo/terms.rs`.
 - A failed upload on Media > Add New carries its message to the page shown next in the cookie `mc_upload_error` (hex-encoded; shown once, then cleared).
 
 - Bulk actions use Ignite 0.7.1's bulk actions: a select and Apply button above the table (WordPress's pattern), posting `bulk_action` and `ids[]` to `POST /mc-admin/{slug}/bulk`. See [Users and roles](10-users-and-roles.md).
-- Post locks follow WordPress: another user who opens a locked post is told who is editing and may take over; the first editor's form then says so and cannot be saved. The heartbeat runs on forms with the rich text editor.
+- Post locks follow WordPress: another user who opens a locked post is told who is editing and may take over; the first editor's form then says so and its save is blocked in the browser. As in WordPress (`editpost` in `wp-admin/post.php`), the server does not refuse a save of the edit form while another user holds the lock; the save locks the post for the one who saves. The heartbeat runs on forms with the rich text editor.
 
 ## Gaps between the specification and the SEO menu
 
