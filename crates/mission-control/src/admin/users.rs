@@ -40,7 +40,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
-use ignite_panel::authz;
 use ignite_panel::ignite_core::{
     ActingUser, ActionAbility, BulkAction, ColumnDef, FieldDef, FieldErrors, FieldKindDef,
     FormInput, ListQuery, Operation, Page, Row, RowAction, RuntimeData, RuntimeFuture,
@@ -48,6 +47,7 @@ use ignite_panel::ignite_core::{
 };
 use ignite_panel::role_label;
 use ignite_panel::screens::{ROLES_SLUG, USERS_SLUG, UsersData, roles_resource, users_resource};
+use ignite_panel::{Ignite, authz};
 use mission_control_core::admin::location_fields::{self, LocationField};
 use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
@@ -73,6 +73,18 @@ use rocket::{Request, Response};
 use serde_json::{Value, json};
 
 use super::ADMIN_PATH;
+
+/// Registers the profile layer's user lifecycle callbacks on `ignite` (Task 8.1): each user Ignite
+/// creates gets its `user_profiles` row in the creation's transaction, and each user it deletes
+/// loses it with its meta, from the panel and from the app's `ignite` console alike. (The
+/// installer creates its administrator before any panel is built; its `sync_nicenames` call
+/// writes that row.)
+pub fn user_lifecycle(ignite: Ignite) -> Ignite {
+    use mission_control_core::users::profile::{create_profile, delete_profile};
+    ignite
+        .on_user_created(create_profile)
+        .on_user_deleted(delete_profile)
+}
 
 /// The slug of the "Your Profile" entry, which opens the panel's profile page.
 pub(crate) const PROFILE_SLUG: &str = "your-profile";
@@ -700,7 +712,6 @@ impl RuntimeData for McUsersData {
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_register(db, id).await;
             self.with_profile(db, row).await
         })
@@ -712,7 +723,6 @@ impl RuntimeData for McUsersData {
             let row = UsersData.update(db, id, input.clone()).await?;
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_update(id).await;
             self.with_profile(db, row).await
         })
@@ -777,7 +787,6 @@ impl RuntimeData for McUsersData {
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_register(db, id).await;
             Ok(Ok(self.with_profile(db, row).await?))
         })
@@ -809,7 +818,6 @@ impl RuntimeData for McUsersData {
             };
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_update(id).await;
             Ok(Ok(self.with_profile(db, row).await?))
         })

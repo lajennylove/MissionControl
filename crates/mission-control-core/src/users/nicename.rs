@@ -1,19 +1,24 @@
 //! Author nicenames, unique as WordPress makes `user_nicename` unique.
 //!
-//! A user's nicename is the slug of the name (`make_slug`). When another user already has it,
+//! A user's nicename is the slug of the login (`make_slug`). When another user already has it,
 //! WordPress gives the later user the suffix `-2`, then `-3`, and so on. The nicename is stored in
-//! `user_nicenames` (one row per user, unique), because the `users` table belongs to Ignite.
+//! the user's `user_profiles` row (one per user, the nicename unique), because the `users` table
+//! belongs to Ignite.
 //!
-//! [`sync_nicenames`] brings the rows up to date. A row that still matches its user's name is
-//! kept, so a user who joins later never moves an existing author link. A user without a matching
-//! row (a new user, a renamed one, or an older duplicate) is given the first free name of the
-//! base, `base`, `base-2`, ..., taking users in id order, so the lower id keeps the plain name.
-//! The migration creates the table; the existing duplicates are given their suffixes the first
-//! time the rows are synced (Orbit migrations run SQL only, and the slug is computed in Rust).
+//! The row is written when Ignite creates the user, in the same transaction
+//! ([`profile::create_profile`](super::profile::create_profile)), with the first free name
+//! ([`free_nicename`]). [`sync_nicenames`] brings the rows up to date for users no callback saw
+//! (an install from before the profiles, or a row written by hand) and for renamed users. A row
+//! that still matches its user's name is kept, so a user who joins later never moves an existing
+//! author link. A user without a matching row (a new user, a renamed one, or an older duplicate)
+//! is given the first free name of the base, `base`, `base-2`, ..., taking users in id order, so
+//! the lower id keeps the plain name. The existing duplicates were given their suffixes the
+//! first time the rows were synced (Orbit migrations run SQL only, and the slug is computed in
+//! Rust).
 
 use std::collections::{HashMap, HashSet};
 
-use orbit_orm::{Database, Error, raw};
+use orbit_orm::{Database, Error, Transaction, Value, raw};
 
 use crate::content::make_slug;
 
@@ -36,9 +41,42 @@ fn is_base_or_suffixed(nicename: &str, base: &str) -> bool {
     }
 }
 
-/// Brings `user_nicenames` up to date with the users: stored rows that still match their name are
-/// kept; the other users get the first free name of their base, in id order; rows of deleted
-/// users are removed.
+/// The first of `base`, `base-2`, `base-3`, ... that `taken` does not hold, as `wp_insert_user`
+/// makes `user_nicename` unique.
+fn first_free(base: &str, taken: &HashSet<String>) -> String {
+    let mut candidate = base.to_owned();
+    let mut suffix = 2;
+    while taken.contains(&candidate) {
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+/// The nicename a new user named `name` gets, read in `tx`: the first free one of its base, or
+/// `None` when the name has no letters or digits.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn free_nicename(tx: &mut Transaction, name: &str) -> Result<Option<String>, Error> {
+    let Some(base) = base_nicename(name) else {
+        return Ok(None);
+    };
+    // `LIKE` only narrows the rows read: an `_` in the base matches more, never fewer.
+    let taken: Vec<(String,)> = raw::fetch_all(
+        &mut *tx,
+        "SELECT nicename FROM user_profiles WHERE nicename LIKE ?",
+        &[format!("{base}%").into()],
+    )
+    .await?;
+    let taken: HashSet<String> = taken.into_iter().map(|(name,)| name).collect();
+    Ok(Some(first_free(&base, &taken)))
+}
+
+/// Brings the nicenames of `user_profiles` up to date with the users: stored names that still
+/// match their user's name are kept; the other users get the first free name of their base, in
+/// id order; a user without a row gets one; rows of deleted users are removed.
 ///
 /// # Errors
 ///
@@ -46,61 +84,76 @@ fn is_base_or_suffixed(nicename: &str, base: &str) -> bool {
 pub async fn sync_nicenames(db: &Database) -> Result<(), Error> {
     let users: Vec<(i64, String)> =
         raw::fetch_all(db, "SELECT id, name FROM users ORDER BY id", &[]).await?;
-    let stored: HashMap<i64, String> =
-        raw::fetch_all(db, "SELECT user_id, nicename FROM user_nicenames", &[])
+    let stored: HashMap<i64, Option<String>> =
+        raw::fetch_all(db, "SELECT user_id, nicename FROM user_profiles", &[])
             .await?
             .into_iter()
             .collect();
     let live: HashSet<i64> = users.iter().map(|(id, _)| *id).collect();
 
     let mut claimed: HashSet<String> = HashSet::new();
-    let mut assigned: HashMap<i64, String> = HashMap::new();
+    let mut assigned: HashMap<i64, Option<String>> = HashMap::new();
     let mut pending: Vec<(i64, String)> = Vec::new();
     for (id, name) in &users {
         let Some(base) = base_nicename(name) else {
+            assigned.insert(*id, None);
             continue;
         };
         match stored.get(id) {
-            Some(nicename)
+            Some(Some(nicename))
                 if is_base_or_suffixed(nicename, &base) && !claimed.contains(nicename) =>
             {
                 claimed.insert(nicename.clone());
-                assigned.insert(*id, nicename.clone());
+                assigned.insert(*id, Some(nicename.clone()));
             }
             _ => pending.push((*id, base)),
         }
     }
     for (id, base) in pending {
-        let mut candidate = base.clone();
-        let mut suffix = 2;
-        while claimed.contains(&candidate) {
-            candidate = format!("{base}-{suffix}");
-            suffix += 1;
-        }
+        let candidate = first_free(&base, &claimed);
         claimed.insert(candidate.clone());
-        assigned.insert(id, candidate);
+        assigned.insert(id, Some(candidate));
     }
 
-    // Removals first, so a freed name can be taken in the same pass.
-    for id in stored.keys() {
-        if !live.contains(id) || assigned.get(id) != stored.get(id) {
+    // Removals and cleared names first, so a freed name can be taken in the same pass.
+    let mut changed: Vec<i64> = Vec::new();
+    for (id, nicename) in &stored {
+        if !live.contains(id) {
             raw::execute(
                 db,
-                "DELETE FROM user_nicenames WHERE user_id = ?",
+                "DELETE FROM user_profiles WHERE user_id = ?",
                 &[(*id).into()],
             )
             .await?;
+        } else if assigned.get(id) != Some(nicename) {
+            if nicename.is_some() {
+                raw::execute(
+                    db,
+                    "UPDATE user_profiles SET nicename = NULL WHERE user_id = ?",
+                    &[(*id).into()],
+                )
+                .await?;
+            }
+            changed.push(*id);
         }
     }
     for (id, _) in &users {
-        let Some(nicename) = assigned.get(id) else {
-            continue;
+        let nicename: Value = match assigned.get(id).cloned().flatten() {
+            Some(name) => name.into(),
+            None => Value::Null,
         };
-        if stored.get(id) != Some(nicename) {
+        if !stored.contains_key(id) {
             raw::execute(
                 db,
-                "INSERT INTO user_nicenames (user_id, nicename) VALUES (?, ?)",
-                &[(*id).into(), nicename.as_str().into()],
+                "INSERT INTO user_profiles (user_id, nicename) VALUES (?, ?)",
+                &[(*id).into(), nicename],
+            )
+            .await?;
+        } else if changed.contains(id) && !matches!(nicename, Value::Null) {
+            raw::execute(
+                db,
+                "UPDATE user_profiles SET nicename = ? WHERE user_id = ?",
+                &[nicename, (*id).into()],
             )
             .await?;
         }
@@ -108,19 +161,21 @@ pub async fn sync_nicenames(db: &Database) -> Result<(), Error> {
     Ok(())
 }
 
-/// The nicename of every user, after [`sync_nicenames`].
+/// The nicename of every user that has one, after [`sync_nicenames`].
 ///
 /// # Errors
 ///
 /// Fails with the database's error.
 pub async fn nicenames(db: &Database) -> Result<HashMap<i64, String>, Error> {
     sync_nicenames(db).await?;
-    Ok(
-        raw::fetch_all(db, "SELECT user_id, nicename FROM user_nicenames", &[])
-            .await?
-            .into_iter()
-            .collect(),
+    Ok(raw::fetch_all(
+        db,
+        "SELECT user_id, nicename FROM user_profiles WHERE nicename IS NOT NULL",
+        &[],
     )
+    .await?
+    .into_iter()
+    .collect())
 }
 
 /// The user whose nicename is `nicename`, after [`sync_nicenames`].
@@ -132,7 +187,7 @@ pub async fn user_by_nicename(db: &Database, nicename: &str) -> Result<Option<i6
     sync_nicenames(db).await?;
     let row: Option<(i64,)> = raw::fetch_optional(
         db,
-        "SELECT user_id FROM user_nicenames WHERE nicename = ?",
+        "SELECT user_id FROM user_profiles WHERE nicename = ?",
         &[nicename.into()],
     )
     .await?;
@@ -141,7 +196,16 @@ pub async fn user_by_nicename(db: &Database, nicename: &str) -> Result<Option<i6
 
 #[cfg(test)]
 mod tests {
-    use super::{base_nicename, is_base_or_suffixed};
+    use std::collections::HashSet;
+
+    use super::{base_nicename, first_free, is_base_or_suffixed};
+
+    #[test]
+    fn the_first_free_name_takes_the_next_suffix() {
+        let taken: HashSet<String> = ["ann", "ann-2"].map(String::from).into();
+        assert_eq!(first_free("ann", &taken), "ann-3");
+        assert_eq!(first_free("bea", &taken), "bea");
+    }
 
     #[test]
     fn a_suffix_is_a_dash_and_digits() {
