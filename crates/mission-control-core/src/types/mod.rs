@@ -34,7 +34,7 @@ pub use field_methods::{
 };
 pub use field_storage::FieldLocation;
 pub use field_value::{FieldError, FieldOptions, FieldOwner, get_field, get_field_with};
-pub use location::{Rule, ScreenContext, matches};
+pub use location::{Rule, ScreenContext, depends_on_post, matches, may_show_on_post_type};
 pub use registry::{Definition, DefinitionKind, Registry, RegistryError};
 pub use resource::{
     Access, MAX_OPTIONS, MAX_PER_PAGE, PostTypeData, PostTypeResources, RefusedResource,

@@ -139,8 +139,11 @@
 //! The page set as the posts page still gets the select (WordPress hides it there): the resource
 //! does not know which page the form edits.
 //!
-//! Not on the form yet: comment and ping status (comments, phase 2), the post format, and the
-//! field group rules that depend on the post (page template, status, user role) and ACF's
+//! The field groups whose rules depend on the post or the signed-in user (status, template,
+//! current user role) are not Ignite fields: Mission Control renders and saves their boxes for
+//! each post (Task A7, see [`location_fields`]), through the one field [`location_fields::ACF_INPUT`].
+//!
+//! Not on the form yet: comment and ping status (comments, phase 2), the post format, and ACF's
 //! `hide_on_screen`.
 
 use std::collections::{HashMap, HashSet};
@@ -430,6 +433,9 @@ pub struct PostTypeData {
     templates: Vec<PageTemplate>,
     taxonomies: Vec<TaxonomyField>,
     custom: Vec<LocationField>,
+    /// The field groups whose box depends on the post (Task A7): the form shows and the save
+    /// stores those that match the post being edited.
+    location_groups: Vec<super::definition::FieldGroupDef>,
     /// The type's capabilities.
     caps: PostTypeCaps,
     /// The users' capabilities and the kses limiter, for the user-aware queries.
@@ -607,6 +613,7 @@ pub fn post_type_resource_with_access(
         },
         taxonomies: Vec::new(),
         custom: Vec::new(),
+        location_groups: location_fields::post_dependent_groups(registry, slug),
         caps: def.caps(),
         access,
     };
@@ -737,9 +744,11 @@ pub fn post_type_resource_with_access(
             crate::seo::schema_group(),
         ]
     });
+    // A group whose rules depend on the post is shown, for each post, in a box of its own.
     for group in registry
         .groups_for(&ScreenContext::post(slug))
         .into_iter()
+        .filter(|group| !super::location::depends_on_post(group))
         .chain(seo_groups.into_iter().flatten())
     {
         let mut section = Section::make(group.title.clone());
@@ -754,6 +763,20 @@ pub fn post_type_resource_with_access(
             data.custom.push(custom);
         }
         group_sections.push((group.position, section));
+    }
+    // The boxes of the groups that depend on the post: one field carries their inputs, in a card
+    // of its own, which the admin replaces with the boxes that match the post.
+    if !data.location_groups.is_empty() && names.insert(location_fields::ACF_INPUT.to_owned()) {
+        fields.push(field(
+            location_fields::ACF_INPUT,
+            "Custom fields",
+            FieldKindDef::Textarea,
+            false,
+        ));
+        group_sections.push((
+            Position::Normal,
+            Section::make("").schema([location_fields::ACF_INPUT]),
+        ));
     }
 
     let column = |key: &str, label: &str, sortable: bool, searchable: bool| ColumnDef {
@@ -1182,6 +1205,29 @@ impl PostTypeResources {
         self.post_types()
             .into_iter()
             .find(|def| def.slug == post_type)
+    }
+
+    /// The boxes of the field groups that depend on the post (Task A7) that the edit form of post
+    /// `post_id` of `post_type` shows (`None`: the New screen) to a signed-in user with `roles`:
+    /// the groups are evaluated for the post as stored and the user now, as ACF's
+    /// `add_meta_boxes` does when WordPress builds the edit screen. Empty when none matches.
+    ///
+    /// # Errors
+    ///
+    /// The database's error.
+    pub async fn location_boxes(
+        &self,
+        db: &Database,
+        post_type: &str,
+        post_id: Option<i64>,
+        roles: &[String],
+    ) -> Result<String, Error> {
+        let groups = location_fields::post_dependent_groups(&self.registry, post_type);
+        if groups.is_empty() {
+            return Ok(String::new());
+        }
+        let screen = location_fields::post_screen(db, post_type, post_id, roles).await?;
+        location_fields::post_boxes_html(db, &groups, &screen, post_id).await
     }
 
     /// The post types that get a resource: `post`, `page`, then the registry's in use whose
@@ -2778,6 +2824,17 @@ impl PostTypeData {
             self.kses_custom(actor, &mut input).await?;
         }
         self.keep_unshown(db, &stored, &mut input).await?;
+        // The post as its form showed it: the boxes of the groups located on it are saved.
+        let boxes = match input.remove(location_fields::ACF_INPUT) {
+            Some(sent) if !self.location_groups.is_empty() => {
+                let roles = actor.map(|a| a.caps.roles().to_vec()).unwrap_or_default();
+                let screen =
+                    location_fields::post_screen(db, &self.post_type, Some(stored.id), &roles)
+                        .await?;
+                Some((screen, sent))
+            }
+            _ => None,
+        };
         let offset = crate::content::gmt_offset(db).await?;
         let mut changes = self.changes(db, &stored, &input, offset).await?;
         if let Some(actor) = actor
@@ -2846,6 +2903,17 @@ impl PostTypeData {
         }
         let mut saved = self.save(db, stored, &changes).await?;
         self.save_extras(db, &saved, &input).await?;
+        if let Some((screen, sent)) = boxes {
+            location_fields::save_post_boxes(
+                db,
+                self.access.hooks.as_deref(),
+                saved.id,
+                &self.location_groups,
+                &screen,
+                &sent,
+            )
+            .await?;
+        }
         if let Some(hooks) = &self.access.hooks {
             // `save_post` (`wp-includes/post.php:5286`).
             hooks
