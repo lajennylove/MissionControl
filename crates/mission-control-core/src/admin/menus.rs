@@ -51,9 +51,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ignite_core::{
-    ActingUser, ColumnDef, Direction, FieldDef, FieldKindDef, FormLayout, Group, ListQuery, Page,
-    Row, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, Section, ValidationError,
-    Width,
+    ActingUser, ColumnDef, Direction, FieldDef, FieldErrors, FieldKindDef, FormInput, FormLayout,
+    Group, ListQuery, Operation, Page, Row, RuntimeData, RuntimeError, RuntimeFuture,
+    RuntimeResource, Section, ValidationError, Width,
 };
 use orbit_orm::{Database, Error, Model, Value as Sql, raw};
 use serde_json::{Value, json};
@@ -95,6 +95,15 @@ pub const AUTO_ADD_FIELD: &str = "auto_add";
 
 /// What the save answers under the name when it is blank, as `nav-menus` does.
 pub const MENU_NAME_REQUIRED: &str = "Please enter a valid menu name.";
+
+/// The limits of the menu form (see [`super::field_checks`]): the name is a term's, at most
+/// 200 characters (`terms.name`).
+pub const MENU_RULES: [super::field_checks::FieldRule; 1] =
+    [super::field_checks::FieldRule::chars(
+        NAME,
+        "Menu Name",
+        crate::content::MAX_TERM_LENGTH,
+    )];
 
 /// Why `user` may not use the Menus screen, or `None`: it needs `edit_theme_options`, as
 /// `nav-menus` does.
@@ -207,6 +216,7 @@ pub fn nav_menus_resource(theme: &Theme, types: Vec<(MenuObjectType, String)>) -
         sortable,
         searchable,
     };
+    super::field_checks::register_rules(NAV_MENUS, &MENU_RULES);
     let mut resource = super::stay_on_edit(RuntimeResource::new(
         NAV_MENUS,
         "Menus",
@@ -1067,6 +1077,12 @@ impl RuntimeData for NavMenusData {
                 .map_err(menu_error)?;
             Ok(u64::from(deleted))
         })
+    }
+
+    /// The limits of [`MENU_RULES`], before the save: a name too long shows its message on the
+    /// field, with 422.
+    fn validate_form(&self, form: &FormInput, _operation: Operation) -> FieldErrors {
+        super::field_checks::refusals(&MENU_RULES, form)
     }
 }
 

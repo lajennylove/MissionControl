@@ -44,7 +44,10 @@ use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use mission_control_core::admin::{CATEGORY_SCREEN, SeoScreen, SettingsScreen, field_attributes};
+use ignite_panel::ignite_core::{FieldKindDef, runtime_resource};
+use mission_control_core::admin::{
+    CATEGORY_SCREEN, SeoScreen, SettingsScreen, field_attributes, field_checks,
+};
 use mission_control_core::content::{Post, PostStatus, Taxonomy, Term, is_email};
 use mission_control_core::types::PostTypeResources;
 use orbit_orm::{Database, Error, Model};
@@ -194,16 +197,21 @@ impl Fairing for FormViews {
         };
         // Every form's date and time takes any minute (see `with_second_steps`).
         let mut html = with_second_steps(&html);
+        // Every form's fields carry their HTML constraints, which the browser checks first, and
+        // the short script that shows each refusal under its field (see `with_form_constraints`).
+        let new = matches!(page, FormPage::New(_));
+        html = match SettingsScreen::from_slug(slug) {
+            Some(screen) => with_field_constraints(&html, screen),
+            None => with_form_constraints(&html, slug, new),
+        };
+        html = with_field_check_script(&html);
         if let (FormPage::Edit(_, id), Some(title)) = (
             &page,
             SettingsScreen::from_slug(slug)
                 .map(|screen| screen.title())
                 .or_else(|| SeoScreen::from_slug(slug).map(SeoScreen::title)),
         ) {
-            let mut html = with_screen_title(&html, title, *id);
-            if let Some(screen) = SettingsScreen::from_slug(slug) {
-                html = with_field_constraints(&html, screen);
-            }
+            let html = with_screen_title(&html, title, *id);
             response.set_sized_body(html.len(), Cursor::new(html));
             return;
         }
@@ -240,7 +248,6 @@ impl Fairing for FormViews {
             }
             FormPage::New(_) => HashSet::new(),
         };
-        let new = matches!(page, FormPage::New(_));
         if post_type.is_some() {
             html = edit_select(&html, "status", |options| {
                 // WordPress's New screen has no Trash: a post goes there once it exists.
@@ -286,8 +293,80 @@ fn with_field_constraints(html: &str, screen: SettingsScreen) -> String {
     html
 }
 
-/// `html`, with `attrs` added to the `<input>` and `<select>` tags named `field`, before each
-/// tag's `>`. A hidden input is left alone.
+/// The kinds of field whose input takes `required`: a checkbox's, a password's on an edit form
+/// (blank keeps the stored one), a rich text editor's (its textarea is hidden) and a structured
+/// field's are left out.
+fn takes_required(kind: &FieldKindDef, new: bool) -> bool {
+    match kind {
+        FieldKindDef::Password => new,
+        FieldKindDef::Text
+        | FieldKindDef::Textarea
+        | FieldKindDef::Number
+        | FieldKindDef::Decimal(_)
+        | FieldKindDef::Select(_)
+        | FieldKindDef::Lookup
+        | FieldKindDef::Date
+        | FieldKindDef::DateTime
+        | FieldKindDef::Email
+        | FieldKindDef::Url
+        | FieldKindDef::Color => true,
+        _ => false,
+    }
+}
+
+/// `html`, the form of the screen `slug` (`new` on its New screen), with the HTML constraints of
+/// its fields: `required` on each required field (see [`takes_required`]), and the length and
+/// range limits its data layer checks on save (`field_checks::rules_for`). The browser checks
+/// them before the form is sent; the server checks the same and refuses what gets through.
+fn with_form_constraints(html: &str, slug: &str, new: bool) -> String {
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    if let Some(resource) = runtime_resource(slug) {
+        for field in resource.fields() {
+            if field.required && takes_required(&field.kind, new) {
+                attrs.push((field.name.clone(), " required".to_owned()));
+            }
+        }
+    }
+    for (field, html_attrs) in field_checks::attributes(&field_checks::rules_for(slug)) {
+        attrs.push((field.to_owned(), html_attrs));
+    }
+    let mut html = html.to_owned();
+    for (field, field_attrs) in attrs {
+        html = add_attributes(&html, &field, &field_attrs);
+    }
+    html
+}
+
+/// The short check that runs before a form is sent: the browser refuses a value its HTML
+/// constraints refuse, and this script shows each refused field's message under the field, in
+/// the markup of the server's own field message, until the value is changed to one that passes.
+const FIELD_CHECK_SCRIPT: &str = "<script data-mc-field-check>(function(){\
+function box(c){var f=c.closest('[data-ignite-field]')||c.parentNode,\
+p=f.querySelector('[data-mc-client-error]');if(!p){p=document.createElement('p');\
+p.className='mt-1.5 mb-0 text-sm text-error-emphasis mc-field-error';\
+p.setAttribute('data-mc-client-error','');p.setAttribute('role','alert');f.appendChild(p);}\
+return p;}\
+document.addEventListener('invalid',function(e){var c=e.target;if(!c.form)return;\
+box(c).textContent=c.validationMessage;c.setAttribute('aria-invalid','true');},true);\
+document.addEventListener('input',function(e){var c=e.target;if(!c.form||!c.closest)return;\
+var f=c.closest('[data-ignite-field]')||c.parentNode,p=f.querySelector('[data-mc-client-error]');\
+if(p&&c.checkValidity()){p.remove();c.removeAttribute('aria-invalid');}},true);\
+})();</script>";
+
+/// `html` with [`FIELD_CHECK_SCRIPT`] before its `</body>`, once.
+fn with_field_check_script(html: &str) -> String {
+    if html.contains("data-mc-field-check") {
+        return html.to_owned();
+    }
+    match html.rfind("</body>") {
+        Some(at) => format!("{}{FIELD_CHECK_SCRIPT}{}", &html[..at], &html[at..]),
+        None => html.to_owned(),
+    }
+}
+
+/// `html`, with `attrs` added to the `<input>`, `<select>` and `<textarea>` tags named `field`,
+/// before each tag's `>`. An attribute the tag has already is not added again, and a hidden
+/// input is left alone.
 fn add_attributes(html: &str, field: &str, attrs: &str) -> String {
     let marker = format!("name=\"{field}\"");
     let mut inserts = Vec::new();
@@ -302,18 +381,34 @@ fn add_attributes(html: &str, field: &str, attrs: &str) -> String {
             continue;
         };
         let tag = &html[open..close];
-        if (!tag.starts_with("<input") && !tag.starts_with("<select"))
+        if (!tag.starts_with("<input")
+            && !tag.starts_with("<select")
+            && !tag.starts_with("<textarea"))
             || tag.contains("type=\"hidden\"")
         {
             continue;
         }
-        inserts.push(close);
+        // Each attribute (` required`, ` maxlength="255"`) once.
+        let missing: String = attrs
+            .split(' ')
+            .filter(|attr| !attr.is_empty())
+            .filter(|attr| {
+                let key = attr.split('=').next().unwrap_or(attr);
+                !tag.contains(&format!(" {key}="))
+                    && !tag.contains(&format!(" {key} "))
+                    && !tag.ends_with(&format!(" {key}"))
+            })
+            .map(|attr| format!(" {attr}"))
+            .collect();
+        if !missing.is_empty() {
+            inserts.push((close, missing));
+        }
     }
     let mut out = String::with_capacity(html.len() + inserts.len() * attrs.len());
     let mut last = 0;
-    for close in inserts {
+    for (close, missing) in inserts {
         out.push_str(&html[last..close]);
-        out.push_str(attrs);
+        out.push_str(&missing);
         last = close;
     }
     out.push_str(&html[last..]);
