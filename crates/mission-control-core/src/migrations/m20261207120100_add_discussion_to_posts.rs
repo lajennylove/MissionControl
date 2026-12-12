@@ -16,7 +16,7 @@ use orbit_orm::schema;
 /// before.
 pub(super) fn migration() -> Migration {
     Migration::schema(
-        "20261207120000_add_discussion_to_posts",
+        "20261207120100_add_discussion_to_posts",
         vec![schema::table("posts", |t| {
             t.string("comment_status").length(20).default("closed");
             t.string("ping_status").length(20).default("closed");
