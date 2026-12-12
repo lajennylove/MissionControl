@@ -2,7 +2,7 @@
  * Mission Control's media library grid (Task A8). GPL-2.0-or-later.
  *
  * WordPress's Media Library in its grid mode: the attachments as thumbnails (each with its
- * alternative text as its `alt`), newest first, a search, "Showing X of Y media items" and the
+ * alternative text as its `alt`), newest first, 80 at a time, a type filter and a search, "Showing X of Y media items" and the
  * "Load more" button WordPress shows since 5.8 (its infinite scrolling is off by default,
  * `media_library_infinite_scrolling`), and the attachment details panel of the selected item,
  * with its edit link and Delete permanently. The page (`/mc-admin/attachment`) is Mission Control's; the
@@ -24,12 +24,16 @@
   var status = root.querySelector('.mc-grid-status');
   var count = root.querySelector('.mc-grid-count');
   var search = root.querySelector('#mc-grid-search');
+  var filter = root.querySelector('#mc-grid-filter');
   var details = root.querySelector('.mc-grid-details');
-  var PER_PAGE = 40;
+  // WordPress's media grid asks for 80 at a time (`wp.media.model.Query`); the page says how many.
+  var PER_PAGE = parseInt(root.getAttribute('data-per-page') || '80', 10) || 80;
   var page = 0;
   var totalPages = 1;
   var total = 0;
   var query = '';
+  /** The type filter (`image`, `audio`, `video`), or '' for every type. */
+  var type = filter ? filter.value : '';
   var items = {};
   /** The latest request: an older answer that arrives later is dropped. */
   var latest = 0;
@@ -72,8 +76,12 @@
     url.searchParams.set('action', 'query-attachments');
     url.searchParams.set('page', String(page));
     url.searchParams.set('per_page', String(PER_PAGE));
+    // "Load more" asks for the next page of the same search and filter.
     if (query) {
       url.searchParams.set('search', query);
+    }
+    if (type) {
+      url.searchParams.set('type', type);
     }
     status.textContent = 'Loading…';
     more.hidden = true;
@@ -222,8 +230,12 @@
     links.appendChild(edit);
     if (item.url) {
       links.appendChild(document.createTextNode(' | '));
-      var view = el('a', null, 'View media file');
+      // WordPress's label when attachment pages are off, its default since 6.4
+      // (`tmpl-attachment-details-two-column`); the file opens in a new tab.
+      var view = el('a', 'mc-grid-view', 'View media file');
       view.href = item.url;
+      view.target = '_blank';
+      view.rel = 'noopener';
       links.appendChild(view);
     }
     details.appendChild(links);
@@ -271,6 +283,10 @@
   function searchNow() {
     window.clearTimeout(timer);
     var typed = search.value.trim();
+    // As WordPress's search (`wp.media.view.Search`): two characters or more, else no search.
+    if (typed.length < 2) {
+      typed = '';
+    }
     if (typed === query) {
       return;
     }
@@ -283,6 +299,13 @@
     timer = window.setTimeout(searchNow, 300);
   });
   search.addEventListener('search', searchNow);
+  if (filter) {
+    filter.addEventListener('change', function () {
+      type = filter.value;
+      details.hidden = true;
+      load(true);
+    });
+  }
   search.addEventListener('keydown', function (event) {
     if (event.key === 'Enter') {
       event.preventDefault();
