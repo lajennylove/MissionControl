@@ -11,6 +11,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug info makes the test binaries too big for the runner's linker: `ld` died with a bus error
+  # (signal 7) on mission-control-core's test binaries. The local builds use the same setting.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   lint:
