@@ -47,19 +47,21 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ignite_core::{
-    ActingUser, ColumnDef, Direction, FieldDef, FieldKindDef, ListFilter, ListQuery, Page, Policy,
-    Row, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, ValidationError,
+    ActingUser, ColumnDef, Direction, FieldDef, FieldErrors, FieldKindDef, FormInput, ListFilter,
+    ListQuery, Operation, Page, Policy, Row, RuntimeData, RuntimeError, RuntimeFuture,
+    RuntimeResource, ValidationError,
 };
 use orbit_orm::{Database, Error, Value as Sql, raw};
 use serde_json::{Value, json};
 
+use super::field_checks::{self, FieldRule};
 use super::location_fields::{self, LocationField};
 use super::navigation;
 use super::posts::{PostScreen, Refusal};
 use super::settings::refused_save;
 use crate::content::{
     MAX_FILTERED_BYTES, MAX_TERM_LENGTH, NewTerm, Taxonomy, Term, TermChanges, TermError,
-    default_term_ids, kses_data, sanitize_text_field, terms_by_term_id,
+    default_term_ids, kses_data, sanitize_text_field, sanitize_title, terms_by_term_id,
 };
 use crate::front::escape_like;
 use crate::hooks::Hooks;
@@ -113,6 +115,25 @@ pub const OWN_PARENT_CATEGORY: &str = "A category cannot be its own parent.";
 /// has no message of its own for it: its limit is the size of the `terms.name` column
 /// (`varchar(200)`), which the database enforces.
 pub const NAME_TOO_LONG: &str = "Name must not exceed 200 characters.";
+
+/// The refusal of a slug longer than [`MAX_TERM_LENGTH`] characters, as it is stored
+/// (`sanitize_title`), on the Slug field: the size of the `terms.slug` column (`varchar(200)`).
+pub const SLUG_TOO_LONG: &str = "Slug must not exceed 200 characters.";
+
+/// The limits of a term screen's form, checked before the save (see [`field_checks`]): the
+/// slug's length. The name's is checked on the name as it is stored (`name_refusal`).
+pub fn term_rules() -> [FieldRule; 1] {
+    [FieldRule::chars(SLUG, "Slug", MAX_TERM_LENGTH).with_message(SLUG_TOO_LONG)]
+}
+
+/// The HTML constraints of a term screen's form: the slug's and the name's lengths.
+fn term_html_rules() -> [FieldRule; 2] {
+    let [slug] = term_rules();
+    [
+        FieldRule::chars(NAME, "Name", MAX_TERM_LENGTH).with_message(NAME_TOO_LONG),
+        slug,
+    ]
+}
 
 /// The refusal of a name another term has, on the Name field: Ignite's message for a unique
 /// violation, as the create form shows it.
@@ -306,6 +327,7 @@ fn screen_resource(
             .into_iter()
             .unzip();
     fields.extend(group_fields);
+    field_checks::register_rules(&screen.slug, &term_html_rules());
     let mut resource = super::stay_on_edit(RuntimeResource::new(
         screen.slug.clone(),
         screen.title.clone(),
@@ -531,6 +553,15 @@ fn taken(screen: &str, field: &str) -> Error {
     Error::UniqueViolation {
         index: Some(format!("{screen}_{field}_unique")),
     }
+}
+
+/// The Slug field's refusal of `input` ([`SLUG_TOO_LONG`]): a given slug longer, as it is
+/// stored (`sanitize_title`, which writes a non-ASCII letter as its percent-encoded bytes), than
+/// [`MAX_TERM_LENGTH`] characters. The terms API refuses it too, as a server error.
+fn slug_refusal(input: &Row) -> Option<ValidationError> {
+    let slug = text(input, SLUG)?;
+    (sanitize_title(&slug).chars().count() > MAX_TERM_LENGTH)
+        .then(|| ValidationError::with_messages([(SLUG, SLUG_TOO_LONG)]))
 }
 
 /// A text value of the form's row: `None` when the key is missing, `Some("")` when it is null.
@@ -897,6 +928,9 @@ impl RuntimeData for TermsData {
             if let Some(refused) = self.name_refusal(db, Some(id), &input).await? {
                 return Ok(Err(refused));
             }
+            if let Some(refused) = slug_refusal(&input) {
+                return Ok(Err(refused));
+            }
             self.update(db, id, input).await.map(Ok)
         })
     }
@@ -911,6 +945,9 @@ impl RuntimeData for TermsData {
     ) -> RuntimeFuture<'a, Result<Row, ValidationError>> {
         Box::pin(async move {
             if let Some(refused) = self.name_refusal(db, None, &input).await? {
+                return Ok(Err(refused));
+            }
+            if let Some(refused) = slug_refusal(&input) {
                 return Ok(Err(refused));
             }
             self.create(db, input).await.map(Ok)
@@ -941,6 +978,11 @@ impl RuntimeData for TermsData {
                 Ok(Vec::new())
             }
         })
+    }
+    /// The limits of [`term_rules`], before Ignite saves: a slug too long shows its message on
+    /// its field, with 422.
+    fn validate_form(&self, form: &FormInput, _operation: Operation) -> FieldErrors {
+        field_checks::refusals(&term_rules(), form)
     }
 }
 

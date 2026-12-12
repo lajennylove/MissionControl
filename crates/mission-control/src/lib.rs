@@ -81,7 +81,7 @@ pub mod mail;
 mod rest;
 mod uploads;
 
-pub use admin::ADMIN_PATH;
+pub use admin::{ADMIN_PATH, user_lifecycle};
 pub use editor::{INCLUDES_PATH, TINYMCE_VERSION, editor_script_url, editor_version};
 pub use rest::auth::{RestAuth, RestUser};
 

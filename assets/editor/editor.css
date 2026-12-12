@@ -487,6 +487,12 @@
   width: auto;
   min-width: 12rem;
 }
+/* The type filter, as WordPress's "All media items" select before the search. */
+.mc-grid-toolbar #mc-grid-filter {
+  flex: 0 1 12rem;
+  width: auto;
+  margin-right: 1rem;
+}
 .mc-grid-add {
   margin-left: 0.5rem;
   font-size: 0.875rem;

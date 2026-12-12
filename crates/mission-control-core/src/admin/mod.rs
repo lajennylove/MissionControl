@@ -12,6 +12,7 @@ use ignite_core::{RedirectAfter, ResourceAction, RuntimeResource};
 pub mod admin_email;
 pub mod appearance;
 pub mod dashboard;
+pub mod field_checks;
 pub mod location_fields;
 pub mod locks;
 pub mod mail;

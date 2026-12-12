@@ -155,6 +155,7 @@ use rocket::{Build, Data, Request, Rocket};
 
 pub(crate) use locks::App;
 pub(crate) use post_tools::may_preview;
+pub use users::user_lifecycle;
 
 use crate::editor::editor_script_url;
 use crate::rest::auth::AuthSettings;
@@ -162,6 +163,7 @@ use crate::rest::auth::AuthSettings;
 mod avatars;
 mod chrome;
 mod forms;
+mod location_boxes;
 mod locks;
 mod mail_screen;
 mod media;
@@ -328,7 +330,7 @@ pub(crate) async fn mount_panel(
         .cloned();
     // Ignite first: it reserves its own pages' slugs (`login`, `profile`, ...) before a post type
     // can take one; such a type is then refused below instead of stopping the panel.
-    let mut panel = Ignite::new()
+    let mut panel = users::user_lifecycle(Ignite::new())
         .mount(ADMIN_PATH)
         .brand_name(BRAND_NAME)
         // The panel's mail (the password reset) goes through the app's one mail function.
@@ -596,6 +598,7 @@ pub(crate) async fn mount_panel(
         .attach(mail_screen::MailScreenShown)
         .attach(plugin_surfaces)
         .attach(forms::FormViews)
+        .attach(location_boxes::LocationBoxes)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
         .attach(profile::IgniteProfileView)

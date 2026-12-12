@@ -40,7 +40,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
-use ignite_panel::authz;
 use ignite_panel::ignite_core::{
     ActingUser, ActionAbility, BulkAction, ColumnDef, FieldDef, FieldErrors, FieldKindDef,
     FormInput, ListQuery, Operation, Page, Row, RowAction, RuntimeData, RuntimeFuture,
@@ -48,6 +47,8 @@ use ignite_panel::ignite_core::{
 };
 use ignite_panel::role_label;
 use ignite_panel::screens::{ROLES_SLUG, USERS_SLUG, UsersData, roles_resource, users_resource};
+use ignite_panel::{Ignite, authz};
+use mission_control_core::admin::field_checks::{self, FieldRule};
 use mission_control_core::admin::location_fields::{self, LocationField};
 use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
@@ -59,7 +60,8 @@ use mission_control_core::hooks::payloads::{ProfileUpdate, UserRegister};
 use mission_control_core::types::{FieldLocation, Registry};
 use mission_control_core::users::new_user_notice;
 use mission_control_core::users::profile::{
-    EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
+    EMAIL_EXISTS, EMAIL_TOO_LONG, INVALID_EMAIL, INVALID_USERNAME, MAX_EMAIL_CHARS,
+    MAX_USERNAME_CHARS, USERNAME_TOO_LONG, normalize_url, validate_username,
 };
 use mission_control_core::users::{
     ADMINISTRATOR, IGNITE_SUPER_ADMIN, WORDPRESS_ROLES, default_role, new_user_default_role,
@@ -73,6 +75,18 @@ use rocket::{Request, Response};
 use serde_json::{Value, json};
 
 use super::ADMIN_PATH;
+
+/// Registers the profile layer's user lifecycle callbacks on `ignite` (Task 8.1): each user Ignite
+/// creates gets its `user_profiles` row in the creation's transaction, and each user it deletes
+/// loses it with its meta, from the panel and from the app's `ignite` console alike. (The
+/// installer creates its administrator before any panel is built; its `sync_nicenames` call
+/// writes that row.)
+pub fn user_lifecycle(ignite: Ignite) -> Ignite {
+    use mission_control_core::users::profile::{create_profile, delete_profile};
+    ignite
+        .on_user_created(create_profile)
+        .on_user_deleted(delete_profile)
+}
 
 /// The slug of the "Your Profile" entry, which opens the panel's profile page.
 pub(crate) const PROFILE_SLUG: &str = "your-profile";
@@ -184,6 +198,7 @@ pub(crate) fn users_screen(hooks: Option<Arc<Hooks>>, registry: Arc<Registry>) -
                 location_fields::group_applies_to_user(&registry, &group, &roles)
             });
     }
+    field_checks::register_rules(&resource.slug, &USER_RULES);
     resource.data = Arc::new(McUsersData {
         hooks,
         registry,
@@ -700,7 +715,6 @@ impl RuntimeData for McUsersData {
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_register(db, id).await;
             self.with_profile(db, row).await
         })
@@ -712,7 +726,6 @@ impl RuntimeData for McUsersData {
             let row = UsersData.update(db, id, input.clone()).await?;
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_update(id).await;
             self.with_profile(db, row).await
         })
@@ -777,7 +790,6 @@ impl RuntimeData for McUsersData {
             let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_register(db, id).await;
             Ok(Ok(self.with_profile(db, row).await?))
         })
@@ -809,7 +821,6 @@ impl RuntimeData for McUsersData {
             };
             Self::save_profile(db, id, &input).await?;
             self.save_fields(db, id, &input).await?;
-            mission_control_core::users::nicename::sync_nicenames(db).await?;
             self.fired_update(id).await;
             Ok(Ok(self.with_profile(db, row).await?))
         })
@@ -833,10 +844,22 @@ impl RuntimeData for McUsersData {
         })
     }
 
+    /// Ignite's checks of the users form, and the lengths WordPress stores ([`USER_RULES`]).
     fn validate_form(&self, form: &FormInput, operation: Operation) -> FieldErrors {
-        UsersData.validate_form(form, operation)
+        let mut errors = UsersData.validate_form(form, operation);
+        for (field, message) in field_checks::refusals(&USER_RULES, form) {
+            errors.entry(field).or_insert(message);
+        }
+        errors
     }
 }
+
+/// The lengths `wp_insert_user` refuses, with its messages: a username longer than 60
+/// characters and an email longer than 100 (the website's is `normalize_url`'s).
+const USER_RULES: [FieldRule; 2] = [
+    FieldRule::chars("name", "Username", MAX_USERNAME_CHARS).with_message(USERNAME_TOO_LONG),
+    FieldRule::chars("email", "Email", MAX_EMAIL_CHARS).with_message(EMAIL_TOO_LONG),
+];
 
 /// WordPress's "Generate password" button beside the password of Add New User and Edit User
 /// (`user-new`'s `wp-generate-pw`): it fills the field with a new 24-character password,

@@ -964,6 +964,11 @@ async fn flow(scratch: &ScratchDatabase) {
     ))
     .await;
 
+    Box::pin(the_grid_loads_more_searches_and_links_the_file(
+        &client, &editor,
+    ))
+    .await;
+
     // A subscriber may not upload or list.
     sign_in(&client, &subscriber).await;
     let csrf = dashboard_token(&client).await;
@@ -1206,4 +1211,169 @@ async fn an_author_manages_their_own_media(
         assert!(Post::query().find(db, id).await.unwrap().is_none(), "{id}");
     }
     sign_out(client).await;
+}
+
+/// The ids, file names and `X-MC-TotalPages` of one `query-attachments` answer, with its total.
+async fn grid_page(client: &Client, query: &str) -> (Vec<i64>, Vec<String>, String, String) {
+    let response = client
+        .get(format!(
+            "/mc-admin/admin-ajax?action=query-attachments{query}"
+        ))
+        .dispatch()
+        .await;
+    let pages = header(&response, "X-MC-TotalPages");
+    let (status, body, total) = json_of(response).await;
+    assert_eq!(status, Status::Ok, "{query}: {body}");
+    let items = body["data"].as_array().cloned().unwrap_or_default();
+    let ids = items.iter().map(|i| i["id"].as_i64().unwrap()).collect();
+    let names = items
+        .iter()
+        .map(|i| i["filename"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    (ids, names, total, pages)
+}
+
+/// The grid's Load more, search and filter, and the details panel's link to the file, as
+/// WordPress's media grid (`wp.media.model.Query`, 80 items a request; `wp_ajax_query_attachments`
+/// with `s`; `tmpl-attachment-details-two-column`'s "View media file").
+async fn the_grid_loads_more_searches_and_links_the_file(client: &Client, editor: &str) {
+    // Each part boxed: the test thread's stack holds the flow's frames already.
+    let (csrf, uploaded) = Box::pin(grid_uploads(client, editor)).await;
+    Box::pin(grid_pages(client, &csrf, &uploaded)).await;
+    Box::pin(grid_script(client)).await;
+    for id in uploaded {
+        let response = post(
+            client,
+            &format!("/mc-admin/attachment/{id}/delete"),
+            &[("_token", &csrf)],
+        )
+        .await;
+        assert_eq!(response.status(), Status::SeeOther, "{id}");
+    }
+    sign_out(client).await;
+}
+
+/// Signs `editor` in and uploads seven small images; their token and ids, oldest first.
+async fn grid_uploads(client: &Client, editor: &str) -> (String, Vec<i64>) {
+    sign_in(client, editor).await;
+    let csrf = dashboard_token(client).await;
+    let tiny = jpeg_bytes(8, 8);
+    let mut uploaded = Vec::new();
+    for name in [
+        "browse-1.jpg",
+        "browse-2.jpg",
+        "browse-3.jpg",
+        "browse-4.jpg",
+        "browse-5.jpg",
+        "pier-1.jpg",
+        "pier-2.jpg",
+    ] {
+        let response = upload(client, Some(&csrf), &[], Some((name, &tiny))).await;
+        let (status, body, _) = json_of(response).await;
+        assert_eq!(status, Status::Ok, "{name}: {body}");
+        uploaded.push(body["data"]["id"].as_i64().unwrap());
+    }
+    (csrf, uploaded)
+}
+
+/// The grid's markup, its pages, the search and the filter.
+async fn grid_pages(client: &Client, csrf: &str, uploaded: &[i64]) {
+    // The grid asks for WordPress's page size, 80 (`wp.media.model.Query`'s `posts_per_page`),
+    // and has WordPress's type filter next to the search.
+    let (status, grid) = get(client, "/mc-admin/attachment?mode=grid").await;
+    assert_eq!(status, Status::Ok, "{grid}");
+    assert!(grid.contains("data-per-page=\"80\""), "{grid}");
+    assert!(grid.contains("<select id=\"mc-grid-filter\""), "{grid}");
+    assert!(
+        grid.contains("<option value=\"\" selected>All media items</option>"),
+        "{grid}"
+    );
+    assert!(
+        grid.contains("<option value=\"image\">Images</option>"),
+        "{grid}"
+    );
+
+    // The first page and the next ones: every item once, newest first.
+    let (all, _, total, _) = grid_page(client, "&per_page=80").await;
+    let count: usize = total.parse().unwrap();
+    assert!(count >= 7, "{total}");
+    assert_eq!(all.len(), count.min(80));
+    assert_eq!(
+        &all[..7],
+        uploaded.iter().rev().copied().collect::<Vec<_>>()
+    );
+    let (first, _, _, pages) = grid_page(client, "&per_page=3&page=1").await;
+    assert_eq!(first, all[..3]);
+    assert_eq!(pages, count.div_ceil(3).to_string());
+    let (second, _, _, _) = grid_page(client, "&per_page=3&page=2").await;
+    assert_eq!(second, all[3..6]);
+
+    // The next page keeps the search: only the matching items, on every page.
+    let (one, names_one, total, pages) =
+        grid_page(client, "&search=browse&per_page=2&page=1").await;
+    assert_eq!((total.as_str(), pages.as_str()), ("5", "3"));
+    let (two, names_two, _, _) = grid_page(client, "&search=browse&per_page=2&page=2").await;
+    let (three, names_three, _, _) = grid_page(client, "&search=browse&per_page=2&page=3").await;
+    assert_eq!((one.len(), two.len(), three.len()), (2, 2, 1));
+    for name in names_one.iter().chain(&names_two).chain(&names_three) {
+        assert!(name.starts_with("browse-"), "{name}");
+    }
+    // ... and the filter.
+    let (_, _, total, _) = grid_page(client, "&search=browse&type=image&per_page=2&page=2").await;
+    assert_eq!(total, "5");
+    let (none, _, total, _) = grid_page(client, "&search=browse&type=audio").await;
+    assert_eq!((none.len(), total.as_str()), (0, "0"));
+
+    // The search matches a title, and a file name the title no longer shows.
+    let renamed = uploaded[5];
+    let response = post(
+        client,
+        &format!("/mc-admin/attachment/{renamed}"),
+        &[("_token", csrf), ("title", "Lighthouse keeper at noon")],
+    )
+    .await;
+    assert_eq!(response.status(), Status::SeeOther);
+    let (found, _, _, _) = grid_page(client, "&search=keeper").await;
+    assert_eq!(found, [renamed]);
+    let (found, _, _, _) = grid_page(client, "&search=pier-1").await;
+    assert_eq!(found, [renamed]);
+
+    // An empty search is no search: the full list.
+    for empty in ["&search=", "&search=%20%20"] {
+        let (ids, _, total, _) = grid_page(client, &format!("{empty}&per_page=80")).await;
+        assert_eq!((ids, total), (all.clone(), count.to_string()), "{empty}");
+    }
+}
+
+/// The grid's script.
+async fn grid_script(client: &Client) {
+    // The grid's script: the page size from the page, the search and the filter on every
+    // request, and the details panel's "View media file" opening the file in a new tab.
+    let response = client
+        .get(format!(
+            "/mc-includes/js/media-grid.js?ver={}",
+            editor_version()
+        ))
+        .dispatch()
+        .await;
+    let script = response.into_string().await.unwrap();
+    assert!(
+        script.contains("getAttribute('data-per-page')"),
+        "page size"
+    );
+    assert!(
+        script.contains("url.searchParams.set('search', query)"),
+        "search"
+    );
+    assert!(
+        script.contains("url.searchParams.set('type', type)"),
+        "filter"
+    );
+    assert!(
+        script.contains("el('a', 'mc-grid-view', 'View media file')"),
+        "link"
+    );
+    assert!(script.contains("view.href = item.url;"), "the file");
+    assert!(script.contains("view.target = '_blank';"), "a new tab");
+    assert!(script.contains("view.rel = 'noopener';"), "noopener");
 }
