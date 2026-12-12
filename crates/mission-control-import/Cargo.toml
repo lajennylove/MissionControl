@@ -10,3 +10,5 @@ publish.workspace = true
 [dependencies]
 # Streaming XML reader for WXR (MIT). Namespace-aware, so `wp:`, `dc:` and `content:` resolve by URI.
 quick-xml = "0.42"
+# Rust values of PHP serialised meta, as JSON (MIT OR Apache-2.0).
+serde_json = "1"
