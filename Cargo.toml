@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/mission-control",
     "crates/mission-control-core",
+    "crates/mission-control-import",
     "crates/mission-control-app",
     "crates/mission-control-testing",
 ]

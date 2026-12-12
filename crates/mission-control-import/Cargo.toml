@@ -1,0 +1,12 @@
+[package]
+name = "mission-control-import"
+description = "Imports WordPress WXR exports into Mission Control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Streaming XML reader for WXR (MIT). Namespace-aware, so `wp:`, `dc:` and `content:` resolve by URI.
+quick-xml = "0.42"
