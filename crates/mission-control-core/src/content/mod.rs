@@ -71,7 +71,8 @@ pub use revision::{
 };
 pub use shortcode::{Attributes, InvalidShortcodeTag, Shortcodes};
 pub use slug::{
-    MAX_SLUG_LENGTH, find_by_old_slug, is_hierarchical, make_slug, unique_slug, unique_slug_for,
+    MAX_SLUG_LENGTH, find_by_old_slug, is_hierarchical, make_slug, sanitize_title, unique_slug,
+    unique_slug_for,
 };
 pub use taxonomy::{
     MAX_TERM_LENGTH, NewTerm, Taxonomy, Term, TermChanges, TermError, default_term_ids,

@@ -46,6 +46,16 @@ use crate::types::{
 /// The manager's slug.
 pub const POST_TYPES: &str = "post-types";
 
+/// The limits of the post type form (see [`crate::admin::field_checks`]): the Menu Position is
+/// an `int`, as `register_post_type` takes it.
+const POST_TYPE_RULES: [crate::admin::field_checks::FieldRule; 1] =
+    [crate::admin::field_checks::FieldRule::between(
+        MENU_POSITION,
+        "Menu Position",
+        crate::admin::field_checks::INT_RANGE.0,
+        crate::admin::field_checks::INT_RANGE.1,
+    )];
+
 const PLURAL: &str = "plural_label";
 const SINGULAR: &str = "singular_label";
 const TAXONOMIES: &str = "taxonomies";
@@ -157,6 +167,7 @@ pub fn post_types_resource(managers: Managers) -> RuntimeResource {
         .iter()
         .map(|(s, l)| (s.as_str().to_owned(), (*l).to_owned()))
         .collect();
+    crate::admin::field_checks::register_rules(POST_TYPES, &POST_TYPE_RULES);
     let mut resource = super::super::stay_on_edit(RuntimeResource::new(
         POST_TYPES,
         "Post Types",
@@ -649,6 +660,16 @@ impl RuntimeData for PostTypesData {
             return Box::pin(async move { Ok(icon_choices(current.as_deref())) });
         }
         self.options_for(db, user, field)
+    }
+
+    /// The limits of [`POST_TYPE_RULES`], before the save: a value past them shows its message on
+    /// its field, with 422, where it was dropped before.
+    fn validate_form(
+        &self,
+        form: &ignite_core::FormInput,
+        _operation: ignite_core::Operation,
+    ) -> ignite_core::FieldErrors {
+        crate::admin::field_checks::refusals(&POST_TYPE_RULES, form)
     }
 }
 

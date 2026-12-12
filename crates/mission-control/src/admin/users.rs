@@ -48,6 +48,7 @@ use ignite_panel::ignite_core::{
 use ignite_panel::role_label;
 use ignite_panel::screens::{ROLES_SLUG, USERS_SLUG, UsersData, roles_resource, users_resource};
 use ignite_panel::{Ignite, authz};
+use mission_control_core::admin::field_checks::{self, FieldRule};
 use mission_control_core::admin::location_fields::{self, LocationField};
 use mission_control_core::admin::navigation;
 use mission_control_core::admin::{ScreenCaps, stay_on_edit};
@@ -59,7 +60,8 @@ use mission_control_core::hooks::payloads::{ProfileUpdate, UserRegister};
 use mission_control_core::types::{FieldLocation, Registry};
 use mission_control_core::users::new_user_notice;
 use mission_control_core::users::profile::{
-    EMAIL_EXISTS, INVALID_EMAIL, INVALID_USERNAME, normalize_url, validate_username,
+    EMAIL_EXISTS, EMAIL_TOO_LONG, INVALID_EMAIL, INVALID_USERNAME, MAX_EMAIL_CHARS,
+    MAX_USERNAME_CHARS, USERNAME_TOO_LONG, normalize_url, validate_username,
 };
 use mission_control_core::users::{
     ADMINISTRATOR, IGNITE_SUPER_ADMIN, WORDPRESS_ROLES, default_role, new_user_default_role,
@@ -196,6 +198,7 @@ pub(crate) fn users_screen(hooks: Option<Arc<Hooks>>, registry: Arc<Registry>) -
                 location_fields::group_applies_to_user(&registry, &group, &roles)
             });
     }
+    field_checks::register_rules(&resource.slug, &USER_RULES);
     resource.data = Arc::new(McUsersData {
         hooks,
         registry,
@@ -841,10 +844,22 @@ impl RuntimeData for McUsersData {
         })
     }
 
+    /// Ignite's checks of the users form, and the lengths WordPress stores ([`USER_RULES`]).
     fn validate_form(&self, form: &FormInput, operation: Operation) -> FieldErrors {
-        UsersData.validate_form(form, operation)
+        let mut errors = UsersData.validate_form(form, operation);
+        for (field, message) in field_checks::refusals(&USER_RULES, form) {
+            errors.entry(field).or_insert(message);
+        }
+        errors
     }
 }
+
+/// The lengths `wp_insert_user` refuses, with its messages: a username longer than 60
+/// characters and an email longer than 100 (the website's is `normalize_url`'s).
+const USER_RULES: [FieldRule; 2] = [
+    FieldRule::chars("name", "Username", MAX_USERNAME_CHARS).with_message(USERNAME_TOO_LONG),
+    FieldRule::chars("email", "Email", MAX_EMAIL_CHARS).with_message(EMAIL_TOO_LONG),
+];
 
 /// WordPress's "Generate password" button beside the password of Add New User and Edit User
 /// (`user-new`'s `wp-generate-pw`): it fills the field with a new 24-character password,

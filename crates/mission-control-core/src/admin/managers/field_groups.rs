@@ -54,6 +54,16 @@ use crate::users::role_choices;
 /// The manager's slug.
 pub const FIELD_GROUPS: &str = "field-groups";
 
+/// The limits of the field group form (see [`crate::admin::field_checks`]): the Order No. is
+/// an `int`, as ACF's `menu_order`.
+const FIELD_GROUP_RULES: [crate::admin::field_checks::FieldRule; 1] =
+    [crate::admin::field_checks::FieldRule::between(
+        MENU_ORDER,
+        "Order No.",
+        crate::admin::field_checks::INT_RANGE.0,
+        crate::admin::field_checks::INT_RANGE.1,
+    )];
+
 const TITLE: &str = "title";
 const FIELDS: &str = "fields";
 const LOCATION: &str = "location";
@@ -744,10 +754,11 @@ fn settings_for(acf_type: &str) -> Vec<&'static str> {
 /// The location parameters the editor offers, with ACF's labels: those the matcher evaluates
 /// for the screens of phase 1 (design 2.3). The options page is phase 2: no options page
 /// exists yet to choose.
-const PARAMS: [(LocationParam, &str); 6] = [
+const PARAMS: [(LocationParam, &str); 7] = [
     (LocationParam::PostType, "Post Type"),
     (LocationParam::PageTemplate, "Page Template"),
     (LocationParam::PostTemplate, "Post Template"),
+    (LocationParam::PostStatus, "Post Status"),
     (LocationParam::Taxonomy, "Taxonomy"),
     (LocationParam::UserRole, "User Role"),
     (LocationParam::CurrentUserRole, "Current User Role"),
@@ -976,6 +987,7 @@ pub fn field_groups_resource(managers: Managers) -> RuntimeResource {
         FieldKindDef::Repeater(rule),
         false,
     )];
+    crate::admin::field_checks::register_rules(FIELD_GROUPS, &FIELD_GROUP_RULES);
     let mut resource = super::super::stay_on_edit(RuntimeResource::new(
         FIELD_GROUPS,
         "Field Groups",
@@ -1560,6 +1572,19 @@ impl FieldGroupsData {
                 );
                 values
             }
+            // ACF's `ACF_Location_Post_Status::get_values`: WordPress's statuses, with their
+            // labels (`register_post_status` in `create_initial_post_types`).
+            Ok(LocationParam::PostStatus) => [
+                ("publish", "Published"),
+                ("future", "Scheduled"),
+                ("draft", "Draft"),
+                ("pending", "Pending"),
+                ("private", "Private"),
+                ("trash", "Trash"),
+            ]
+            .iter()
+            .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+            .collect(),
             Ok(LocationParam::UserRole | LocationParam::CurrentUserRole) => {
                 role_choices(db).await?
             }
@@ -1894,6 +1919,16 @@ impl RuntimeData for FieldGroupsData {
             let param = state.get(R_PARAM).and_then(Value::as_str).unwrap_or("");
             self.values_for(db, param).await
         })
+    }
+
+    /// The limits of [`FIELD_GROUP_RULES`], before the save: a value past them shows its message on
+    /// its field, with 422, where it was dropped before.
+    fn validate_form(
+        &self,
+        form: &ignite_core::FormInput,
+        _operation: ignite_core::Operation,
+    ) -> ignite_core::FieldErrors {
+        crate::admin::field_checks::refusals(&FIELD_GROUP_RULES, form)
     }
 }
 

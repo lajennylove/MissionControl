@@ -16,7 +16,8 @@
 //!   `{"success": true, "data": <the attachment>}`, or `{"success": false, "data": {"message",
 //!   "filename"}}` with the error's status.
 //! - `GET /mc-admin/admin-ajax?action=query-attachments` (Ruling R128), with `search`,
-//!   `page`, `per_page` (at most 100, 40 by default) and `type` (`image`, ...): `{"success":
+//!   `page`, `per_page` (at most 100, 40 by default; the grid asks for 80, as WordPress's does)
+//!   and `type` (`image`, ...): `{"success":
 //!   true, "data": [...]}`, with the totals in `X-MC-Total` and `X-MC-TotalPages` (WordPress's
 //!   `X-WP-*` headers, in Mission Control's names). Another `action` answers 400 with `0`, as
 //!   `admin-ajax` does.
@@ -1266,11 +1267,24 @@ pub(crate) fn with_images(html: &str, size: u32, class: &str) -> String {
     out
 }
 
-/// The grid's markup, which `assets/editor/grid.js` fills.
+/// How many attachments the grid asks for at a time: WordPress's media grid asks for 80
+/// (`wp.media.model.Query`'s `defaultArgs.posts_per_page`), and "Load more" asks for the next 80.
+const GRID_PER_PAGE: i64 = 80;
+
+/// The grid's markup, which `assets/editor/grid.js` fills: WordPress's type filter
+/// (`wp.media.view.AttachmentFilters.All`, the types the query reads) and search, the items,
+/// the details panel, and "Load more" with its count.
 fn grid_markup(token: &str) -> String {
     format!(
-        r#"<div id="mc-media-grid" data-ajax="{admin}/admin-ajax" data-admin="{admin}" data-token="{token}">
+        r#"<div id="mc-media-grid" data-ajax="{admin}/admin-ajax" data-admin="{admin}" data-token="{token}" data-per-page="{per_page}">
 <div class="mc-grid-toolbar">
+<label for="mc-grid-filter">Filter by type</label>
+<select id="mc-grid-filter" class="ig-input">
+<option value="" selected>All media items</option>
+<option value="image">Images</option>
+<option value="audio">Audio</option>
+<option value="video">Video</option>
+</select>
 <label for="mc-grid-search">Search media</label>
 <input type="search" id="mc-grid-search" class="ig-input" maxlength="200">
 </div>
@@ -1287,6 +1301,7 @@ fn grid_markup(token: &str) -> String {
 "#,
         admin = ADMIN_PATH,
         token = escape(token),
+        per_page = GRID_PER_PAGE,
     )
 }
 

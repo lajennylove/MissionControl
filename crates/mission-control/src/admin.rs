@@ -163,6 +163,7 @@ use crate::rest::auth::AuthSettings;
 mod avatars;
 mod chrome;
 mod forms;
+mod location_boxes;
 mod locks;
 mod mail_screen;
 mod media;
@@ -591,6 +592,7 @@ pub(crate) async fn mount_panel(
         .attach(mail_screen::MailScreenShown)
         .attach(plugin_surfaces)
         .attach(forms::FormViews)
+        .attach(location_boxes::LocationBoxes)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
         .attach(profile::IgniteProfileView)

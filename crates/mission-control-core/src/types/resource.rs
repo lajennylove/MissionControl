@@ -139,8 +139,11 @@
 //! The page set as the posts page still gets the select (WordPress hides it there): the resource
 //! does not know which page the form edits.
 //!
-//! Not on the form yet: comment and ping status (comments, phase 2), the post format, and the
-//! field group rules that depend on the post (page template, status, user role) and ACF's
+//! The field groups whose rules depend on the post or the signed-in user (status, template,
+//! current user role) are not Ignite fields: Mission Control renders and saves their boxes for
+//! each post (Task A7, see [`location_fields`]), through the one field [`location_fields::ACF_INPUT`].
+//!
+//! Not on the form yet: comment and ping status (comments, phase 2), the post format, and ACF's
 //! `hide_on_screen`.
 
 use std::collections::{HashMap, HashSet};
@@ -151,9 +154,10 @@ use std::time::{Duration as StdDuration, Instant};
 use chrono::{Duration, FixedOffset, NaiveDate, NaiveDateTime};
 use ignite_core::{
     ActingUser, ActionAbility, ActionResult, BadgeColor, BulkAction, ColumnDef, Direction,
-    FieldDef as IgniteFieldDef, FormLayout, Group, ListFilter, ListQuery, Page, Row, RowAction,
-    RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource, Section, ValidationError,
-    register_policy, register_runtime, unregister_policy, unregister_runtime,
+    FieldDef as IgniteFieldDef, FieldErrors, FormInput, FormLayout, Group, ListFilter, ListQuery,
+    Operation, Page, Row, RowAction, RuntimeData, RuntimeError, RuntimeFuture, RuntimeResource,
+    Section, ValidationError, register_policy, register_runtime, unregister_policy,
+    unregister_runtime,
 };
 use orbit_orm::{Database, Error, Model, Value as Sql, raw};
 use serde_json::{Value, json};
@@ -165,6 +169,7 @@ use super::definition::{
 use super::location::ScreenContext;
 use super::registry::Registry;
 use super::status_tabs;
+use crate::admin::field_checks::{self, FieldRule};
 use crate::admin::location_fields::{self, LocationField};
 use crate::admin::navigation::{PostTypePositions, place_post_type};
 use crate::admin::posts::{PostTypePolicy, Refusal};
@@ -430,6 +435,9 @@ pub struct PostTypeData {
     templates: Vec<PageTemplate>,
     taxonomies: Vec<TaxonomyField>,
     custom: Vec<LocationField>,
+    /// The field groups whose box depends on the post (Task A7): the form shows and the save
+    /// stores those that match the post being edited.
+    location_groups: Vec<super::definition::FieldGroupDef>,
     /// The type's capabilities.
     caps: PostTypeCaps,
     /// The users' capabilities and the kses limiter, for the user-aware queries.
@@ -607,6 +615,7 @@ pub fn post_type_resource_with_access(
         },
         taxonomies: Vec::new(),
         custom: Vec::new(),
+        location_groups: location_fields::post_dependent_groups(registry, slug),
         caps: def.caps(),
         access,
     };
@@ -737,9 +746,11 @@ pub fn post_type_resource_with_access(
             crate::seo::schema_group(),
         ]
     });
+    // A group whose rules depend on the post is shown, for each post, in a box of its own.
     for group in registry
         .groups_for(&ScreenContext::post(slug))
         .into_iter()
+        .filter(|group| !super::location::depends_on_post(group))
         .chain(seo_groups.into_iter().flatten())
     {
         let mut section = Section::make(group.title.clone());
@@ -754,6 +765,20 @@ pub fn post_type_resource_with_access(
             data.custom.push(custom);
         }
         group_sections.push((group.position, section));
+    }
+    // The boxes of the groups that depend on the post: one field carries their inputs, in a card
+    // of its own, which the admin replaces with the boxes that match the post.
+    if !data.location_groups.is_empty() && names.insert(location_fields::ACF_INPUT.to_owned()) {
+        fields.push(field(
+            location_fields::ACF_INPUT,
+            "Custom fields",
+            FieldKindDef::Textarea,
+            false,
+        ));
+        group_sections.push((
+            Position::Normal,
+            Section::make("").schema([location_fields::ACF_INPUT]),
+        ));
     }
 
     let column = |key: &str, label: &str, sortable: bool, searchable: bool| ColumnDef {
@@ -828,6 +853,10 @@ pub fn post_type_resource_with_access(
         .navigation_create_item(true)
         .navigation_create_label(crate::admin::navigation::CREATE_LABEL);
     resource = crate::admin::stay_on_edit(resource);
+    field_checks::register_rules(
+        &def.slug,
+        &post_rules(def.supports(Support::PageAttributes)),
+    );
     status_tabs::add_status_tabs(&mut resource);
     // A field whose conditional logic does not hold is shown on the form only when it does (as
     // ACF's conditional logic shows and hides it); the save leaves it out the same way.
@@ -1182,6 +1211,29 @@ impl PostTypeResources {
         self.post_types()
             .into_iter()
             .find(|def| def.slug == post_type)
+    }
+
+    /// The boxes of the field groups that depend on the post (Task A7) that the edit form of post
+    /// `post_id` of `post_type` shows (`None`: the New screen) to a signed-in user with `roles`:
+    /// the groups are evaluated for the post as stored and the user now, as ACF's
+    /// `add_meta_boxes` does when WordPress builds the edit screen. Empty when none matches.
+    ///
+    /// # Errors
+    ///
+    /// The database's error.
+    pub async fn location_boxes(
+        &self,
+        db: &Database,
+        post_type: &str,
+        post_id: Option<i64>,
+        roles: &[String],
+    ) -> Result<String, Error> {
+        let groups = location_fields::post_dependent_groups(&self.registry, post_type);
+        if groups.is_empty() {
+            return Ok(String::new());
+        }
+        let screen = location_fields::post_screen(db, post_type, post_id, roles).await?;
+        location_fields::post_boxes_html(db, &groups, &screen, post_id).await
     }
 
     /// The post types that get a resource: `post`, `page`, then the registry's in use whose
@@ -2778,6 +2830,17 @@ impl PostTypeData {
             self.kses_custom(actor, &mut input).await?;
         }
         self.keep_unshown(db, &stored, &mut input).await?;
+        // The post as its form showed it: the boxes of the groups located on it are saved.
+        let boxes = match input.remove(location_fields::ACF_INPUT) {
+            Some(sent) if !self.location_groups.is_empty() => {
+                let roles = actor.map(|a| a.caps.roles().to_vec()).unwrap_or_default();
+                let screen =
+                    location_fields::post_screen(db, &self.post_type, Some(stored.id), &roles)
+                        .await?;
+                Some((screen, sent))
+            }
+            _ => None,
+        };
         let offset = crate::content::gmt_offset(db).await?;
         let mut changes = self.changes(db, &stored, &input, offset).await?;
         if let Some(actor) = actor
@@ -2846,6 +2909,17 @@ impl PostTypeData {
         }
         let mut saved = self.save(db, stored, &changes).await?;
         self.save_extras(db, &saved, &input).await?;
+        if let Some((screen, sent)) = boxes {
+            location_fields::save_post_boxes(
+                db,
+                self.access.hooks.as_deref(),
+                saved.id,
+                &self.location_groups,
+                &screen,
+                &sent,
+            )
+            .await?;
+        }
         if let Some(hooks) = &self.access.hooks {
             // `save_post` (`wp-includes/post.php:5286`).
             hooks
@@ -3379,6 +3453,31 @@ impl RuntimeData for PostTypeData {
             self.choices(db, field).await
         })
     }
+
+    /// The limits of the type's form that Ignite's checks do not know ([`post_rules`]): a refused
+    /// value shows its message under its field, with 422, and nothing is saved.
+    fn validate_form(&self, form: &FormInput, _operation: Operation) -> FieldErrors {
+        field_checks::refusals(&post_rules(self.page_attributes), form)
+    }
+}
+
+/// The longest post password, the size of the `posts.password` column (`wp_posts.post_password`
+/// is `varchar(255)`).
+pub const MAX_POST_PASSWORD: usize = 255;
+
+/// The limits of a post type's form (see [`field_checks`]): the password's length, and the
+/// Order of a type with page attributes, which is an `INT` (`wp_posts.menu_order`).
+pub fn post_rules(page_attributes: bool) -> Vec<FieldRule> {
+    let mut rules = vec![FieldRule::chars(PASSWORD, "Password", MAX_POST_PASSWORD)];
+    if page_attributes {
+        rules.push(FieldRule::between(
+            MENU_ORDER,
+            "Order",
+            field_checks::INT_RANGE.0,
+            field_checks::INT_RANGE.1,
+        ));
+    }
+    rules
 }
 
 /// Whether a field of `kind` holds rich text, itself or in a sub-field.
