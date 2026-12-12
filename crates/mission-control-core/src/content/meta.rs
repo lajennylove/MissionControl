@@ -710,9 +710,18 @@ pub(crate) async fn gmt_offset(db: &Database) -> Result<chrono::FixedOffset, Err
 /// The current offset of the IANA time zone `zone`, as `wp_timezone_override_offset` computes
 /// it; `None` for a name that is not a time zone (or empty).
 fn zone_offset_now(zone: &str) -> Option<chrono::FixedOffset> {
+    zone_offset_at(zone, chrono::Utc::now())
+}
+
+/// The offset of the IANA time zone `zone` at `instant` (daylight saving included); `None` for a
+/// name that is not a time zone (or empty).
+fn zone_offset_at(
+    zone: &str,
+    instant: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::FixedOffset> {
     use chrono::Offset;
     let tz: chrono_tz::Tz = zone.trim().parse().ok()?;
-    Some(chrono::Utc::now().with_timezone(&tz).offset().fix())
+    Some(instant.with_timezone(&tz).offset().fix())
 }
 
 /// [`gmt_offset`] in hours, as text the way WordPress prints the number: `"2"`, `"5.5"`,
@@ -753,4 +762,63 @@ pub async fn set_option_raw(db: &Database, name: &str, json: &str) -> Result<(),
 /// Fails with the database's error.
 pub async fn delete_option(db: &Database, name: &str) -> Result<bool, MetaError> {
     Ok(OPTIONS.delete(&mut &*db, 0, name).await?)
+}
+
+#[cfg(test)]
+mod a10_tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use mission_control_testing::{create_users_table, database};
+
+    #[test]
+    fn a_named_zone_has_its_summer_and_winter_offset() {
+        let july = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+        let january = Utc.with_ymd_and_hms(2027, 1, 15, 12, 0, 0).unwrap();
+        assert_eq!(
+            zone_offset_at("Europe/Paris", july).map(|o| o.local_minus_utc()),
+            Some(2 * 3600)
+        );
+        assert_eq!(
+            zone_offset_at("Europe/Paris", january).map(|o| o.local_minus_utc()),
+            Some(3600)
+        );
+        assert_eq!(zone_offset_at("", july), None);
+        assert_eq!(zone_offset_at("Mars/Olympus", july), None);
+    }
+
+    #[tokio::test]
+    async fn gmt_offset_follows_timezone_string_and_falls_back_to_gmt_offset() {
+        let test = database().await;
+        let db = test.db();
+        create_users_table(db).await;
+        crate::migrations::migrator()
+            .unwrap()
+            .run(db)
+            .await
+            .expect("runs the migrations");
+
+        // A stale stored offset: the zone's own offset, read now, wins.
+        set_option(db, "gmt_offset", &json_string("9"))
+            .await
+            .unwrap();
+        set_option(db, "timezone_string", &json_string("Europe/Paris"))
+            .await
+            .unwrap();
+        let now = zone_offset_now("Europe/Paris").expect("Europe/Paris is a zone");
+        assert_eq!(gmt_offset(db).await.unwrap(), now);
+        assert_ne!(now.local_minus_utc(), 9 * 3600);
+
+        // An empty timezone_string: gmt_offset decides, as WordPress's pre_option filter does.
+        set_option(db, "timezone_string", &json_string(""))
+            .await
+            .unwrap();
+        set_option(db, "gmt_offset", &json_string("5.5"))
+            .await
+            .unwrap();
+        assert_eq!(gmt_offset(db).await.unwrap().local_minus_utc(), 19_800);
+    }
+
+    fn json_string(s: &str) -> Value {
+        Value::String(s.to_owned())
+    }
 }
