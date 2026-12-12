@@ -754,10 +754,11 @@ fn settings_for(acf_type: &str) -> Vec<&'static str> {
 /// The location parameters the editor offers, with ACF's labels: those the matcher evaluates
 /// for the screens of phase 1 (design 2.3). The options page is phase 2: no options page
 /// exists yet to choose.
-const PARAMS: [(LocationParam, &str); 6] = [
+const PARAMS: [(LocationParam, &str); 7] = [
     (LocationParam::PostType, "Post Type"),
     (LocationParam::PageTemplate, "Page Template"),
     (LocationParam::PostTemplate, "Post Template"),
+    (LocationParam::PostStatus, "Post Status"),
     (LocationParam::Taxonomy, "Taxonomy"),
     (LocationParam::UserRole, "User Role"),
     (LocationParam::CurrentUserRole, "Current User Role"),
@@ -1571,6 +1572,19 @@ impl FieldGroupsData {
                 );
                 values
             }
+            // ACF's `ACF_Location_Post_Status::get_values`: WordPress's statuses, with their
+            // labels (`register_post_status` in `create_initial_post_types`).
+            Ok(LocationParam::PostStatus) => [
+                ("publish", "Published"),
+                ("future", "Scheduled"),
+                ("draft", "Draft"),
+                ("pending", "Pending"),
+                ("private", "Private"),
+                ("trash", "Trash"),
+            ]
+            .iter()
+            .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+            .collect(),
             Ok(LocationParam::UserRole | LocationParam::CurrentUserRole) => {
                 role_choices(db).await?
             }

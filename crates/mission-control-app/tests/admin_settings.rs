@@ -400,8 +400,14 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
         option(db, "blogdescription").await,
         Some(json!("A tagline"))
     );
+    // A new address waits for the confirmation mailed to it (WordPress's `new_admin_email`,
+    // Task A9): `admin_email` stays until the link is followed.
     assert_eq!(
         option(db, "admin_email").await,
+        Some(json!("owner@example.com"))
+    );
+    assert_eq!(
+        option(db, "new_admin_email").await,
         Some(json!("admin@example.com"))
     );
     assert_eq!(option(db, "gmt_offset").await, Some(json!("-3")));
@@ -485,6 +491,10 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
     );
     assert_eq!(
         option(db, "admin_email").await,
+        Some(json!("owner@example.com"))
+    );
+    assert_eq!(
+        option(db, "new_admin_email").await,
         Some(json!("admin@example.com"))
     );
 

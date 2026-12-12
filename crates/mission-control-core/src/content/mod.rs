@@ -24,6 +24,7 @@
 mod auto_drafts;
 pub(crate) mod autop;
 mod caption;
+mod discussion;
 mod future;
 mod kses;
 mod meta;
@@ -40,6 +41,10 @@ pub use auto_drafts::{
     register_delete_auto_drafts, schedule_auto_draft_deletion,
 };
 pub use autop::{shortcode_unautop, wpautop};
+pub use discussion::{
+    CLOSED, CommentKind, Discussion, OPEN, apply_default_discussion, get_default_comment_status,
+    post_discussion, post_discussions, set_post_discussion,
+};
 pub use future::{
     PUBLISH_FUTURE_POST, check_and_publish_future_post, register_publish_future_post,
     schedule_future_post,

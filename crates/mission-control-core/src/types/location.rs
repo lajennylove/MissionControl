@@ -9,8 +9,16 @@
 //! ACF's semantics are kept:
 //!
 //! - A group with no location shows nowhere, and so does an inactive group.
-//! - A rule whose parameter Mission Control does not evaluate (`post_status`, `page_type`, ...)
+//! - A rule whose parameter Mission Control does not evaluate (`post_format`, `page_type`, ...)
 //!   does not match, with either operator (fail closed). It is not an error.
+//! - `post_status` is the status of the post on the screen, with `auto-draft` read as `draft`
+//!   (ACF's `ACF_Location_Post_Status::match`); a screen that knows no status matches neither
+//!   operator.
+//! - The rules on the post or the signed-in user (`post_status`, `post_template`,
+//!   `page_template`, `current_user_role`) make a group [depend on the post](depends_on_post):
+//!   its box is evaluated for each post and user when the edit form is built (Task A7, see
+//!   `crate::admin::location_fields`), as ACF's `add_meta_boxes` asks for the groups of the post
+//!   being edited.
 //! - A rule about something the screen does not have (`taxonomy` on a post screen) does not
 //!   match either, with `!=` as well as `==`, as ACF returns false when the screen lacks the
 //!   parameter.
@@ -28,6 +36,8 @@ pub struct ScreenContext {
     pub post_type: Option<String>,
     /// The page template of the post being edited: a file name, or `default`/empty for none.
     pub page_template: Option<String>,
+    /// The status of the post being edited (`auto-draft` for a new post).
+    pub post_status: Option<String>,
     /// The taxonomy whose term is being edited.
     pub taxonomy: Option<String>,
     /// The roles of the user being edited (the user profile screen).
@@ -50,6 +60,12 @@ impl ScreenContext {
     /// Sets the page template of the post.
     pub fn with_page_template(mut self, template: &str) -> Self {
         self.page_template = Some(template.to_owned());
+        self
+    }
+
+    /// Sets the status of the post.
+    pub fn with_post_status(mut self, status: &str) -> Self {
+        self.post_status = Some(status.to_owned());
         self
     }
 
@@ -94,6 +110,8 @@ pub enum Rule {
     PageTemplate(String),
     /// `post_template`: the template of a post of any type; `default` is none.
     PostTemplate(String),
+    /// `post_status`: the status of the post; `auto-draft` is `draft`.
+    PostStatus(String),
     /// `taxonomy`: the taxonomy of the term form; `all` is any.
     Taxonomy(String),
     /// `user_role`: a role of the user being edited.
@@ -113,6 +131,7 @@ impl Rule {
             LocationParam::PostType => Self::PostType(value),
             LocationParam::PageTemplate => Self::PageTemplate(value),
             LocationParam::PostTemplate => Self::PostTemplate(value),
+            LocationParam::PostStatus => Self::PostStatus(value),
             LocationParam::Taxonomy => Self::Taxonomy(value),
             LocationParam::UserRole => Self::User(value),
             LocationParam::CurrentUserRole => Self::CurrentUser(value),
@@ -136,6 +155,15 @@ impl Rule {
                 .post_type
                 .as_ref()
                 .map(|_| template_or_default(context) == value),
+            // ACF: "Treat "auto-draft" as "draft"."
+            Self::PostStatus(value) => context.post_status.as_deref().map(|status| {
+                let status = if status == "auto-draft" {
+                    "draft"
+                } else {
+                    status
+                };
+                status == value
+            }),
             Self::Taxonomy(value) => context
                 .taxonomy
                 .as_ref()
@@ -170,6 +198,46 @@ fn rule_matches(rule: &LocationRule, context: &ScreenContext) -> bool {
         LocationOperator::Is => applies,
         LocationOperator::IsNot => !applies,
     }
+}
+
+/// Whether `rule` is about the post being edited or the signed-in user, so only the post's own
+/// edit form can evaluate it: `post_status`, `post_template`, `page_template` and
+/// `current_user_role`.
+fn is_post_dependent(rule: &LocationRule) -> bool {
+    matches!(
+        rule.param,
+        LocationParam::PostStatus
+            | LocationParam::PostTemplate
+            | LocationParam::PageTemplate
+            | LocationParam::CurrentUserRole
+    )
+}
+
+/// Whether `group` has a rule on the post being edited or on the signed-in user (see
+/// [`is_post_dependent`]): its box is decided for each post when the edit form is built, not
+/// once for the post type.
+pub fn depends_on_post(group: &FieldGroupDef) -> bool {
+    group.location.iter().flatten().any(is_post_dependent)
+}
+
+/// Whether `group` may show on a post of `post_type`: it is active and one of its and-lists
+/// holds for the type with its rules on the post and the user left open (any post or user might
+/// meet them). The edit form of each post then decides with [`matches`].
+pub fn may_show_on_post_type(group: &FieldGroupDef, post_type: &str) -> bool {
+    let screen = ScreenContext::post(post_type);
+    group.active
+        && group.location.iter().any(|all| {
+            !all.is_empty()
+                && all
+                    .iter()
+                    .all(|rule| open_on(rule, post_type) || rule_matches(rule, &screen))
+        })
+}
+
+/// Whether `rule` may hold on some post of `post_type`, whatever its value: a rule on the post or
+/// the user, except a page template rule off pages (ACF tests it on pages only).
+fn open_on(rule: &LocationRule, post_type: &str) -> bool {
+    is_post_dependent(rule) && (rule.param != LocationParam::PageTemplate || post_type == "page")
 }
 
 /// Whether `group` shows on `context`: the group is active and any of its or-lists has every

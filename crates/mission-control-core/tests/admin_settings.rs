@@ -136,6 +136,7 @@ async fn submit(
     let services = SettingsServices {
         image_sizes: sizes,
         kses: Some(KsesLimiter::default()),
+        hooks: None,
     };
     save_settings(db, screen, &row, &services)
         .await
@@ -177,6 +178,9 @@ async fn each_settings_screen_round_trips_its_options() {
     let test = database().await;
     let db = test.db();
     let author = setup(db).await;
+    set_option(db, "admin_email", &json!("installer@example.com"))
+        .await
+        .unwrap();
 
     // General: the title through `esc_html`, the addresses, the email, a UTC offset, a custom
     // date format and the week's first day.
@@ -213,9 +217,19 @@ async fn each_settings_screen_round_trips_its_options() {
         option(db, "home").await,
         Some(json!("https://example.com/"))
     );
+    // The new address waits for its confirmation (WordPress's `new_admin_email`, Task A9):
+    // `admin_email` is unchanged until the link mailed to it is followed.
     assert_eq!(
         option(db, "admin_email").await,
+        Some(json!("installer@example.com"))
+    );
+    assert_eq!(
+        option(db, "new_admin_email").await,
         Some(json!("owner@example.com"))
+    );
+    assert_eq!(
+        option(db, "adminhash").await.unwrap()["newemail"],
+        json!("owner@example.com")
     );
     assert_eq!(option(db, "gmt_offset").await, Some(json!("5.5")));
     assert_eq!(option(db, "timezone_string").await, Some(json!("")));

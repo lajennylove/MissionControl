@@ -11,7 +11,9 @@ use crate::content::{
     MetaError, NewPost, Post, PostFields, PostStatus, SaveError, Taxonomy, delete_post_meta,
     get_option, now, save_revision, set_option, set_post_meta,
 };
-use crate::content::{PUBLISH_FUTURE_POST, terms_by_term_id};
+use crate::content::{
+    PUBLISH_FUTURE_POST, apply_default_discussion, set_post_discussion, terms_by_term_id,
+};
 use crate::hooks::names::MC_SAVE_POST;
 use crate::hooks::payloads::SavePost;
 use crate::rest::meta::{MetaObject, MetaUpdate};
@@ -52,6 +54,10 @@ struct Changes {
     featured_media: Option<i64>,
     template: Option<String>,
     sticky: Option<bool>,
+    /// `open` or `closed`.
+    comment_status: Option<String>,
+    /// `open` or `closed`.
+    ping_status: Option<String>,
     /// The `term_id`s per taxonomy given.
     terms: Vec<(RestTaxonomy, Vec<i64>)>,
 }
@@ -167,9 +173,8 @@ impl Changes {
             r.one_of("format", FORMATS);
         }
         if supports.comments {
-            // Checked; there are no comments to open or close yet.
-            r.one_of("comment_status", &["open", "closed"]);
-            r.one_of("ping_status", &["open", "closed"]);
+            changes.comment_status = r.one_of("comment_status", &["open", "closed"]);
+            changes.ping_status = r.one_of("ping_status", &["open", "closed"]);
         }
         if supports.custom_fields
             && let Some(meta) = r.raw("meta")
@@ -423,6 +428,29 @@ async fn write_extras(
 ) -> Result<(), RestError> {
     let db = ctl.db;
     let meta_error = |e: MetaError| database_error(&e);
+    let supports = ctl.post_type.supports;
+    if creating {
+        // `wp_insert_post`: a status not given is the type's default.
+        apply_default_discussion(
+            db,
+            post.id,
+            &ctl.post_type.name,
+            supports.comments,
+            supports.trackbacks,
+        )
+        .await
+        .map_err(|e| database_error(&e))?;
+    }
+    if supports.comments && (changes.comment_status.is_some() || changes.ping_status.is_some()) {
+        set_post_discussion(
+            db,
+            post.id,
+            changes.comment_status.as_deref(),
+            changes.ping_status.as_deref(),
+        )
+        .await
+        .map_err(|e| database_error(&e))?;
+    }
     if ctl.post_type.has_sticky() && (creating || changes.sticky.is_some()) {
         set_sticky(db, post.id, changes.sticky.unwrap_or(false))
             .await

@@ -155,6 +155,7 @@ use rocket::{Build, Data, Request, Rocket};
 
 pub(crate) use locks::App;
 pub(crate) use post_tools::may_preview;
+pub use users::user_lifecycle;
 
 use crate::editor::editor_script_url;
 use crate::rest::auth::AuthSettings;
@@ -162,6 +163,7 @@ use crate::rest::auth::AuthSettings;
 mod avatars;
 mod chrome;
 mod forms;
+mod location_boxes;
 mod locks;
 mod mail_screen;
 mod media;
@@ -172,6 +174,7 @@ mod post_tools;
 mod profile;
 mod quick_draft;
 mod seo;
+mod settings_effects;
 mod theme_browser;
 mod users;
 mod wordpress_theme;
@@ -200,9 +203,10 @@ pub(crate) const FAVICON: &str = "/mc-includes/images/favicon-32.png";
 const ADMIN_SEGMENT: &str = "mc-admin";
 
 /// The pages under the admin path that are not a resource's: the installer
-/// (`/mc-admin/install`, Ruling R120) and the media endpoints (`/mc-admin/admin-ajax` and
-/// `/mc-admin/async-upload`). No resource may take one, so each address stays its own.
-const RESERVED_SLUGS: [&str; 3] = ["install", "admin-ajax", "async-upload"];
+/// (`/mc-admin/install`, Ruling R120), the media endpoints (`/mc-admin/admin-ajax` and
+/// `/mc-admin/async-upload`) and WordPress's `options.php` links (`/mc-admin/options`, the admin
+/// email confirmation, Task A9). No resource may take one, so each address stays its own.
+const RESERVED_SLUGS: [&str; 4] = ["install", "admin-ajax", "async-upload", "options"];
 
 /// The internal path a refused admin request is sent to. Only answers a request the fairing
 /// sent.
@@ -326,7 +330,7 @@ pub(crate) async fn mount_panel(
         .cloned();
     // Ignite first: it reserves its own pages' slugs (`login`, `profile`, ...) before a post type
     // can take one; such a type is then refused below instead of stopping the panel.
-    let mut panel = Ignite::new()
+    let mut panel = users::user_lifecycle(Ignite::new())
         .mount(ADMIN_PATH)
         .brand_name(BRAND_NAME)
         // The panel's mail (the password reset) goes through the app's one mail function.
@@ -406,6 +410,10 @@ pub(crate) async fn mount_panel(
     let (settings, refused_settings) = register_settings_resources(SettingsServices {
         image_sizes,
         kses: kses.clone(),
+        // The General screen mails the admin email confirmation (Task A9).
+        hooks: rocket
+            .state::<Arc<mission_control_core::hooks::Hooks>>()
+            .map(Arc::clone),
     });
     for e in refused_settings {
         log::error!("A settings screen is not served by this app: {e}");
@@ -590,11 +598,13 @@ pub(crate) async fn mount_panel(
         .attach(mail_screen::MailScreenShown)
         .attach(plugin_surfaces)
         .attach(forms::FormViews)
+        .attach(location_boxes::LocationBoxes)
         .attach(users::UserFormViews)
         .attach(profile::ProfileView)
         .attach(profile::IgniteProfileView)
         .attach(chrome::ChromeViews)
         .attach(seo::SeoViews)
+        .attach(settings_effects::SettingsEffects)
         .manage(profile::ProfileNotices::default())
         .register(
             format!("{ADMIN_PATH}/profile"),
@@ -607,6 +617,7 @@ pub(crate) async fn mount_panel(
         .mount(ADMIN_PATH, theme_browser::routes())
         .mount(ADMIN_PATH, plugins_screen::routes())
         .mount(ADMIN_PATH, mail_screen::routes())
+        .mount(ADMIN_PATH, settings_effects::routes())
         .mount("/", menus::include_routes())
         .manage(menu_sources)
         .mount(ADMIN_PATH, settings_routes())
