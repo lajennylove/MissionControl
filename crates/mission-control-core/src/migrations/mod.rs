@@ -46,6 +46,7 @@ mod m20261129100500_add_field_data_to_pagespeed_reports;
 mod m20261129110000_create_insights_ranks_table;
 mod m20261129110100_create_insights_competitors_and_backlinks_tables;
 mod m20261129110200_create_insights_trends_table;
+mod m20261207120000_create_user_profiles_table;
 
 /// Every core migration, in order. `run` applies the pending ones as one batch, and `rollback`
 /// reverts the last batch.
@@ -87,5 +88,6 @@ pub fn migrator() -> Result<Migrator, Error> {
         m20261129110000_create_insights_ranks_table::migration(),
         m20261129110100_create_insights_competitors_and_backlinks_tables::migration(),
         m20261129110200_create_insights_trends_table::migration(),
+        m20261207120000_create_user_profiles_table::migration(),
     ])
 }

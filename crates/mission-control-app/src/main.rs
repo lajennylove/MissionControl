@@ -38,7 +38,10 @@ fn main() {
             eprintln!("{problem}");
             std::process::exit(1);
         }
-        std::process::exit(ignite_panel::Ignite::new().call_cli(args));
+        // The app's console runs the panel's user callbacks (the profile layer).
+        std::process::exit(
+            mission_control::user_lifecycle(ignite_panel::Ignite::new()).call_cli(args),
+        );
     }
     // Read (and remove) the test hook before the runtime starts: no other thread exists yet.
     let hook = test_hook::take();
