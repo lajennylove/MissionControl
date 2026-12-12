@@ -1617,7 +1617,8 @@ impl PostTypeDef {
         self.supports.contains(&support)
     }
 
-    /// The supports as the REST controller reads them. `trackbacks` has no REST field.
+    /// The supports as the REST controller reads them. `trackbacks` has no REST field: it gives
+    /// a new post's `ping_status` default.
     pub fn rest_supports(&self) -> Supports {
         Supports {
             title: self.supports(Support::Title),
@@ -1626,6 +1627,7 @@ impl PostTypeDef {
             excerpt: self.supports(Support::Excerpt),
             thumbnail: self.supports(Support::Thumbnail),
             comments: self.supports(Support::Comments),
+            trackbacks: self.supports(Support::Trackbacks),
             revisions: self.supports(Support::Revisions),
             page_attributes: self.supports(Support::PageAttributes),
             post_formats: self.supports(Support::PostFormats),

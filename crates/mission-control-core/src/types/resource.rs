@@ -35,6 +35,8 @@
 //! | always            | `date`           | date and time, in the site's time zone; blank is "Publish immediately" |
 //! | always            | `password`       | text (stored as written, as `post_password`) |
 //! | `post` only       | `sticky`         | checkbox; refused with a password ("A post can not be sticky and have a password.") |
+//! | `comments`        | `comment_status` | checkbox "Allow comments" (`post_comment_status_meta_box`): `open` when ticked, `closed` when not |
+//! | `trackbacks`      | `ping_status`    | checkbox "Allow trackbacks and pingbacks": `open` or `closed` |
 //!
 //! Each taxonomy the type uses (its `taxonomies`, and those whose `object_type` names it,
 //! `category` and `post_tag` for `post`) whose `show_ui` is on is a relationship field
@@ -49,8 +51,13 @@
 //! [`custom_field_name`] for their names. A field that cannot be mapped is left out with a
 //! logged reason.
 //!
+//! A new post's Discussion boxes start as the Discussion screen's defaults
+//! ([`crate::content::get_default_comment_status`], `get_default_post_to_edit`, Task A9): the
+//! admin ticks them on the New screen, and a post created without them (its first save
+//! writes an auto-draft first) takes them.
+//!
 //! The form is laid out as WordPress's editor with its settings sidebar: a main column two
-//! thirds wide (title, slug, content, excerpt, field groups) and a sidebar one third wide
+//! thirds wide (title, slug, content, excerpt, Discussion, field groups) and a sidebar one third wide
 //! (Publish, featured image, Page Attributes, taxonomies); see `editor_layout`. The slug follows
 //! the title until it is edited by hand (Ignite's `slug_from`), or until the post is published.
 //!
@@ -174,8 +181,9 @@ use crate::admin::location_fields::{self, LocationField};
 use crate::admin::navigation::{PostTypePositions, place_post_type};
 use crate::admin::posts::{PostTypePolicy, Refusal};
 use crate::content::{
-    MetaError, NewPost, NewTerm, Post, PostStatus, SaveError, Taxonomy, Term, TermError,
-    delete_post_meta, get_option, save_revision, set_post_meta,
+    CLOSED, MetaError, NewPost, NewTerm, OPEN, Post, PostStatus, SaveError, Taxonomy, Term,
+    TermError, apply_default_discussion, delete_post_meta, get_option, post_discussion,
+    save_revision, set_post_discussion, set_post_meta,
 };
 use crate::content::{PostFields, kses_post};
 use crate::front::{escape_like, search_terms};
@@ -226,6 +234,10 @@ const DATE: &str = "date";
 const PASSWORD: &str = "password";
 const STICKY: &str = "sticky";
 const TEMPLATE: &str = "template";
+/// The Discussion box's "Allow comments".
+pub const COMMENT_STATUS: &str = "comment_status";
+/// The Discussion box's "Allow trackbacks and pingbacks".
+pub const PING_STATUS: &str = "ping_status";
 
 // The columns' keys.
 pub(super) const COL_TITLE: &str = "col_title";
@@ -429,6 +441,10 @@ pub struct PostTypeData {
     thumbnail: bool,
     revisions: bool,
     sticky: bool,
+    /// Whether the type supports `comments`: the "Allow comments" box.
+    comments: bool,
+    /// Whether the type supports `trackbacks`: the "Allow trackbacks and pingbacks" box.
+    trackbacks: bool,
     /// The type's `edit_posts` capability: who may be the author of its posts.
     edit_posts: String,
     /// The page templates the Template select offers; empty for no select.
@@ -607,6 +623,8 @@ pub fn post_type_resource_with_access(
         thumbnail: supports(Support::Thumbnail),
         revisions: supports(Support::Revisions),
         sticky: slug == "post",
+        comments: supports(Support::Comments),
+        trackbacks: supports(Support::Trackbacks),
         edit_posts: def.caps().edit_posts,
         templates: if slug == "page" {
             templates.to_vec()
@@ -661,6 +679,23 @@ pub fn post_type_resource_with_access(
         // Featured image box, and the save refuses an id that is not a media item with
         // WordPress's message (`featured_media_refusal`), not Ignite's media check.
         fields.push(field(FEATURED_MEDIA, label, FieldKindDef::Number, false));
+    }
+    // WordPress's Discussion box (`post_comment_status_meta_box`).
+    if data.comments {
+        fields.push(field(
+            COMMENT_STATUS,
+            "Allow comments",
+            FieldKindDef::Checkbox,
+            false,
+        ));
+    }
+    if data.trackbacks {
+        fields.push(field(
+            PING_STATUS,
+            "Allow trackbacks and pingbacks",
+            FieldKindDef::Checkbox,
+            false,
+        ));
     }
     let statuses = STATUSES
         .iter()
@@ -979,6 +1014,8 @@ fn editor_layout(data: &PostTypeData, group_sections: Vec<(Position, Section)>) 
     let mut main = vec![Section::make("").schema([TITLE, SLUG, CONTENT])];
     main.extend(placed(Position::AfterTitle));
     main.push(Section::make("Excerpt").schema([EXCERPT]));
+    // WordPress's `commentstatusdiv`, a `normal` box of the main column.
+    main.push(Section::make("Discussion").schema([COMMENT_STATUS, PING_STATUS]));
     main.extend(placed(Position::Normal));
     let mut sidebar = vec![
         Section::make("Publish").schema([STATUS, DATE, PASSWORD, STICKY, AUTHOR]),
@@ -1412,6 +1449,16 @@ fn text_of(value: &Value) -> Option<String> {
 
 /// The ids a relationship value holds: its JSON list (as text) of ids.
 /// The `default_category` option's term id, or `None` when it is unset or not an id.
+/// Whether a checkbox's value is ticked: `true`, or `1`, `on` or `open` as text.
+fn flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64().is_some_and(|n| n != 0),
+        Value::String(s) => matches!(s.as_str(), "1" | "on" | "true" | "open"),
+        _ => false,
+    }
+}
+
 async fn default_category(db: &Database) -> Result<Option<i64>, Error> {
     match get_option(db, "default_category").await {
         Ok(value) => Ok(value.as_ref().and_then(id_of)),
@@ -1881,6 +1928,21 @@ impl PostTypeData {
                 Err(MetaError::Database(e)) => return Err(e),
             };
             row.insert(STICKY.into(), Value::Bool(sticky));
+        }
+        if self.comments || self.trackbacks {
+            let discussion = post_discussion(db, post.id).await?.unwrap_or_default();
+            if self.comments {
+                row.insert(
+                    COMMENT_STATUS.into(),
+                    Value::Bool(discussion.comment_status == OPEN),
+                );
+            }
+            if self.trackbacks {
+                row.insert(
+                    PING_STATUS.into(),
+                    Value::Bool(discussion.ping_status == OPEN),
+                );
+            }
         }
         let terms = self.post_terms(db, &[post.id], MAX_POST_TERMS).await?;
         for taxonomy in &self.taxonomies {
@@ -2573,9 +2635,22 @@ impl PostTypeData {
             .any(|(choice, _)| choice == value))
     }
 
-    /// The writes after the post row, for the keys `input` has: sticky, the featured image, the
-    /// terms and the field group fields; then the scheduled publication.
+    /// The writes after the post row, for the keys `input` has: sticky, the discussion
+    /// statuses, the featured image, the terms and the field group fields; then the scheduled
+    /// publication.
     async fn save_extras(&self, db: &Database, post: &Post, input: &Row) -> Result<(), Error> {
+        // `edit_post`: an unticked box is `closed`, a ticked one `open`.
+        let status = |name: &str, shown: bool| {
+            input
+                .get(name)
+                .filter(|_| shown)
+                .map(|value| if flag(value) { OPEN } else { CLOSED })
+        };
+        let comment_status = status(COMMENT_STATUS, self.comments);
+        let ping_status = status(PING_STATUS, self.trackbacks);
+        if comment_status.is_some() || ping_status.is_some() {
+            set_post_discussion(db, post.id, comment_status, ping_status).await?;
+        }
         if self.sticky
             && let Some(Value::Bool(sticky)) = input.get(STICKY)
         {
@@ -2967,6 +3042,25 @@ impl PostTypeData {
             input.insert(STATUS.into(), Value::from(PostStatus::Draft.as_str()));
         }
         let draft = create_auto_draft(db, &self.post_type, author).await?;
+        // `get_default_post_to_edit`: the new post starts with the Discussion screen's defaults;
+        // the form's boxes, when sent, then decide.
+        if let Err(e) = apply_default_discussion(
+            db,
+            draft.id,
+            &self.post_type,
+            self.comments,
+            self.trackbacks,
+        )
+        .await
+        {
+            if let Err(e) = draft.delete(db).await {
+                log::error!(
+                    "Could not delete post {} after its defaults failed: {e}",
+                    draft.id
+                );
+            }
+            return Err(e);
+        }
         match self.update_post(db, draft.id, input, actor).await {
             Ok(row) => Ok(row),
             Err(error) => {

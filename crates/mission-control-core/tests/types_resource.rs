@@ -275,6 +275,9 @@ fn the_builtin_types_have_wordpress_s_boxes() {
             "excerpt",
             "author",
             "featured_media",
+            // The Discussion box (Task A9).
+            "comment_status",
+            "ping_status",
             "status",
             "date",
             "password",
@@ -345,6 +348,8 @@ fn the_builtin_types_have_wordpress_s_boxes() {
             "parent",
             "menu_order",
             "featured_media",
+            // "Allow comments"; pages have no trackbacks.
+            "comment_status",
             "status",
             "date",
             "password",
