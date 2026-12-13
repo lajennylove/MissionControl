@@ -86,6 +86,11 @@ jobs:
           fi
       - name: Test
         run: cargo test --workspace
+      # Ignite refuses to start a release build without a secret key. A random key per run
+      # is enough for the tests; it is never printed and never stored.
+      - name: Set a throwaway Ignite key for the release tests
+        if: matrix.database == 'sqlite'
+        run: echo "IGNITE_SECRET_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - name: Test (release)
         if: matrix.database == 'sqlite'
         run: cargo test --workspace --release

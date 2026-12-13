@@ -15,10 +15,10 @@ pub(super) fn migration() -> Migration {
             t.id();
             t.string("url").length(2000);
             t.string("strategy").length(16);
-            t.integer("performance").default(0);
-            t.integer("lcp_ms").default(0);
-            t.integer("cls_milli").default(0);
-            t.integer("tbt_ms").default(0);
+            t.big_integer("performance").default(0);
+            t.big_integer("lcp_ms").default(0);
+            t.big_integer("cls_milli").default(0);
+            t.big_integer("tbt_ms").default(0);
             t.string("checked_at").length(19);
         })],
         vec![schema::drop_if_exists("pagespeed_reports")],
