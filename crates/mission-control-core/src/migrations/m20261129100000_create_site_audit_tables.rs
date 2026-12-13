@@ -14,9 +14,9 @@ pub(super) fn migration() -> Migration {
             schema::create("site_audit_scans", |t| {
                 t.id();
                 t.string("started_at").length(19);
-                t.integer("pages").default(0);
-                t.integer("issues").default(0);
-                t.integer("score").default(100);
+                t.big_integer("pages").default(0);
+                t.big_integer("issues").default(0);
+                t.big_integer("score").default(100);
             }),
             schema::create("site_audit_issues", |t| {
                 t.id();

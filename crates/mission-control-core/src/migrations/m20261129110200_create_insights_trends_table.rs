@@ -13,7 +13,7 @@ pub(super) fn migration() -> Migration {
             t.id();
             t.string("keyword").length(255);
             t.string("location").length(8);
-            t.integer("latest_value").default(0);
+            t.big_integer("latest_value").default(0);
             t.string("points").length(16000);
             t.string("checked_at").length(19);
         })],

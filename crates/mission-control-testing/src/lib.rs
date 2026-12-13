@@ -82,6 +82,31 @@ pub struct TestDatabase {
     _dir: Option<TempDir>,
 }
 
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        // A shared server database keeps its pool's connections open after the test's runtime
+        // ends. Each test leaves up to a full pool behind, so a long run exhausts the server's
+        // connection limit. Close the pool here, on a runtime of its own, while the lock is
+        // still held (fields drop after this body).
+        if self._guard.is_none() {
+            return;
+        }
+        // Best effort, and never blocking for long: a pool whose connections belong to a runtime
+        // that has ended may not close, and the lock must not stay held because of it.
+        let db = Arc::clone(&self.db);
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("builds a runtime")
+                .block_on(db.close());
+            let _ = done.send(());
+        });
+        let _ = closed.recv_timeout(std::time::Duration::from_secs(5));
+    }
+}
+
 impl TestDatabase {
     /// The database connection.
     pub fn db(&self) -> &Database {

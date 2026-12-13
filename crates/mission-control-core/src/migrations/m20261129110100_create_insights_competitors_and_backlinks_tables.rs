@@ -16,15 +16,15 @@ pub(super) fn migration() -> Migration {
                 t.string("domain").length(255);
                 t.string("keyword").length(255);
                 t.string("location").length(8);
-                t.integer("position").default(0);
+                t.big_integer("position").default(0);
                 t.string("url").length(2000);
                 t.string("checked_at").length(19);
             }),
             schema::create("insights_backlinks", |t| {
                 t.id();
                 t.string("domain").length(255);
-                t.integer("backlinks").default(0);
-                t.integer("referring_domains").default(0);
+                t.big_integer("backlinks").default(0);
+                t.big_integer("referring_domains").default(0);
                 t.string("checked_at").length(19);
             }),
         ],

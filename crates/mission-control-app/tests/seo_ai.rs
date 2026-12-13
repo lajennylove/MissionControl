@@ -224,6 +224,12 @@ async fn the_bulk_fill_writes_only_the_empty_seo_fields() {
     assert_eq!(kept.as_str(), Some("Also by hand."));
 }
 
+// Release builds of Ignite refuse to start without IGNITE_SECRET_KEY, and this test needs the key
+// unset. The debug run covers it, so release skips it.
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "Ignite panics without IGNITE_SECRET_KEY in release builds; the debug run covers this"
+)]
 #[test]
 fn the_screen_lists_the_providers_and_refuses_a_key_without_a_site_secret() {
     admin_support::run_without_site_secret("seo_ai_screen", |client, db| async move {

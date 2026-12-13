@@ -14,7 +14,7 @@ pub(super) fn migration() -> Migration {
             t.id();
             t.string("keyword").length(255);
             t.string("location").length(8);
-            t.integer("position").default(0);
+            t.big_integer("position").default(0);
             t.string("url").length(2000);
             t.string("checked_at").length(19);
         })],

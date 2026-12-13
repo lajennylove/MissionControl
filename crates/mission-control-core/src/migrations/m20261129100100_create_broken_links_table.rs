@@ -14,7 +14,7 @@ pub(super) fn migration() -> Migration {
             t.id();
             t.big_integer("post_id");
             t.string("url").length(2000);
-            t.integer("status").default(0);
+            t.big_integer("status").default(0);
             t.string("message").length(255).default("");
             t.string("checked_at").length(19);
             t.index(["post_id"]);

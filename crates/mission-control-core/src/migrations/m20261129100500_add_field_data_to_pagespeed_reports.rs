@@ -10,9 +10,9 @@ pub(super) fn migration() -> Migration {
     Migration::schema(
         "20261129100500_add_field_data_to_pagespeed_reports",
         vec![schema::table("pagespeed_reports", |t| {
-            t.integer("field_lcp_ms").default(0);
-            t.integer("field_cls_milli").default(0);
-            t.integer("field_inp_ms").default(0);
+            t.big_integer("field_lcp_ms").default(0);
+            t.big_integer("field_cls_milli").default(0);
+            t.big_integer("field_inp_ms").default(0);
             t.string("field_category").length(32).default("");
         })],
         vec![schema::table("pagespeed_reports", |t| {

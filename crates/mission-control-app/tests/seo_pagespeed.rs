@@ -81,6 +81,12 @@ async fn an_api_error_is_kept_as_the_reason_and_stores_no_scores() {
     assert!(pagespeed::list(site.db(), 10).await.unwrap().is_empty());
 }
 
+// Release builds of Ignite refuse to start without IGNITE_SECRET_KEY, and this test needs the key
+// unset. The debug run covers it, so release skips it.
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "Ignite panics without IGNITE_SECRET_KEY in release builds; the debug run covers this"
+)]
 #[test]
 fn the_screen_runs_a_report_in_both_themes() {
     run_without_site_secret("seo_pagespeed", |client, db| async move {
