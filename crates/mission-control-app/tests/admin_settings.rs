@@ -622,6 +622,14 @@ async fn settings_screens(client: &Client, db: &Database, author: i64) {
     assert_eq!(option(db, "thread_comments_depth").await, Some(json!(3)));
     assert_eq!(option(db, "avatar_default").await, Some(json!("retro")));
     assert_eq!(option(db, "thread_comments").await, Some(json!(0)));
+    // The comment notices are stored, but no comment can be posted yet, so no notice is sent:
+    // the Discussion screen says so above them.
+    let (status, form) = get(client, "/mc-admin/options-discussion/1/edit").await;
+    assert_eq!(status, Status::Ok);
+    assert!(
+        form.contains("Not yet in use: Mission Control has no comments yet"),
+        "the comment notices are marked as not yet in use: {form}"
+    );
 
     save_screen(
         client,
