@@ -309,6 +309,12 @@ const DISCUSSION_OPTIONS: &[&str] = &[
     "avatar_default",
 ];
 
+/// The note above the comment notices. They are stored and decide what is sent once a comment can
+/// be posted (`crate::comments`), but Mission Control has no comments yet (phase 2), so nothing is
+/// sent until then.
+const COMMENT_NOTICES_NOT_IN_USE: &str =
+    "Not yet in use: Mission Control has no comments yet, so no comment notice is sent.";
+
 /// The Discussion options shown as a checkbox, with WordPress's default (`populate_options`).
 const DISCUSSION_FLAGS: &[(&str, bool)] = &[
     ("default_pingback_flag", true),
@@ -675,7 +681,8 @@ pub fn settings_layout(screen: SettingsScreen) -> FormLayout {
                 section(
                     "Email me whenever",
                     &["comments_notify", "moderation_notify"],
-                ),
+                )
+                .description(COMMENT_NOTICES_NOT_IN_USE),
                 section(
                     "Before a comment appears",
                     &["comment_moderation", "comment_previously_approved"],
@@ -1884,6 +1891,31 @@ impl RuntimeData for SettingsData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_email_me_whenever_card_says_its_notices_are_not_yet_in_use() {
+        use ignite_core::Component;
+
+        let layout = settings_layout(SettingsScreen::Discussion);
+        let sections: Vec<_> = layout
+            .components()
+            .iter()
+            .filter_map(|component| match component {
+                Component::Group(group) => Some(group.components().to_vec()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|component| match component {
+                Component::Section(section) => Some(section),
+                _ => None,
+            })
+            .collect();
+        let card = sections
+            .iter()
+            .find(|section| section.heading() == "Email me whenever")
+            .expect("the Email me whenever card");
+        assert_eq!(card.get_description(), Some(COMMENT_NOTICES_NOT_IN_USE));
+    }
 
     #[test]
     fn each_screen_has_two_equal_columns_that_place_every_field_once() {

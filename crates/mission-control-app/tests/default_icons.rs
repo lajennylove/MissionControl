@@ -164,6 +164,29 @@ fn the_default_theme_shows_mission_controls_icon_names_as_tabler_icons() {
     unsafe { std::env::remove_var("DATABASE_URL") };
 }
 
+/// The top-level entries of the sidebar, in the order they are listed, with the group each one is
+/// in (`""` for the Dashboard, which is outside the groups). A top-level entry is the one that
+/// shows an icon; the links under it do not.
+fn top_level_entries(nav: &str) -> Vec<(String, String)> {
+    const GROUP: &str = "data-ig-nav-group=\"";
+    const ICON_END: &str = "text-lg\"></i>";
+    let mut entries = Vec::new();
+    for (index, segment) in nav.split(GROUP).enumerate() {
+        let group = if index == 0 {
+            String::new()
+        } else {
+            segment[..segment.find('"').unwrap_or(segment.len())].to_owned()
+        };
+        let mut rest = segment;
+        while let Some(at) = rest.find(ICON_END) {
+            rest = &rest[at + ICON_END.len()..];
+            let label = &rest[..rest.find('<').unwrap_or(rest.len())];
+            entries.push((group.clone(), label.to_owned()));
+        }
+    }
+    entries
+}
+
 /// A public post type with a `menu_icon`.
 fn post_type(slug: &str, plural: &str, icon: &str) -> PostTypeDef {
     PostTypeDef::from_json(
@@ -248,6 +271,33 @@ async fn sidebar(scratch: &ScratchDatabase) {
         "{nav}"
     );
     assert!(!nav.contains("dashicons"), "{nav}");
+    // The order and the groups of the top-level entries, as WordPress's admin menu orders them
+    // (`wp-admin/menu.php`): Dashboard alone; the content group (Posts 5, Media 10, Pages 20,
+    // then the custom types, Comments 25 being absent: Mission Control has no comments yet);
+    // the site group (Appearance 60, Plugins 65, Users 70, then Mission Control's own
+    // managers, Settings 80, and SEO, which WordPress does not have, after it).
+    assert_eq!(
+        top_level_entries(nav),
+        [
+            ("", "Dashboard"),
+            ("Content", "Posts"),
+            ("Content", "Media"),
+            ("Content", "Pages"),
+            ("Content", "Events"),
+            ("Content", "Tricks"),
+            ("Content", "Plains"),
+            ("Site", "Appearance"),
+            ("Site", "Plugins"),
+            ("Site", "Users"),
+            ("Site", "Post Types"),
+            ("Site", "Taxonomies"),
+            ("Site", "Field Groups"),
+            ("Site", "Settings"),
+            ("Site", "SEO"),
+        ]
+        .map(|(group, label)| (group.to_owned(), label.to_owned())),
+        "the sidebar's order and groups in {nav}"
+    );
     // A hostile or non-name icon is the post icon (`post_type_icon`), with no markup of its own.
     for label in ["Tricks", "Plains"] {
         assert!(
