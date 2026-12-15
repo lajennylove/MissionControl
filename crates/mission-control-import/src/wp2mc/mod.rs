@@ -2,5 +2,6 @@
 //! that write to the database are `terms` and `meta` so far.
 
 pub mod meta;
+pub mod posts;
 pub mod rules;
 pub mod terms;
