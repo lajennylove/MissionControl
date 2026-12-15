@@ -1,0 +1,14 @@
+{{-- The trail of breadcrumbs (`$breadcrumbs`, prepared by Mission Control's SEO feature): a
+     `<nav>` with its own accessible name around an ordered list, marked up as a schema.org
+     BreadcrumbList with microdata. The current page has `aria-current="page"`; the separators are
+     drawn by CSS (`::before`), so a screen reader does not read them. Nothing when the page has
+     no trail, or breadcrumbs are off (SEO > Breadcrumbs). --}}
+@if ($breadcrumbs.items)
+<nav class="mc-breadcrumbs" aria-label="{{ $breadcrumbs.label }}" style="--mc-breadcrumb-separator:{{ $breadcrumbs.separator_css }}">
+  <ol class="mc-breadcrumbs__list" itemscope itemtype="https://schema.org/BreadcrumbList">
+    @foreach (crumb in breadcrumbs.items)
+    <li class="mc-breadcrumbs__item" itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">@if ($crumb.url)<a href="{{ $crumb.url }}" itemprop="item"><span itemprop="name">{{ $crumb.name }}</span></a>@else<span itemprop="name"@if ($crumb.current) aria-current="page"@endif>{{ $crumb.name }}</span>@endif<meta itemprop="position" content="{{ $crumb.position }}"></li>
+    @endforeach
+  </ol>
+</nav>
+@endif

@@ -1,0 +1,22 @@
+@extends('install.layout')
+
+{{-- Step 3 of the installer: done, as WordPress's install says it. --}}
+@section('content')
+<ol class="steps"><li>1. Database</li><li>2. Site and administrator</li><li class="current">3. Finished</li></ol>
+<h2>Success!</h2>
+<p class="installed">Mission Control has been installed. Thank you, and enjoy!</p>
+<p class="installed-database">Database: {{ $database }}.</p>
+@if ($account)
+<table class="form-table install-success" role="presentation">
+<tr>
+<th scope="row">Username</th>
+<td>{{ $account }}</td>
+</tr>
+<tr>
+<th scope="row">Password</th>
+<td><p><em>Your chosen password.</em></p></td>
+</tr>
+</table>
+<p>Mission Control is restarting with its new configuration. In a few seconds, visit <a href="{{ $home }}">{{ $home }}</a>, or <a href="{{ $login }}" class="button">Log In</a> with your email address and password.</p>
+@endif
+@endsection

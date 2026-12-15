@@ -1,0 +1,38 @@
+{{-- The WordPress admin theme's profile page (`wp-admin/profile`): the panel's page chrome (its menu, admin bar and notices, from Ignite's profile page values), with WordPress's profile form in place of the marker below. Mission Control fills it in (`admin::profile`), as it reads the user's profile meta, sessions and application passwords, which Ignite's page values do not hold. --}}@extends('ignite::layouts.app')
+
+@section('ignite_brand_name'){{ $brand.name }}@endsection
+
+@section('ignite_favicon')@include('ignite::partials.favicon')@endsection
+
+@section('ignite_stylesheets')@include('ignite::partials.stylesheets')@endsection
+
+@section('ignite_head')@if (theme_style)<style>{!! $theme_style !!}</style>@endif@endsection
+
+@section('ignite_html')data-theme="{{ $theme }}"@endsection
+
+@section('ignite_aside')
+  @include('ignite::partials.nav')
+@endsection
+
+@section('ignite_column')ig-with-sidebar@endsection
+
+@section('ignite_bar')
+  <header class="sticky top-0 z-20 flex items-center border-b border-border bg-page px-5 py-3">
+    @include('ignite::partials.topbar')
+  </header>
+@endsection
+
+@section('ignite_flash')
+  @include('ignite::partials.flash')
+@endsection
+
+@section('title')
+  {{ $title }}
+@endsection
+
+@section('content')
+<div id="profile-page">
+<h1 class="wp-heading-inline">{{ $title }}</h1>
+<!-- mc-wordpress-profile -->
+</div>
+@endsection

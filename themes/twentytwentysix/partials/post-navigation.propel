@@ -1,0 +1,7 @@
+{{-- Twenty Twenty-Five's pattern `post-navigation`: the previous and the next post (block
+     `post-navigation-link`, with the title and an arrow). Nothing when there is neither. --}}
+@if ($post.previous)
+@include('partials.post-navigation-bar')
+@elseif ($post.next)
+@include('partials.post-navigation-bar')
+@endif
