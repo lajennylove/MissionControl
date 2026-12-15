@@ -1,5 +1,6 @@
 //! The installer over a real Unix socket: a full run of the wizard on the throwaway database
-//! `mc_socket_test` of the local MariaDB at `/tmp/mysql.sock` (user `lajennylove`, no password).
+//! `mc_socket_test_<process id>` of the local MariaDB at `/tmp/mysql.sock` (user `lajennylove`, no
+//! password).
 //! The test says why it is skipped, and passes, when that socket is not there.
 //!
 //! It checks that the configuration, `.env` and the connection use one URL, in sqlx's socket
@@ -19,8 +20,18 @@ use rocket::local::asynchronous::{Client, LocalResponse};
 
 const SOCKET: &str = "/tmp/mysql.sock";
 const USER: &str = "lajennylove";
-const DATABASE: &str = "mc_socket_test";
-const EXPECTED_URL: &str = "mysql://lajennylove@localhost/mc_socket_test?socket=/tmp/mysql.sock";
+/// The throwaway database of this run. The MariaDB server is shared with other test runs, so the
+/// name carries the process id: a fixed name collides with a run that is still going.
+fn database() -> String {
+    format!("mc_socket_test_{}", std::process::id())
+}
+
+fn expected_url() -> String {
+    format!(
+        "mysql://lajennylove@localhost/{}?socket=/tmp/mysql.sock",
+        database()
+    )
+}
 
 fn form(fields: &[(&str, &str)]) -> String {
     fields
@@ -61,15 +72,16 @@ fn hidden(page: &str, name: &str) -> String {
     page[start..end].to_owned()
 }
 
-/// Drops and creates `mc_socket_test`, so each run starts on an empty database.
+/// Drops and creates this run's database, so the run starts on an empty database.
 async fn fresh_database() {
+    let database = database();
     let db = Database::connect(&format!("mysql://{USER}@localhost/mysql?socket={SOCKET}"))
         .await
         .expect("connects to the local server through its socket");
-    raw::execute(&db, &format!("DROP DATABASE IF EXISTS {DATABASE}"), &[])
+    raw::execute(&db, &format!("DROP DATABASE IF EXISTS {database}"), &[])
         .await
         .expect("drops the throwaway database");
-    raw::execute(&db, &format!("CREATE DATABASE {DATABASE}"), &[])
+    raw::execute(&db, &format!("CREATE DATABASE {database}"), &[])
         .await
         .expect("creates the throwaway database");
     db.close().await;
@@ -87,6 +99,8 @@ fn a_full_install_over_the_socket_writes_one_url_and_the_admin_mounts() {
             .build()
             .unwrap()
     };
+    let database = database();
+    let expected_url = expected_url();
     runtime().block_on(fresh_database());
     let dir = tempfile::tempdir().unwrap();
     let handle = RestartHandle::new();
@@ -101,7 +115,7 @@ fn a_full_install_over_the_socket_writes_one_url_and_the_admin_mounts() {
             &[
                 (TOKEN_FIELD, &token),
                 ("driver", "mariadb"),
-                ("dbname", DATABASE),
+                ("dbname", &database),
                 ("uname", USER),
                 ("pwd", ""),
                 // Ignored: the socket wins.
@@ -116,7 +130,9 @@ fn a_full_install_over_the_socket_writes_one_url_and_the_admin_mounts() {
         assert_eq!(status, Status::SeeOther, "{page}");
         let (_, site) = get(&client, &format!("{INSTALL_PATH}?step=2")).await;
         assert!(
-            site.contains("MariaDB, the database mc_socket_test over the socket /tmp/mysql.sock"),
+            site.contains(&format!(
+                "MariaDB, the database {database} over the socket /tmp/mysql.sock"
+            )),
             "the site step shows the socket: {site}"
         );
         let choice = hidden(&site, "database_choice");
@@ -137,8 +153,9 @@ fn a_full_install_over_the_socket_writes_one_url_and_the_admin_mounts() {
         assert_eq!(response.status(), Status::Ok);
         let finished = response.into_string().await.unwrap_or_default();
         assert!(
-            finished
-                .contains("MariaDB, the database mc_socket_test over the socket /tmp/mysql.sock"),
+            finished.contains(&format!(
+                "MariaDB, the database {database} over the socket /tmp/mysql.sock"
+            )),
             "the success page shows the socket: {finished}"
         );
         assert!(handle.requested());
@@ -149,10 +166,10 @@ fn a_full_install_over_the_socket_writes_one_url_and_the_admin_mounts() {
     });
 
     // The configuration (read back from .env) holds sqlx's socket form, and so does the file.
-    assert_eq!(config.database_url, EXPECTED_URL);
+    assert_eq!(config.database_url, expected_url);
     let env = std::fs::read_to_string(dir.path().join(".env")).unwrap();
     assert!(
-        env.contains(&format!("DATABASE_URL='{EXPECTED_URL}'\n")),
+        env.contains(&format!("DATABASE_URL='{expected_url}'\n")),
         "{env}"
     );
 
