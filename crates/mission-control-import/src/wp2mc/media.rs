@@ -307,6 +307,21 @@ pub async fn import_attachment(
     })
 }
 
+/// Checks an attachment's file the way [`import_attachment`] would, and writes nothing. A dry run
+/// uses it. `Ok` means the file would be copied; `Err` is the reason it would be skipped. The row
+/// and the ledger are not checked here.
+pub fn probe(media: &LocalMedia, attached_file: &str, post_date: &str) -> Result<(), MediaSkip> {
+    let source = source_path(&media.uploads, attached_file).ok_or(MediaSkip::UnsafePath)?;
+    let bytes = read_source(&source, media.max_bytes)?;
+    let place = rules::media_place(attached_file, post_date, sanitize_file_name)
+        .map_err(|e| MediaSkip::Refused(e.to_string()))?;
+    validate(&place.name, &bytes, media.max_bytes)
+        .map_err(|e| MediaSkip::Refused(e.to_string()))?;
+    folder_date(&place.folder)
+        .ok_or_else(|| MediaSkip::Refused(format!("no folder for {:?}", place.folder)))?;
+    Ok(())
+}
+
 /// The skip outcome for `item`.
 fn skip(item: &AttachmentItem<'_>, reason: MediaSkip) -> MediaOutcome {
     MediaOutcome::Skipped {

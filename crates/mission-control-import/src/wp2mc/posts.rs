@@ -42,7 +42,7 @@ use crate::wp2mc::rules::{self, MetaRule, RuleError, Status};
 use crate::wxr::{Item, Meta, Wxr};
 
 /// The post types this pass imports. Attachments are left to the media pass.
-const KNOWN_TYPES: &[&str] = &["post", "page"];
+pub const KNOWN_TYPES: &[&str] = &["post", "page"];
 
 /// WordPress's GMT date format in the export, such as `2026-05-01 10:00:00`.
 const GMT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
