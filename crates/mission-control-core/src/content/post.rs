@@ -139,13 +139,22 @@ impl Post {
     /// Fails with [`Error::ForeignKeyViolation`] when the author does not exist, or with the
     /// database's error.
     pub async fn create(db: &Database, new: NewPost) -> Result<Self, Error> {
-        db.transaction(async |tx| {
-            let post = Self::create_in(tx, new).await?;
-            // `_wp_auto_add_pages_to_menu`, on the new post's status.
-            crate::theme::auto_add_page_in(tx, &post, None).await?;
-            Ok(post)
-        })
-        .await
+        db.transaction(async |tx| Self::create_with_steps_in(tx, new).await)
+            .await
+    }
+
+    /// [`Post::create`] on the connection of a transaction the caller holds, with the steps
+    /// `create` runs after the row. The WordPress importer's items use this, so each item commits
+    /// or rolls back with its own writes; the steps then run inside the item's transaction too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Post::create`].
+    pub async fn create_with_steps_in(tx: &mut Transaction, new: NewPost) -> Result<Self, Error> {
+        let post = Self::create_in(tx, new).await?;
+        // `_wp_auto_add_pages_to_menu`, on the new post's status.
+        crate::theme::auto_add_page_in(tx, &post, None).await?;
+        Ok(post)
     }
 
     /// [`Post::create`] on the connection of a transaction the caller holds, so other writes

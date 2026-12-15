@@ -57,8 +57,8 @@ pub use kses::{
 pub use meta::{
     MetaError, delete_option, delete_post_meta, delete_term_meta, delete_user_meta, get_option,
     get_post_meta, get_post_meta_values, get_term_meta, get_user_meta, set_option, set_option_raw,
-    set_post_meta, set_post_meta_raw, set_term_meta, set_term_meta_raw, set_user_meta,
-    set_user_meta_raw,
+    set_post_meta, set_post_meta_in, set_post_meta_raw, set_term_meta, set_term_meta_raw,
+    set_user_meta, set_user_meta_raw,
 };
 pub(crate) use meta::{MetaTable, delete_meta, meta_rows, set_meta, set_meta_values};
 pub(crate) use meta::{
@@ -77,7 +77,7 @@ pub use revision::{
 pub use shortcode::{Attributes, InvalidShortcodeTag, Shortcodes};
 pub use slug::{
     MAX_SLUG_LENGTH, find_by_old_slug, is_hierarchical, make_slug, sanitize_title, unique_slug,
-    unique_slug_for,
+    unique_slug_for, unique_slug_in,
 };
 pub use taxonomy::{
     MAX_TERM_LENGTH, NewTerm, Taxonomy, Term, TermChanges, TermError, default_term_ids,
