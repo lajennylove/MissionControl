@@ -24,7 +24,9 @@ async fn an_inserted_mapping_is_found_with_its_local_id() {
     let test = ready().await;
     let db = test.db();
 
-    ledger::record(db, SourceKind::Post, SITE, 42, 7).await.unwrap();
+    ledger::record(db, SourceKind::Post, SITE, 42, 7)
+        .await
+        .unwrap();
 
     assert_eq!(
         ledger::find(db, SourceKind::Post, SITE, 42).await.unwrap(),
@@ -36,16 +38,24 @@ async fn an_inserted_mapping_is_found_with_its_local_id() {
 async fn find_misses_another_kind_another_site_and_another_id() {
     let test = ready().await;
     let db = test.db();
-    ledger::record(db, SourceKind::Post, SITE, 42, 7).await.unwrap();
+    ledger::record(db, SourceKind::Post, SITE, 42, 7)
+        .await
+        .unwrap();
 
-    assert_eq!(ledger::find(db, SourceKind::Term, SITE, 42).await.unwrap(), None);
+    assert_eq!(
+        ledger::find(db, SourceKind::Term, SITE, 42).await.unwrap(),
+        None
+    );
     assert_eq!(
         ledger::find(db, SourceKind::Post, "https://other.example.com", 42)
             .await
             .unwrap(),
         None
     );
-    assert_eq!(ledger::find(db, SourceKind::Post, SITE, 43).await.unwrap(), None);
+    assert_eq!(
+        ledger::find(db, SourceKind::Post, SITE, 43).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -53,18 +63,30 @@ async fn one_source_id_maps_separately_for_each_kind() {
     let test = ready().await;
     let db = test.db();
 
-    ledger::record(db, SourceKind::Term, SITE, 5, 100).await.unwrap();
-    ledger::record(db, SourceKind::Post, SITE, 5, 200).await.unwrap();
+    ledger::record(db, SourceKind::Term, SITE, 5, 100)
+        .await
+        .unwrap();
+    ledger::record(db, SourceKind::Post, SITE, 5, 200)
+        .await
+        .unwrap();
 
-    assert_eq!(ledger::find(db, SourceKind::Term, SITE, 5).await.unwrap(), Some(100));
-    assert_eq!(ledger::find(db, SourceKind::Post, SITE, 5).await.unwrap(), Some(200));
+    assert_eq!(
+        ledger::find(db, SourceKind::Term, SITE, 5).await.unwrap(),
+        Some(100)
+    );
+    assert_eq!(
+        ledger::find(db, SourceKind::Post, SITE, 5).await.unwrap(),
+        Some(200)
+    );
 }
 
 #[tokio::test]
 async fn a_second_mapping_for_the_same_source_is_refused_and_the_first_stays() {
     let test = ready().await;
     let db = test.db();
-    ledger::record(db, SourceKind::User, SITE, 3, 11).await.unwrap();
+    ledger::record(db, SourceKind::User, SITE, 3, 11)
+        .await
+        .unwrap();
 
     let err = ledger::record(db, SourceKind::User, SITE, 3, 12)
         .await
@@ -74,19 +96,30 @@ async fn a_second_mapping_for_the_same_source_is_refused_and_the_first_stays() {
         matches!(err, LedgerError::Database(Error::UniqueViolation { .. })),
         "{err:?}"
     );
-    assert_eq!(ledger::find(db, SourceKind::User, SITE, 3).await.unwrap(), Some(11));
+    assert_eq!(
+        ledger::find(db, SourceKind::User, SITE, 3).await.unwrap(),
+        Some(11)
+    );
 }
 
 #[tokio::test]
 async fn a_trailing_slash_on_the_site_is_the_same_site() {
     let test = ready().await;
     let db = test.db();
-    ledger::record(db, SourceKind::Attachment, "https://blog.example.com/", 9, 4)
-        .await
-        .unwrap();
+    ledger::record(
+        db,
+        SourceKind::Attachment,
+        "https://blog.example.com/",
+        9,
+        4,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
-        ledger::find(db, SourceKind::Attachment, SITE, 9).await.unwrap(),
+        ledger::find(db, SourceKind::Attachment, SITE, 9)
+            .await
+            .unwrap(),
         Some(4)
     );
 }
@@ -101,7 +134,10 @@ async fn a_site_longer_than_the_column_is_refused_before_it_is_written() {
         .await
         .expect_err("a 270-character site does not fit");
 
-    assert!(matches!(err, LedgerError::SiteTooLong { max: 255 }), "{err:?}");
+    assert!(
+        matches!(err, LedgerError::SiteTooLong { max: 255 }),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -114,9 +150,18 @@ fn the_kinds_are_stored_under_their_names() {
 
 #[test]
 fn the_site_key_drops_one_trailing_slash_and_surrounding_space() {
-    assert_eq!(site_key("https://blog.example.com/"), "https://blog.example.com");
-    assert_eq!(site_key("  https://blog.example.com  "), "https://blog.example.com");
-    assert_eq!(site_key("https://blog.example.com/blog/"), "https://blog.example.com/blog");
+    assert_eq!(
+        site_key("https://blog.example.com/"),
+        "https://blog.example.com"
+    );
+    assert_eq!(
+        site_key("  https://blog.example.com  "),
+        "https://blog.example.com"
+    );
+    assert_eq!(
+        site_key("https://blog.example.com/blog/"),
+        "https://blog.example.com/blog"
+    );
 }
 
 #[tokio::test]
