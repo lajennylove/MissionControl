@@ -329,7 +329,8 @@ async fn flows(scratch: &ScratchDatabase) {
 
     posts(&client, &db, editor).await;
     pages(&client, &db).await;
-    editors_reassign_the_author_among_the_users_who_edit_posts(&client, &db, editor, &editor_email).await;
+    editors_reassign_the_author_among_the_users_who_edit_posts(&client, &db, editor, &editor_email)
+        .await;
     status_tabs(&client, &db, editor).await;
 
     sign_out(&client).await;
@@ -399,7 +400,10 @@ async fn editors_reassign_the_author_among_the_users_who_edit_posts(
     assert_eq!(status, Status::Ok, "{form}");
     assert!(form.contains(r#"name="author""#), "{form}");
     assert!(form.contains(&format!(r#"value="{writer}""#)), "{form}");
-    assert!(!form.contains(&format!(r#"value="{subscriber}""#)), "{form}");
+    assert!(
+        !form.contains(&format!(r#"value="{subscriber}""#)),
+        "{form}"
+    );
 
     // A save that gives the post to an author is saved; one to a subscriber is refused.
     save(
