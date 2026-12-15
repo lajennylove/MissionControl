@@ -1867,6 +1867,7 @@ dependencies = [
  "mission-control-testing",
  "orbit-orm",
  "quick-xml",
+ "reqwest",
  "serde_json",
  "sqlx",
  "tokio",
