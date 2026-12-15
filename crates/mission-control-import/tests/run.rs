@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mission_control_core::media::{ImageSizes, LocalStorage, Storage};
 use mission_control_core::migrations::migrator;
 use mission_control_import::ledger::{self, SourceKind};
+use mission_control_import::tx;
 use mission_control_import::wp2mc::media::LocalMedia;
 use mission_control_import::wp2mc::report::{Report, to_json};
 use mission_control_import::wp2mc::run::{RunOptions, run};
@@ -121,6 +122,17 @@ async fn count(db: &Database, sql: &str, params: &[Value]) -> i64 {
         .expect("the count is read")
 }
 
+/// The local ID of the post titled `title`.
+async fn stored_post(db: &Database, title: &str) -> i64 {
+    raw::fetch_scalar(
+        db,
+        "SELECT id FROM posts WHERE title = ? AND post_type = 'post'",
+        &[Value::from(title)],
+    )
+    .await
+    .expect("the post is read")
+}
+
 /// Row counts of every table the run writes: nothing may change on a dry run.
 async fn snapshot(db: &Database) -> Vec<i64> {
     vec![
@@ -210,7 +222,11 @@ fn wxr(ann: &str, slug: &str) -> Wxr {
                     nicename: format!("{slug}-news"),
                     name: "News".into(),
                 }],
-                meta: vec![meta("_edit_last", "1"), meta("rating", "5")],
+                meta: vec![
+                    meta("_edit_last", "1"),
+                    meta("rating", "5"),
+                    meta("_thumbnail_id", "200"),
+                ],
                 ..Item::default()
             },
             Item {
@@ -322,8 +338,21 @@ async fn the_passes_run_in_order_and_the_report_counts_each() {
     .expect("the run completes");
 
     let names: Vec<&str> = report.passes.iter().map(|p| p.name).collect();
-    assert_eq!(names, ["terms", "users", "posts", "media"]);
+    assert_eq!(names, ["terms", "users", "media", "posts"]);
     assert!(!report.dry_run);
+
+    // The featured image of post 100 is the local attachment, because media ran before posts.
+    let post = stored_post(db, "Hello").await;
+    let attachment = ledger::find(db, SourceKind::Attachment, &site, 200)
+        .await
+        .expect("the ledger is read")
+        .expect("the attachment is mapped");
+    assert_eq!(
+        mission_control_core::content::get_post_meta(db, post, "_thumbnail_id")
+            .await
+            .expect("the meta is read"),
+        Some(serde_json::json!(attachment))
+    );
 
     // Categories (2) and the tag and the custom term; the menu term is skipped.
     assert_eq!(pass(&report, "terms").imported, 4);
@@ -562,7 +591,7 @@ async fn the_json_report_lists_skips_and_the_new_user_without_a_password() {
     assert_eq!(json["dry_run"], Json::Bool(false));
     let passes = json["passes"].as_array().expect("passes is an array");
     let names: Vec<&str> = passes.iter().map(|p| p["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["terms", "users", "posts", "media"]);
+    assert_eq!(names, ["terms", "users", "media", "posts"]);
 
     let posts = passes.iter().find(|p| p["name"] == "posts").unwrap();
     assert!(
@@ -596,6 +625,69 @@ async fn the_json_report_lists_skips_and_the_new_user_without_a_password() {
     );
 }
 
+/// One ledger row for term `source`, written on the transaction the test holds.
+async fn ledger_row(
+    tx: &mut orbit_orm::Transaction,
+    source: i64,
+    local: i64,
+    site: &str,
+) -> Result<u64, orbit_orm::Error> {
+    raw::execute(
+        tx,
+        "INSERT INTO wp2mc_import_map (source_kind, source_site, source_id, local_id, created_at) \
+         VALUES (?, ?, ?, ?, ?)",
+        &[
+            Value::from("term"),
+            Value::from(site),
+            Value::Int(source),
+            Value::Int(local),
+            Value::DateTime(chrono::Utc::now().naive_utc()),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_refused_item_is_rolled_back_and_the_transaction_goes_on() {
+    let (test, _admin) = ready().await;
+    let db = test.db();
+    let site = format!("https://{}.example.test", unique("savepoint"));
+
+    db.transaction(async |tx| {
+        ledger_row(tx, 1, 100, &site).await?;
+
+        // An item the database refuses: the same ledger key a second time.
+        tx::begin_item(tx).await?;
+        let refused = ledger_row(tx, 1, 101, &site).await;
+        assert!(refused.is_err(), "the duplicate key is refused");
+        tx::abandon_item(tx).await?;
+
+        // The next item still works, inside the same transaction.
+        tx::begin_item(tx).await?;
+        ledger_row(tx, 2, 200, &site).await?;
+        tx::finish_item(tx).await?;
+        Ok::<(), orbit_orm::Error>(())
+    })
+    .await
+    .expect("the transaction commits");
+
+    let kept: Option<(i64,)> = raw::fetch_optional(
+        db,
+        "SELECT local_id FROM wp2mc_import_map WHERE source_site = ? AND source_id = 1",
+        &[Value::from(site.as_str())],
+    )
+    .await
+    .expect("the ledger is read");
+    assert_eq!(kept, Some((100,)), "the first mapping kept its own row");
+    let second = count(
+        db,
+        "SELECT COUNT(*) FROM wp2mc_import_map WHERE source_site = ? AND source_id = 2",
+        &[Value::from(site.as_str())],
+    )
+    .await;
+    assert_eq!(second, 1, "the item after the refused one was kept");
+}
+
 #[tokio::test]
 async fn the_summary_names_each_pass() {
     let (test, admin) = ready().await;
@@ -609,7 +701,7 @@ async fn the_summary_names_each_pass() {
         .expect("the run completes");
     let text = report.summary();
 
-    for name in ["terms", "users", "posts", "media"] {
+    for name in ["terms", "users", "media", "posts"] {
         assert!(text.contains(name), "{name} is in the summary:\n{text}");
     }
 }

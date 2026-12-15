@@ -29,13 +29,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{NaiveDate, Utc};
-use mission_control_core::content::{MetaError, NewPost, Post, PostStatus, set_post_meta};
+use mission_control_core::content::{MetaError, NewPost, Post, PostStatus, set_post_meta_in};
 use mission_control_core::media::{
     AttachmentError, AttachmentMetadata, ImageSizes, Storage, StorageError, UploadError,
-    check_size, create_image_subsizes, delete_attachment, get_attachment, sanitize_file_name,
-    store, validate,
+    check_size, create_image_subsizes, sanitize_file_name, store, validate,
 };
-use orbit_orm::{Database, Error as OrmError};
+use orbit_orm::{Database, Error as OrmError, Model, Transaction};
 use serde_json::json;
 
 use crate::ledger::{self, LedgerError, SourceKind};
@@ -211,9 +210,26 @@ pub async fn import_attachment(
     media: &LocalMedia,
     item: &AttachmentItem<'_>,
 ) -> Result<MediaOutcome, MediaError> {
-    let relink = match ledger::find(db, SourceKind::Attachment, site, item.source_id).await? {
+    db.transaction(async |tx| import_attachment_in(tx, site, media, item).await)
+        .await
+}
+
+/// [`import_attachment`] on the transaction `tx`, which the caller holds. The row, its meta and its
+/// ledger entry commit or roll back with the caller's writes; the files are removed here when the
+/// item fails, since a rollback cannot reach them.
+///
+/// # Errors
+///
+/// As [`import_attachment`].
+pub async fn import_attachment_in(
+    tx: &mut Transaction,
+    site: &str,
+    media: &LocalMedia,
+    item: &AttachmentItem<'_>,
+) -> Result<MediaOutcome, MediaError> {
+    let relink = match ledger::find(&mut *tx, SourceKind::Attachment, site, item.source_id).await? {
         Some(local_id) => {
-            if get_attachment(db, local_id).await?.is_some() {
+            if attachment_exists(tx, local_id).await? {
                 return Ok(MediaOutcome::AlreadyImported { local_id });
             }
             true
@@ -275,7 +291,7 @@ pub async fn import_attachment(
         mime_type: upload.mime_type.to_owned(),
         ..NewPost::new(item.author, "attachment")
     };
-    let post = match Post::create(db, new).await {
+    let post = match Post::create_with_steps_in(tx, new).await {
         Ok(post) => post,
         Err(e) => {
             remove_files(&*media.storage, &path, metadata.as_ref());
@@ -284,18 +300,32 @@ pub async fn import_attachment(
     };
 
     let finished: Result<(), MediaError> = async {
-        write_meta(db, post.id, &path, metadata.as_ref(), item.alt).await?;
+        write_meta(tx, post.id, &path, metadata.as_ref(), item.alt).await?;
         if relink {
-            ledger::relink(db, SourceKind::Attachment, site, item.source_id, post.id).await?;
+            ledger::relink(
+                &mut *tx,
+                SourceKind::Attachment,
+                site,
+                item.source_id,
+                post.id,
+            )
+            .await?;
         } else {
-            ledger::record(db, SourceKind::Attachment, site, item.source_id, post.id).await?;
+            ledger::record(
+                &mut *tx,
+                SourceKind::Attachment,
+                site,
+                item.source_id,
+                post.id,
+            )
+            .await?;
         }
         Ok(())
     }
     .await;
     if let Err(e) = finished {
-        // Best effort, as a failed upload is: the row and its files go together.
-        let _ = delete_attachment(db, &media.storage, post.id).await;
+        // The row and its meta roll back with the caller's savepoint; the files do not.
+        remove_files(&*media.storage, &path, metadata.as_ref());
         return Err(e);
     }
 
@@ -370,28 +400,34 @@ fn folder_date(folder: &str) -> Option<NaiveDate> {
 
 /// Writes the attachment's meta, as `wp_insert_attachment` and `wp_update_attachment_metadata` do.
 async fn write_meta(
-    db: &Database,
+    tx: &mut Transaction,
     id: i64,
     path: &str,
     metadata: Option<&AttachmentMetadata>,
     alt: &str,
 ) -> Result<(), MediaError> {
     let meta_error = |e: MetaError| MediaError::Attachment(AttachmentError::from(e));
-    set_post_meta(db, id, ATTACHED_FILE_META, &json!(path))
+    set_post_meta_in(tx, id, ATTACHED_FILE_META, &json!(path))
         .await
         .map_err(meta_error)?;
     if let Some(metadata) = metadata {
         let value = serde_json::to_value(metadata).expect("the metadata serialises to JSON");
-        set_post_meta(db, id, METADATA_META, &value)
+        set_post_meta_in(tx, id, METADATA_META, &value)
             .await
             .map_err(meta_error)?;
     }
     if !alt.is_empty() {
-        set_post_meta(db, id, ALT_META, &json!(alt))
+        set_post_meta_in(tx, id, ALT_META, &json!(alt))
             .await
             .map_err(meta_error)?;
     }
     Ok(())
+}
+
+/// Whether `id` is an attachment row, on the transaction.
+async fn attachment_exists(tx: &mut Transaction, id: i64) -> Result<bool, OrmError> {
+    let post: Option<Post> = Post::query().find(&mut *tx, id).await?;
+    Ok(post.is_some_and(|post| post.post_type == "attachment"))
 }
 
 /// Removes `path` and the sub-sizes in `metadata`. Failures are ignored: the caller is already

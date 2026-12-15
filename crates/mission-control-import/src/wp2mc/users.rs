@@ -15,7 +15,9 @@
 //!   missing or not valid, or another user already has the email, maps to the importing admin and
 //!   is listed in [`UserPass::fallback`], as WordPress does (`:434-462`). Nothing is recorded in
 //!   the ledger for it, so a later run tries again.
-//! - The new user and its profile, meta and ledger row are written in one transaction.
+//! - Each author is one savepoint. The new user, its profile, its meta and its ledger row are
+//!   written inside it. An author the database refuses is rolled back and listed in
+//!   [`UserPass::skipped`]; the pass goes on.
 //! - The authors are keyed by login in [`UserPass::authors`], because posts name their author by
 //!   login (`dc:creator`).
 
@@ -27,6 +29,7 @@ use orbit_orm::{Database, Error, Model, OrbitModel, Transaction, Value, raw};
 use serde_json::json;
 
 use crate::ledger::{self, LedgerError, SITE_MAX, SourceKind, site_key};
+use crate::tx;
 use crate::wxr::{Author, Wxr};
 
 /// What the pass did. Counts are per author; `fallback` lists the authors who mapped to the admin.
@@ -44,6 +47,8 @@ pub struct UserPass {
     pub authors: HashMap<String, i64>,
     /// Authors who mapped to the importing admin, with the reason.
     pub fallback: Vec<UserNote>,
+    /// Authors the database refused. Rolled back, so no user, profile or mapping was kept.
+    pub skipped: Vec<UserNote>,
 }
 
 /// One author in the report.
@@ -57,12 +62,13 @@ pub struct UserNote {
     pub reason: String,
 }
 
-/// Why the pass stopped. Per-author refusals are not errors: they go in [`UserPass::fallback`].
+/// Why the pass stopped. Per-author refusals are not errors: they go in [`UserPass::fallback`] or
+/// [`UserPass::skipped`].
 #[derive(Debug)]
 pub enum UsersError {
     /// The ledger could not be read or written, or the site address is too long for it.
     Ledger(LedgerError),
-    /// The database refused a query.
+    /// The database refused a query in a way that stops the pass.
     Database(Error),
     /// The random secret or its hash could not be made.
     Secret(String),
@@ -112,15 +118,32 @@ struct IgniteUser {
     pub password_hash: String,
 }
 
-/// Imports the authors of `wxr` for the site `site`. `admin` is the importing admin, the user that
-/// takes the posts of an author who cannot be created.
+/// Imports the authors of `wxr` for the site `site`, in a transaction of its own. `admin` is the
+/// importing admin, the user that takes the posts of an author who cannot be created.
 ///
 /// # Errors
 ///
-/// The ledger or the database failed, or the site address is too long for the ledger. An author
-/// that cannot be created is listed as a fallback instead of failing the run.
+/// As [`import_users_in`].
 pub async fn import_users(
     db: &Database,
+    site: &str,
+    wxr: &Wxr,
+    admin: i64,
+) -> Result<UserPass, UsersError> {
+    db.transaction(async |tx| import_users_in(tx, site, wxr, admin).await)
+        .await
+}
+
+/// Imports the authors of `wxr` for the site `site`, on the transaction `tx`. Each author is one
+/// savepoint.
+///
+/// # Errors
+///
+/// The ledger or the database failed in a way that stops the pass, or the site address is too
+/// long for the ledger. An author that cannot be created is listed as a fallback, and an author the
+/// database refuses is listed as skipped, instead of failing the run.
+pub async fn import_users_in(
+    tx: &mut Transaction,
     site: &str,
     wxr: &Wxr,
     admin: i64,
@@ -132,13 +155,36 @@ pub async fn import_users(
     }
     let mut pass = UserPass::default();
     for author in &wxr.authors {
-        import_author(db, site, author, admin, &mut pass).await?;
+        tx::begin_item(tx).await?;
+        match import_author(tx, site, author, admin, &mut pass).await {
+            Ok(()) => tx::finish_item(tx).await?,
+            Err(err) if refuses_author(&err) => {
+                tx::abandon_item(tx).await?;
+                pass.skipped.push(UserNote {
+                    source_id: author.author_id,
+                    login: author.login.clone(),
+                    reason: format!(
+                        "the database refused this author, so it was rolled back: {err}"
+                    ),
+                });
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(pass)
 }
 
+/// Whether an author's error refuses only that author. A lost connection, or a ledger or secret
+/// failure, stops the pass.
+fn refuses_author(err: &UsersError) -> bool {
+    match err {
+        UsersError::Database(e) | UsersError::Ledger(LedgerError::Database(e)) => !tx::stops_run(e),
+        UsersError::Ledger(_) | UsersError::Secret(_) => false,
+    }
+}
+
 async fn import_author(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     author: &Author,
     admin: i64,
@@ -146,8 +192,8 @@ async fn import_author(
 ) -> Result<(), UsersError> {
     let login = author.login.as_str();
     let mut deleted = false;
-    if let Some(local) = ledger::find(db, SourceKind::User, site, author.author_id).await? {
-        if user_exists(db, local).await? {
+    if let Some(local) = ledger::find(&mut *tx, SourceKind::User, site, author.author_id).await? {
+        if user_exists(tx, local).await? {
             pass.already_imported += 1;
             pass.authors.insert(login.to_string(), local);
             return Ok(());
@@ -156,18 +202,18 @@ async fn import_author(
         deleted = true;
     }
 
-    if let Some(existing) = user_by_login(db, login).await? {
+    if let Some(existing) = user_by_login(tx, login).await? {
         if deleted {
-            ledger::relink(db, SourceKind::User, site, author.author_id, existing).await?;
+            ledger::relink(&mut *tx, SourceKind::User, site, author.author_id, existing).await?;
         } else {
-            ledger::record(db, SourceKind::User, site, author.author_id, existing).await?;
+            ledger::record(&mut *tx, SourceKind::User, site, author.author_id, existing).await?;
         }
         pass.mapped_existing += 1;
         pass.authors.insert(login.to_string(), existing);
         return Ok(());
     }
 
-    if let Some(reason) = refusal(db, author).await? {
+    if let Some(reason) = refusal(tx, author).await? {
         pass.fallback.push(UserNote {
             source_id: author.author_id,
             login: login.to_string(),
@@ -177,7 +223,7 @@ async fn import_author(
         return Ok(());
     }
 
-    let id = create(db, site, author, deleted).await?;
+    let id = create(tx, site, author, deleted).await?;
     if deleted {
         pass.reimported += 1;
     } else {
@@ -188,46 +234,44 @@ async fn import_author(
 }
 
 /// Why `author` cannot be created, or `None` when it can.
-async fn refusal(db: &Database, author: &Author) -> Result<Option<&'static str>, Error> {
+async fn refusal(
+    tx: &mut Transaction,
+    author: &Author,
+) -> Result<Option<&'static str>, UsersError> {
     if !validate_username(&author.login) {
         return Ok(Some("the login is not a valid username"));
     }
     if !is_email(&author.email) {
         return Ok(Some("the email is missing or not valid"));
     }
-    if email_taken(db, &author.email).await? {
+    if email_taken(tx, &author.email).await? {
         return Ok(Some("the email is already used by another user"));
     }
     Ok(None)
 }
 
-/// Creates the user, its profile, its meta and its ledger row in one transaction. `relink` moves
-/// an existing mapping to the new user instead of adding one.
+/// Creates the user, its profile, its meta and its ledger row, on the author's savepoint. `relink`
+/// moves an existing mapping to the new user instead of adding one.
 async fn create(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     author: &Author,
     relink: bool,
 ) -> Result<i64, UsersError> {
     let hash = unusable_password()?;
-    let id = db
-        .transaction(async |tx| {
-            let id = IgniteUser::query()
-                .insert(
-                    &mut *tx,
-                    &[
-                        ("name", author.login.as_str().into()),
-                        ("email", author.email.as_str().into()),
-                        ("password_hash", hash.as_str().into()),
-                    ],
-                )
-                .await? as i64;
-            create_profile(id, tx).await?;
-            write_meta(tx, id, author).await?;
-            map_in(tx, site, author.author_id, id, relink).await?;
-            Ok::<i64, Error>(id)
-        })
-        .await?;
+    let id = IgniteUser::query()
+        .insert(
+            &mut *tx,
+            &[
+                ("name", author.login.as_str().into()),
+                ("email", author.email.as_str().into()),
+                ("password_hash", hash.as_str().into()),
+            ],
+        )
+        .await? as i64;
+    create_profile(id, tx).await?;
+    write_meta(tx, id, author).await?;
+    map_in(tx, site, author.author_id, id, relink).await?;
     Ok(id)
 }
 
@@ -307,15 +351,19 @@ fn unusable_password() -> Result<String, UsersError> {
     ignite_core::hash_password(&secret).map_err(|e| UsersError::Secret(e.to_string()))
 }
 
-async fn user_exists(db: &Database, id: i64) -> Result<bool, Error> {
-    let row: Option<(i64,)> =
-        raw::fetch_optional(db, "SELECT id FROM users WHERE id = ?", &[Value::Int(id)]).await?;
+async fn user_exists(tx: &mut Transaction, id: i64) -> Result<bool, Error> {
+    let row: Option<(i64,)> = raw::fetch_optional(
+        &mut *tx,
+        "SELECT id FROM users WHERE id = ?",
+        &[Value::Int(id)],
+    )
+    .await?;
     Ok(row.is_some())
 }
 
-async fn user_by_login(db: &Database, login: &str) -> Result<Option<i64>, Error> {
+async fn user_by_login(tx: &mut Transaction, login: &str) -> Result<Option<i64>, Error> {
     let row: Option<(i64,)> = raw::fetch_optional(
-        db,
+        &mut *tx,
         "SELECT id FROM users WHERE name = ?",
         &[Value::from(login)],
     )
@@ -323,9 +371,9 @@ async fn user_by_login(db: &Database, login: &str) -> Result<Option<i64>, Error>
     Ok(row.map(|(id,)| id))
 }
 
-async fn email_taken(db: &Database, email: &str) -> Result<bool, Error> {
+async fn email_taken(tx: &mut Transaction, email: &str) -> Result<bool, Error> {
     let row: Option<(i64,)> = raw::fetch_optional(
-        db,
+        &mut *tx,
         "SELECT id FROM users WHERE email = ?",
         &[Value::from(email)],
     )

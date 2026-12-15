@@ -2,7 +2,7 @@
 //! `wp2mc_import_map` is created by the core migrations. A run reads it before it writes an item,
 //! so a second run finds the rows of the first.
 
-use orbit_orm::{Database, Error, Value, raw};
+use orbit_orm::{Error, Executor, Value, raw};
 
 /// The longest site address the ledger keeps: the column's length.
 pub const SITE_MAX: usize = 255;
@@ -77,7 +77,7 @@ pub fn site_key(site: &str) -> String {
 /// The site is too long for the column, or the database refused the row. A row for the same
 /// kind, site and ID is a unique violation, and the first mapping stays.
 pub async fn record(
-    db: &Database,
+    db: impl Executor<'_>,
     kind: SourceKind,
     site: &str,
     source_id: i64,
@@ -108,7 +108,7 @@ pub async fn record(
 ///
 /// The site is too long for the column, or the database refused the update.
 pub async fn relink(
-    db: &Database,
+    db: impl Executor<'_>,
     kind: SourceKind,
     site: &str,
     source_id: i64,
@@ -136,7 +136,7 @@ pub async fn relink(
 ///
 /// The site is too long for the column, or the database could not be read.
 pub async fn find(
-    db: &Database,
+    db: impl Executor<'_>,
     kind: SourceKind,
     site: &str,
     source_id: i64,

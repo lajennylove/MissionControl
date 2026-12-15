@@ -42,6 +42,8 @@ pub struct PassReport {
     pub notes: Vec<Entry>,
     /// Fields that were left out of the import, counted by name (`comments`, `sticky`, ...).
     pub dropped: BTreeMap<&'static str, usize>,
+    /// Attachments linked to their parent post after the posts pass (media runs before posts).
+    pub parents_linked: usize,
 }
 
 /// One item in a list.
@@ -149,6 +151,7 @@ fn pass_json(pass: &PassReport) -> Value {
         "skipped": pass.skipped.iter().map(entry_json).collect::<Vec<Value>>(),
         "notes": pass.notes.iter().map(entry_json).collect::<Vec<Value>>(),
         "dropped": pass.dropped,
+        "parents_linked": pass.parents_linked,
     })
 }
 

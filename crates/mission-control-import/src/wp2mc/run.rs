@@ -1,44 +1,42 @@
 //! Run and report (plan section 6, W9): the passes in order, then the report.
 //!
-//! The order is terms, users, posts, media, as the owner's W9 brief states it. Plan section 6 puts
-//! attachments before posts so that featured images resolve; this run does not, so a post's
-//! `_thumbnail_id` is dropped and reported as not imported. Attachments do find their post when it
-//! was imported in the posts pass. See the W9 rulings in the reply, not here.
+//! The order is terms, users, media, posts. Media runs before posts, so a post's `_thumbnail_id`
+//! finds its attachment (plan 6, step 4). An attachment's parent post is not known until the posts
+//! pass, so each attachment's parent is linked after it, in the same run.
+//!
+//! The whole run is one transaction (`db.transaction`). Each item of each pass is one savepoint
+//! inside it (`tx`): an item the database refuses is rolled back, listed as skipped, and the run
+//! goes on. A lost connection, or a deadlock that rolled the transaction back, stops the run, and
+//! then nothing is committed. A real run commits at the end. A dry run always rolls back at the
+//! end, so every clash the write passes would hit is reported, and nothing stays.
+//!
+//! Files are the one thing a rollback cannot reach. A real run writes attachment files as it goes,
+//! and removes a file when its own item fails. If the run is rolled back later (a lost connection,
+//! or a deadlock), the files of the attachments already copied stay on disk: no row names them, so
+//! they are orphans. A dry run never writes a file: it checks each attachment's file with
+//! [`media::probe`].
 //!
 //! Rulings, where the plan leaves a choice open (WordPress is the source of truth):
-//! - Each pass is called once with the whole file. Each pass refuses an item on its own, records
-//!   it and goes on. The media pass is the one that runs per item here, so a bad attachment is
-//!   skipped and the run goes on.
 //! - WXR input only. SQL dumps are not read yet (owner question 1).
-//! - `--dry-run` writes nothing. It runs read-only checks that mirror each pass: ledger lookups,
-//!   the post type and status rules, login and email checks, and the attachment file checks in
-//!   [`media::probe`]. It does not check the slug and the term clashes the write passes see, so its
-//!   counts can differ slightly from a real run on those.
 //! - A new user is listed in the notes with "no password is imported", because the password is
 //!   reset, not copied (owner decision, plan 5).
 //! - Comments and sticky are counted in `dropped`. Menus are skipped and listed.
-//!
-//! A database error in a term, user or post pass stops the run, because the pass itself is the
-//! unit that failed. Only media items are isolated one by one.
+//! - A media item with no uploads folder is listed as skipped, not copied.
 
 use std::collections::HashSet;
 use std::fmt;
 
-use mission_control_core::content::{Taxonomy, Term, is_email};
-use mission_control_core::users::profile::validate_username;
-use orbit_orm::{Database, Error, Value, raw};
+use orbit_orm::{Database, Error, Transaction, Value, raw};
 
 use crate::ledger::{self, LedgerError, SourceKind};
-use crate::wp2mc::media::{self, AttachmentItem, LocalMedia, MediaOutcome};
+use crate::tx;
+use crate::wp2mc::media::{self, AttachmentItem, LocalMedia, MediaError, MediaOutcome};
 use crate::wp2mc::posts::{self, Authors, PostsError};
 use crate::wp2mc::report::{Entry, PassReport, Report};
-use crate::wp2mc::rules;
 use crate::wp2mc::terms::{self, TermsError};
-use crate::wp2mc::users::{self, UsersError};
-use crate::wxr::{Author, Item, Wxr};
+use crate::wp2mc::users::{self, UserPass, UsersError};
+use crate::wxr::{Item, Wxr};
 
-/// Why a menu term is skipped: menus wait for plan 9.4.
-const MENU_REASON: &str = "menus are not imported yet (menu items wait for menus)";
 /// Why an attachment is not copied when no uploads folder was given.
 const NO_UPLOADS: &str = "no uploads folder was given, so the file was not copied";
 /// The note for each new user: the password is reset, not copied (owner decision, plan 5).
@@ -61,26 +59,32 @@ pub struct RunOptions<'a> {
 /// Why a run stopped. Items that cannot be imported are not errors: they are in the report.
 #[derive(Debug)]
 pub enum RunError {
-    /// The ledger could not be read or written.
+    /// The ledger could not be read or written in a way that stops the run.
     Ledger(LedgerError),
-    /// The database refused a query during a dry run's checks.
+    /// The database refused a query in a way that stops the run.
     Database(Error),
-    /// The terms pass failed.
+    /// The terms pass stopped.
     Terms(TermsError),
-    /// The users pass failed.
+    /// The users pass stopped.
     Users(UsersError),
-    /// The posts pass failed.
+    /// The posts pass stopped.
     Posts(PostsError),
+    /// The media pass stopped.
+    Media(MediaError),
+    /// The dry run finished; its transaction is rolled back. Not a failure.
+    DryRunDone,
 }
 
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ledger(e) => e.fmt(f),
-            Self::Database(e) => write!(f, "the database refused a check: {e}"),
+            Self::Database(e) => write!(f, "the database refused the run: {e}"),
             Self::Terms(e) => e.fmt(f),
             Self::Users(e) => e.fmt(f),
             Self::Posts(e) => e.fmt(f),
+            Self::Media(e) => e.fmt(f),
+            Self::DryRunDone => write!(f, "the dry run is complete and was rolled back"),
         }
     }
 }
@@ -99,18 +103,53 @@ impl From<Error> for RunError {
     }
 }
 
-/// Runs the passes over `wxr` (or only checks them, on a dry run) and returns the report.
+impl From<TermsError> for RunError {
+    fn from(e: TermsError) -> Self {
+        Self::Terms(e)
+    }
+}
+
+impl From<UsersError> for RunError {
+    fn from(e: UsersError) -> Self {
+        Self::Users(e)
+    }
+}
+
+impl From<PostsError> for RunError {
+    fn from(e: PostsError) -> Self {
+        Self::Posts(e)
+    }
+}
+
+impl From<MediaError> for RunError {
+    fn from(e: MediaError) -> Self {
+        Self::Media(e)
+    }
+}
+
+/// Runs the passes over `wxr` and returns the report. A dry run returns the same report and
+/// leaves nothing behind.
 ///
 /// # Errors
 ///
-/// A pass failed on the database or the ledger. Items that cannot be imported are listed in the
-/// report, not returned as errors.
+/// A failure that stops the run: a lost connection, a deadlock, or a ledger failure. Items that
+/// cannot be imported are listed in the report, not returned as errors.
 pub async fn run(db: &Database, wxr: &Wxr, options: &RunOptions<'_>) -> Result<Report, RunError> {
-    let passes = if options.dry_run {
-        dry_passes(db, wxr, options).await?
-    } else {
-        real_passes(db, wxr, options).await?
-    };
+    let mut passes = Vec::new();
+    let outcome = db
+        .transaction(async |tx| {
+            passes = run_passes(tx, wxr, options).await?;
+            if options.dry_run {
+                Err(RunError::DryRunDone)
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+    match outcome {
+        Ok(()) | Err(RunError::DryRunDone) => {}
+        Err(err) => return Err(err),
+    }
     Ok(Report {
         dry_run: options.dry_run,
         site: options.site.to_owned(),
@@ -118,53 +157,127 @@ pub async fn run(db: &Database, wxr: &Wxr, options: &RunOptions<'_>) -> Result<R
     })
 }
 
-// --- the real run ---------------------------------------------------------------------------
-
-async fn real_passes(
-    db: &Database,
+/// The four passes, in order, on the run's transaction.
+async fn run_passes(
+    tx: &mut Transaction,
     wxr: &Wxr,
     options: &RunOptions<'_>,
 ) -> Result<Vec<PassReport>, RunError> {
     let site = options.site;
 
-    let terms = terms::import_terms(db, site, wxr)
-        .await
-        .map_err(RunError::Terms)?;
-    let mut terms_pass = PassReport::named("terms");
-    terms_pass.imported = terms.imported;
-    terms_pass.already_imported = terms.already_imported;
-    terms_pass.mapped_existing = terms.mapped_existing;
-    terms_pass.reimported = terms.reimported;
-    terms_pass.skipped = terms
+    let terms = terms::import_terms_in(tx, site, wxr).await?;
+    let terms_pass = terms_report(terms);
+
+    // The logins that exist before the users pass: a login created by the pass gets a note.
+    let mut existing = HashSet::new();
+    for author in &wxr.authors {
+        if login_exists(tx, &author.login).await? {
+            existing.insert(author.login.clone());
+        }
+    }
+    let users = users::import_users_in(tx, site, wxr, options.admin).await?;
+    let users_pass = users_report(&users, wxr, &existing);
+
+    let authors = posts::Authors {
+        by_login: users.authors,
+        admin: options.admin,
+    };
+    let mut media_pass = if options.dry_run {
+        dry_media(tx, options, wxr).await?
+    } else {
+        real_media(tx, wxr, options, &authors).await?
+    };
+
+    let posts = posts::import_posts_in(tx, site, wxr, &authors).await?;
+    let posts_pass = posts_report(posts);
+
+    // The posts pass runs after media, so an attachment's parent post is known only now.
+    link_attachment_parents(tx, site, wxr, &mut media_pass).await?;
+
+    Ok(vec![terms_pass, users_pass, media_pass, posts_pass])
+}
+
+/// Sets the parent of each attachment whose WordPress parent is now in the ledger. The media pass
+/// runs before posts, so this is the first point the parent exists. Each link is one savepoint: one
+/// the database refuses is rolled back and listed as a note; the rest are linked.
+async fn link_attachment_parents(
+    tx: &mut Transaction,
+    site: &str,
+    wxr: &Wxr,
+    pass: &mut PassReport,
+) -> Result<(), RunError> {
+    for item in attachments(wxr) {
+        if item.post_parent == 0 {
+            continue;
+        }
+        let Some(attachment) =
+            ledger::find(&mut *tx, SourceKind::Attachment, site, item.post_id).await?
+        else {
+            continue;
+        };
+        let Some(parent) = ledger::find(&mut *tx, SourceKind::Post, site, item.post_parent).await?
+        else {
+            continue;
+        };
+        tx::begin_item(tx).await?;
+        let linked = raw::execute(
+            &mut *tx,
+            "UPDATE posts SET parent_id = ? WHERE id = ? AND post_type = 'attachment' AND parent_id IS NULL",
+            &[Value::Int(parent), Value::Int(attachment)],
+        )
+        .await;
+        match linked {
+            Ok(rows) => {
+                tx::finish_item(tx).await?;
+                pass.parents_linked += usize::try_from(rows).unwrap_or(0);
+            }
+            Err(err) if !tx::stops_run(&err) => {
+                tx::abandon_item(tx).await?;
+                pass.notes.push(Entry::new(
+                    item.post_id,
+                    &item.title,
+                    format!("the attachment could not be linked to its parent: {err}"),
+                ));
+            }
+            Err(err) => return Err(RunError::Database(err)),
+        }
+    }
+    Ok(())
+}
+
+fn terms_report(terms: terms::TermPass) -> PassReport {
+    let mut pass = PassReport::named("terms");
+    pass.imported = terms.imported;
+    pass.already_imported = terms.already_imported;
+    pass.mapped_existing = terms.mapped_existing;
+    pass.reimported = terms.reimported;
+    pass.skipped = terms
         .skipped
         .iter()
         .map(|n| Entry::new(n.source_id, &n.name, &n.reason))
         .collect();
-    terms_pass.notes = terms
+    pass.notes = terms
         .parent_missing
         .iter()
         .chain(terms.dropped_meta.iter())
         .map(|n| Entry::new(n.source_id, &n.name, &n.reason))
         .collect();
+    pass
+}
 
-    // The logins that exist before the users pass: a login created by the pass gets a note.
-    let mut existing = HashSet::new();
-    for author in &wxr.authors {
-        if login_exists(db, &author.login).await? {
-            existing.insert(author.login.clone());
-        }
-    }
-    let users = users::import_users(db, site, wxr, options.admin)
-        .await
-        .map_err(RunError::Users)?;
-    let mut users_pass = PassReport::named("users");
-    users_pass.imported = users.imported;
-    users_pass.already_imported = users.already_imported;
-    users_pass.mapped_existing = users.mapped_existing;
-    users_pass.reimported = users.reimported;
-    let fallen: HashSet<&str> = users.fallback.iter().map(|f| f.login.as_str()).collect();
+fn users_report(users: &UserPass, wxr: &Wxr, existing: &HashSet<String>) -> PassReport {
+    let mut pass = PassReport::named("users");
+    pass.imported = users.imported;
+    pass.already_imported = users.already_imported;
+    pass.mapped_existing = users.mapped_existing;
+    pass.reimported = users.reimported;
+    pass.skipped = users
+        .skipped
+        .iter()
+        .map(|n| Entry::new(n.source_id, &n.login, &n.reason))
+        .collect();
     for f in &users.fallback {
-        users_pass.notes.push(Entry::new(
+        pass.notes.push(Entry::new(
             f.source_id,
             &f.login,
             format!(
@@ -173,34 +286,30 @@ async fn real_passes(
             ),
         ));
     }
+    let fallen: HashSet<&str> = users.fallback.iter().map(|f| f.login.as_str()).collect();
     for author in &wxr.authors {
         let new = !existing.contains(&author.login)
             && users.authors.contains_key(&author.login)
             && !fallen.contains(author.login.as_str());
         if new {
-            users_pass
-                .notes
+            pass.notes
                 .push(Entry::new(author.author_id, &author.login, NO_PASSWORD));
         }
     }
+    pass
+}
 
-    let authors = Authors {
-        by_login: users.authors,
-        admin: options.admin,
-    };
-    let posts = posts::import_posts(db, site, wxr, &authors)
-        .await
-        .map_err(RunError::Posts)?;
-    let mut posts_pass = PassReport::named("posts");
-    posts_pass.imported = posts.imported;
-    posts_pass.already_imported = posts.already_imported;
-    posts_pass.reimported = posts.reimported;
-    posts_pass.skipped = posts
+fn posts_report(posts: posts::PostPass) -> PassReport {
+    let mut pass = PassReport::named("posts");
+    pass.imported = posts.imported;
+    pass.already_imported = posts.already_imported;
+    pass.reimported = posts.reimported;
+    pass.skipped = posts
         .skipped
         .iter()
         .map(|n| Entry::new(n.source_id, &n.title, &n.reason))
         .collect();
-    posts_pass.notes = posts
+    pass.notes = posts
         .parent_missing
         .iter()
         .chain(&posts.author_fallback)
@@ -208,18 +317,15 @@ async fn real_passes(
         .chain(&posts.dropped_terms)
         .map(|n| Entry::new(n.source_id, &n.title, &n.reason))
         .collect();
-    posts_pass
-        .dropped
-        .insert("comments", posts.comments_dropped);
-    posts_pass.dropped.insert("sticky", posts.sticky_dropped);
-
-    let media_pass = real_media(db, wxr, options, &authors).await?;
-    Ok(vec![terms_pass, users_pass, posts_pass, media_pass])
+    pass.dropped.insert("comments", posts.comments_dropped);
+    pass.dropped.insert("sticky", posts.sticky_dropped);
+    pass
 }
 
-/// The media pass: each attachment on its own. A failed item is listed and the next one is tried.
+/// The media pass: each attachment is one savepoint. A file the database or storage refuses is
+/// rolled back and listed; the next one is tried.
 async fn real_media(
-    db: &Database,
+    tx: &mut Transaction,
     wxr: &Wxr,
     options: &RunOptions<'_>,
     authors: &Authors,
@@ -258,7 +364,7 @@ async fn real_media(
         };
         let parent = match item.post_parent {
             0 => None,
-            source => ledger::find(db, SourceKind::Post, options.site, source).await?,
+            source => ledger::find(&mut *tx, SourceKind::Post, options.site, source).await?,
         };
         let item_view = AttachmentItem {
             source_id: item.post_id,
@@ -271,188 +377,57 @@ async fn real_media(
             parent,
             author,
         };
-        match media::import_attachment(db, options.site, media, &item_view).await {
-            Ok(MediaOutcome::Imported { relinked, .. }) => {
-                if relinked {
-                    pass.reimported += 1;
-                } else {
-                    pass.imported += 1;
+        tx::begin_item(tx).await?;
+        match media::import_attachment_in(tx, options.site, media, &item_view).await {
+            Ok(outcome) => {
+                tx::finish_item(tx).await?;
+                match outcome {
+                    MediaOutcome::Imported { relinked, .. } => {
+                        if relinked {
+                            pass.reimported += 1;
+                        } else {
+                            pass.imported += 1;
+                        }
+                    }
+                    MediaOutcome::AlreadyImported { .. } => pass.already_imported += 1,
+                    MediaOutcome::Skipped { path, reason } => {
+                        pass.skipped.push(Entry::new(
+                            item.post_id,
+                            &item.title,
+                            format!("{path}: {reason}"),
+                        ));
+                    }
                 }
             }
-            Ok(MediaOutcome::AlreadyImported { .. }) => pass.already_imported += 1,
-            Ok(MediaOutcome::Skipped { path, reason }) => {
+            Err(err) if refuses_media(&err) => {
+                tx::abandon_item(tx).await?;
                 pass.skipped.push(Entry::new(
                     item.post_id,
                     &item.title,
-                    format!("{path}: {reason}"),
+                    format!("the attachment was rolled back: {err}"),
                 ));
             }
-            Err(e) => pass.skipped.push(Entry::new(
-                item.post_id,
-                &item.title,
-                format!("the attachment could not be imported: {e}"),
-            )),
+            Err(err) => return Err(RunError::Media(err)),
         }
     }
     Ok(pass)
 }
 
-// --- the dry run ----------------------------------------------------------------------------
-
-/// The same passes, checked without a write. Each count is what the real pass would do, as far as
-/// the checks can see; see the module notes for what they do not see.
-async fn dry_passes(
-    db: &Database,
-    wxr: &Wxr,
-    options: &RunOptions<'_>,
-) -> Result<Vec<PassReport>, RunError> {
-    let terms = dry_terms(db, options.site, wxr).await?;
-    let users = dry_users(db, options.site, wxr).await?;
-    let posts = dry_posts(db, options.site, wxr).await?;
-    let media = dry_media(db, options, wxr).await?;
-    Ok(vec![terms, users, posts, media])
+/// Whether an attachment's error refuses only that attachment: a database refusal that is not a
+/// lost connection, or a storage or attachment failure for this file. A ledger failure stops the
+/// run.
+fn refuses_media(err: &MediaError) -> bool {
+    match err {
+        MediaError::Database(e) | MediaError::Ledger(LedgerError::Database(e)) => !tx::stops_run(e),
+        MediaError::Attachment(_) | MediaError::Storage(_) => true,
+        MediaError::Ledger(_) => false,
+    }
 }
 
-async fn dry_terms(db: &Database, site: &str, wxr: &Wxr) -> Result<PassReport, RunError> {
-    let mut pass = PassReport::named("terms");
-    let mut items: Vec<(i64, String, Taxonomy, String)> = Vec::new();
-    for c in &wxr.categories {
-        items.push((
-            c.term_id,
-            c.nicename.clone(),
-            Taxonomy::CATEGORY,
-            c.name.clone(),
-        ));
-    }
-    for t in &wxr.tags {
-        items.push((
-            t.term_id,
-            t.slug.clone(),
-            Taxonomy::POST_TAG,
-            t.name.clone(),
-        ));
-    }
-    for term in &wxr.terms {
-        if term.taxonomy == Taxonomy::NAV_MENU.name {
-            pass.skipped
-                .push(Entry::new(term.term_id, &term.name, MENU_REASON));
-            continue;
-        }
-        let taxonomy = Taxonomy::new(term.taxonomy.clone(), false, vec!["post".to_owned()]);
-        items.push((term.term_id, term.slug.clone(), taxonomy, term.name.clone()));
-    }
-    for (id, slug, taxonomy, _name) in &items {
-        if let Some(local) = ledger::find(db, SourceKind::Term, site, *id).await? {
-            if count(
-                db,
-                "SELECT COUNT(*) FROM terms WHERE id = ?",
-                &[Value::Int(local)],
-            )
-            .await?
-                > 0
-            {
-                pass.already_imported += 1;
-            } else {
-                pass.reimported += 1;
-            }
-            continue;
-        }
-        if Term::find_by_slug(db, taxonomy, slug).await?.is_some() {
-            pass.mapped_existing += 1;
-        } else {
-            pass.imported += 1;
-        }
-    }
-    Ok(pass)
-}
-
-async fn dry_users(db: &Database, site: &str, wxr: &Wxr) -> Result<PassReport, RunError> {
-    let mut pass = PassReport::named("users");
-    for author in &wxr.authors {
-        let mut deleted = false;
-        if let Some(local) = ledger::find(db, SourceKind::User, site, author.author_id).await? {
-            if count(
-                db,
-                "SELECT COUNT(*) FROM users WHERE id = ?",
-                &[Value::Int(local)],
-            )
-            .await?
-                > 0
-            {
-                pass.already_imported += 1;
-                continue;
-            }
-            deleted = true;
-        }
-        if login_exists(db, &author.login).await? {
-            pass.mapped_existing += 1;
-            continue;
-        }
-        if let Some(reason) = refusal(db, author).await? {
-            pass.notes.push(Entry::new(
-                author.author_id,
-                &author.login,
-                format!("not created; the importing admin takes its posts: {reason}"),
-            ));
-            continue;
-        }
-        if deleted {
-            pass.reimported += 1;
-        } else {
-            pass.imported += 1;
-        }
-        pass.notes
-            .push(Entry::new(author.author_id, &author.login, NO_PASSWORD));
-    }
-    Ok(pass)
-}
-
-async fn dry_posts(db: &Database, site: &str, wxr: &Wxr) -> Result<PassReport, RunError> {
-    let mut pass = PassReport::named("posts");
-    pass.dropped.insert("comments", 0);
-    pass.dropped.insert("sticky", 0);
-    for item in wxr.items.iter().filter(|i| i.post_type != "attachment") {
-        let checked = rules::post_type(&item.post_type, posts::KNOWN_TYPES)
-            .map_err(|e| e.to_string())
-            .and_then(|()| {
-                rules::post_status(&item.status)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            });
-        if let Err(reason) = checked {
-            pass.skipped
-                .push(Entry::new(item.post_id, &item.title, reason));
-            continue;
-        }
-        let mut relink = false;
-        if let Some(local) = ledger::find(db, SourceKind::Post, site, item.post_id).await? {
-            if count(
-                db,
-                "SELECT COUNT(*) FROM posts WHERE id = ?",
-                &[Value::Int(local)],
-            )
-            .await?
-                > 0
-            {
-                pass.already_imported += 1;
-                continue;
-            }
-            relink = true;
-        }
-        if relink {
-            pass.reimported += 1;
-        } else {
-            pass.imported += 1;
-        }
-        // Counted only for the items the real pass would write, as the posts pass counts them.
-        *pass.dropped.entry("comments").or_insert(0) += item.comment_count;
-        *pass.dropped.entry("sticky").or_insert(0) += usize::from(item.is_sticky);
-    }
-    Ok(pass)
-}
-
+/// The dry-run media pass: no file is written and no row is made. Each attachment is checked the
+/// way the real pass checks it, against the ledger and the file.
 async fn dry_media(
-    db: &Database,
+    tx: &mut Transaction,
     options: &RunOptions<'_>,
     wxr: &Wxr,
 ) -> Result<PassReport, RunError> {
@@ -474,10 +449,10 @@ async fn dry_media(
         }
         let mut relink = false;
         if let Some(local) =
-            ledger::find(db, SourceKind::Attachment, options.site, item.post_id).await?
+            ledger::find(&mut *tx, SourceKind::Attachment, options.site, item.post_id).await?
         {
             if count(
-                db,
+                tx,
                 "SELECT COUNT(*) FROM posts WHERE id = ? AND post_type = 'attachment'",
                 &[Value::Int(local)],
             )
@@ -502,8 +477,6 @@ async fn dry_media(
     Ok(pass)
 }
 
-// --- shared checks --------------------------------------------------------------------------
-
 /// The attachments of the file, in file order.
 fn attachments(wxr: &Wxr) -> impl Iterator<Item = &Item> {
     wxr.items.iter().filter(|i| i.post_type == "attachment")
@@ -523,9 +496,9 @@ fn meta_value<'a>(item: &'a Item, key: &str) -> &'a str {
 }
 
 /// Whether a user with this login exists.
-async fn login_exists(db: &Database, login: &str) -> Result<bool, RunError> {
+async fn login_exists(tx: &mut Transaction, login: &str) -> Result<bool, RunError> {
     Ok(count(
-        db,
+        tx,
         "SELECT COUNT(*) FROM users WHERE name = ?",
         &[Value::from(login)],
     )
@@ -533,27 +506,6 @@ async fn login_exists(db: &Database, login: &str) -> Result<bool, RunError> {
         > 0)
 }
 
-/// Why `author` cannot be created, the same checks as the users pass, in the same order.
-async fn refusal(db: &Database, author: &Author) -> Result<Option<&'static str>, RunError> {
-    if !validate_username(&author.login) {
-        return Ok(Some("the login is not a valid username"));
-    }
-    if !is_email(&author.email) {
-        return Ok(Some("the email is missing or not valid"));
-    }
-    if count(
-        db,
-        "SELECT COUNT(*) FROM users WHERE email = ?",
-        &[Value::from(author.email.as_str())],
-    )
-    .await?
-        > 0
-    {
-        return Ok(Some("the email is already used by another user"));
-    }
-    Ok(None)
-}
-
-async fn count(db: &Database, sql: &str, params: &[Value]) -> Result<i64, RunError> {
-    Ok(raw::fetch_scalar(db, sql, params).await?)
+async fn count(tx: &mut Transaction, sql: &str, params: &[Value]) -> Result<i64, RunError> {
+    Ok(raw::fetch_scalar(&mut *tx, sql, params).await?)
 }
