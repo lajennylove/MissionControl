@@ -377,10 +377,10 @@ fn parents_first(slugs: &[&str], parents: &[Option<&str>]) -> Vec<usize> {
             }
             state[i] = 1;
             stack.push((i, true));
-            if let Some(&p) = parents[i].and_then(|parent| index.get(parent)) {
-                if state[p] == 0 {
-                    stack.push((p, false));
-                }
+            if let Some(&p) = parents[i].and_then(|parent| index.get(parent))
+                && state[p] == 0
+            {
+                stack.push((p, false));
             }
         }
     }
