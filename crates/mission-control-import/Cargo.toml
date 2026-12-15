@@ -23,6 +23,10 @@ getrandom = "0.4"
 # The ledger's `created_at` (MIT OR Apache-2.0). The version Orbit already uses.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+# The HTTP client of the `--fetch-attachments` source (MIT OR Apache-2.0): the version core already
+# locks, over rustls, with redirects and the timeout set in `wp2mc/fetch.rs`.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
 [dev-dependencies]
 # The `#[tokio::test]` runtime for the database tests.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
