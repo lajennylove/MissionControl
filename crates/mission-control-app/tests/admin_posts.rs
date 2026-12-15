@@ -329,7 +329,7 @@ async fn flows(scratch: &ScratchDatabase) {
 
     posts(&client, &db, editor).await;
     pages(&client, &db).await;
-    only_an_administrator_chooses_the_author(&client, &db, editor, &editor_email).await;
+    editors_reassign_the_author_among_the_users_who_edit_posts(&client, &db, editor, &editor_email).await;
     status_tabs(&client, &db, editor).await;
 
     sign_out(&client).await;
@@ -379,23 +379,40 @@ async fn flows(scratch: &ScratchDatabase) {
 /// tab lists only its posts, and the search, the sort and the pages stay in it. On the All tab,
 /// a post's state (Draft, Pending, Private, Scheduled) is a small badge inside the title cell,
 /// after the title, with no column of its own; the other tabs show none.
-/// Task A1: the author of a post is chosen by capability, as WordPress's Author box shows it: only
-/// an administrator (`manage_options`) is offered the author field and may give a post to another
-/// user. An editor may edit other users' posts, but a save never changes the author of a post.
-async fn only_an_administrator_chooses_the_author(
+/// Task A1: the author of a post is chosen as WordPress's Author box offers it: a user who may
+/// edit others' posts sees the author field, whose choices are the users who may edit posts, and
+/// may give the post to one of them. A user who may not is not offered the field, and a save keeps
+/// the post's author.
+async fn editors_reassign_the_author_among_the_users_who_edit_posts(
     client: &Client,
     db: &Database,
     editor: i64,
     editor_email: &str,
 ) {
     let (writer, _) = user(db, "wren", "author").await;
+    let (subscriber, _) = user(db, "sol", "subscriber").await;
     let id = new_post(client, "post", &[("title", "Edited by the editor")]).await;
     assert_eq!(find(db, id).await.unwrap().author_id, editor);
 
-    // An editor is not offered the author field, and a save that names another user keeps it.
+    // The editor is offered the field with the users who may edit posts, not a subscriber.
     let (status, form) = get(client, &format!("/mc-admin/post/{id}/edit")).await;
     assert_eq!(status, Status::Ok, "{form}");
-    assert!(!form.contains(r#"name="author""#), "{form}");
+    assert!(form.contains(r#"name="author""#), "{form}");
+    assert!(form.contains(&format!(r#"value="{writer}""#)), "{form}");
+    assert!(!form.contains(&format!(r#"value="{subscriber}""#)), "{form}");
+
+    // A save that gives the post to an author is saved; one to a subscriber is refused.
+    save(
+        client,
+        "post",
+        id,
+        &[
+            ("title", "Edited by the editor"),
+            ("author", &writer.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(find(db, id).await.unwrap().author_id, writer);
     let csrf = token(client).await;
     let response = post(
         client,
@@ -403,35 +420,12 @@ async fn only_an_administrator_chooses_the_author(
         &[
             ("_token", &csrf),
             ("title", "Edited by the editor"),
-            ("author", &writer.to_string()),
+            ("author", &subscriber.to_string()),
         ],
     )
     .await;
-    assert_eq!(response.status(), Status::SeeOther);
-    assert_eq!(find(db, id).await.unwrap().author_id, editor);
-    sign_out(client).await;
-
-    // An administrator is offered every user who may edit posts, and may give the post to one.
-    // The administrator writes their own post: the editor's edit lock is still held on theirs.
-    let (admin, admin_email) = user(db, "grace", "administrator").await;
-    sign_in(client, &admin_email).await;
-    let given = new_post(client, "post", &[("title", "Given to the author")]).await;
-    let (status, form) = get(client, &format!("/mc-admin/post/{given}/edit")).await;
-    assert_eq!(status, Status::Ok, "{form}");
-    assert!(form.contains(r#"name="author""#), "{form}");
-    assert!(form.contains(&format!(r#"value="{writer}""#)), "{form}");
-    save(
-        client,
-        "post",
-        given,
-        &[
-            ("title", "Given to the author"),
-            ("author", &writer.to_string()),
-        ],
-    )
-    .await;
-    assert_eq!(find(db, given).await.unwrap().author_id, writer);
-    assert_ne!(writer, admin);
+    assert_eq!(response.status(), Status::UnprocessableEntity);
+    assert_eq!(find(db, id).await.unwrap().author_id, writer);
     sign_out(client).await;
     sign_in(client, editor_email).await;
 }
@@ -1738,6 +1732,10 @@ async fn others_are_refused(
         ],
     )
     .await;
+    // An author is not offered the Author box (no edit_others_posts).
+    let (status, form) = get(client, &format!("/mc-admin/post/{id}/edit")).await;
+    assert_eq!(status, Status::Ok, "{form}");
+    assert!(!form.contains(r#"name="author""#), "{form}");
     let saved = find(db, id).await.unwrap();
     assert_eq!(saved.status, PostStatus::Publish);
     assert_eq!(saved.title, "By the author");

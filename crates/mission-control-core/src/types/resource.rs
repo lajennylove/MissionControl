@@ -177,7 +177,6 @@ use super::location::ScreenContext;
 use super::registry::Registry;
 use super::status_tabs;
 use crate::admin::field_checks::{self, FieldRule};
-use crate::admin::managers::MANAGE_OPTIONS;
 use crate::admin::location_fields::{self, LocationField};
 use crate::admin::navigation::{PostTypePositions, place_post_type};
 use crate::admin::posts::{PostTypePolicy, Refusal};
@@ -879,6 +878,7 @@ pub fn post_type_resource_with_access(
         .cloned()
         .collect();
     let author_box = data.author;
+    let edit_others = data.caps.edit_others_posts.clone();
     let mut resource = screen_caps
         .apply(RuntimeResource::new(
             def.slug.clone(),
@@ -890,13 +890,13 @@ pub fn post_type_resource_with_access(
         .navigation_create_item(true)
         .navigation_create_label(crate::admin::navigation::CREATE_LABEL);
     resource = crate::admin::stay_on_edit(resource);
-    // The Author box is shown to an administrator only, as WordPress's post_author_meta_box is
-    // for those who may change a post's author (Task A1). The save ignores the field for the
-    // others, see `for_actor`.
+    // The Author box is shown to a user who may edit others' posts, as WordPress's
+    // post_author_meta_box is (Task A1). The save ignores the field for the others, see `for_actor`.
     if author_box {
+        let edit_others = edit_others.clone();
         resource.conditions = resource
             .conditions
-            .hidden(AUTHOR, |form| !form.user().can(MANAGE_OPTIONS));
+            .hidden(AUTHOR, move |form| !form.user().can(&edit_others));
     }
     field_checks::register_rules(
         &def.slug,
@@ -2804,8 +2804,7 @@ impl PostTypeData {
         let caps = &actor.caps;
         let edit_others = has_cap(caps, &self.caps.edit_others_posts);
         let publish = has_cap(caps, &self.caps.publish_posts);
-        // Only an administrator may give a post to another user (Task A1).
-        if !has_cap(caps, MANAGE_OPTIONS) {
+        if !edit_others {
             input.remove(AUTHOR);
         }
         if !(edit_others && publish) {
@@ -3551,8 +3550,7 @@ impl RuntimeData for PostTypeData {
         Box::pin(async move {
             if field == AUTHOR && self.author {
                 let actor = self.actor(db, user).await?;
-                // Only an administrator is offered the other users (Task A1).
-                if !has_cap(&actor.caps, MANAGE_OPTIONS) {
+                if !has_cap(&actor.caps, &self.caps.edit_others_posts) {
                     return Ok(vec![(user.id().to_string(), user.name().to_owned())]);
                 }
             }
