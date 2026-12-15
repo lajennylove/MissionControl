@@ -329,6 +329,8 @@ async fn flows(scratch: &ScratchDatabase) {
 
     posts(&client, &db, editor).await;
     pages(&client, &db).await;
+    editors_reassign_the_author_among_the_users_who_edit_posts(&client, &db, editor, &editor_email)
+        .await;
     status_tabs(&client, &db, editor).await;
 
     sign_out(&client).await;
@@ -378,6 +380,60 @@ async fn flows(scratch: &ScratchDatabase) {
 /// tab lists only its posts, and the search, the sort and the pages stay in it. On the All tab,
 /// a post's state (Draft, Pending, Private, Scheduled) is a small badge inside the title cell,
 /// after the title, with no column of its own; the other tabs show none.
+/// Task A1: the author of a post is chosen as WordPress's Author box offers it: a user who may
+/// edit others' posts sees the author field, whose choices are the users who may edit posts, and
+/// may give the post to one of them. A user who may not is not offered the field, and a save keeps
+/// the post's author.
+async fn editors_reassign_the_author_among_the_users_who_edit_posts(
+    client: &Client,
+    db: &Database,
+    editor: i64,
+    editor_email: &str,
+) {
+    let (writer, _) = user(db, "wren", "author").await;
+    let (subscriber, _) = user(db, "sol", "subscriber").await;
+    let id = new_post(client, "post", &[("title", "Edited by the editor")]).await;
+    assert_eq!(find(db, id).await.unwrap().author_id, editor);
+
+    // The editor is offered the field with the users who may edit posts, not a subscriber.
+    let (status, form) = get(client, &format!("/mc-admin/post/{id}/edit")).await;
+    assert_eq!(status, Status::Ok, "{form}");
+    assert!(form.contains(r#"name="author""#), "{form}");
+    assert!(form.contains(&format!(r#"value="{writer}""#)), "{form}");
+    assert!(
+        !form.contains(&format!(r#"value="{subscriber}""#)),
+        "{form}"
+    );
+
+    // A save that gives the post to an author is saved; one to a subscriber is refused.
+    save(
+        client,
+        "post",
+        id,
+        &[
+            ("title", "Edited by the editor"),
+            ("author", &writer.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(find(db, id).await.unwrap().author_id, writer);
+    let csrf = token(client).await;
+    let response = post(
+        client,
+        &format!("/mc-admin/post/{id}"),
+        &[
+            ("_token", &csrf),
+            ("title", "Edited by the editor"),
+            ("author", &subscriber.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), Status::UnprocessableEntity);
+    assert_eq!(find(db, id).await.unwrap().author_id, writer);
+    sign_out(client).await;
+    sign_in(client, editor_email).await;
+}
+
 async fn status_tabs(client: &Client, db: &Database, editor: i64) {
     let future = chrono::Utc::now().naive_utc() + chrono::Duration::days(30);
     for (post_type, status, title) in [
@@ -1680,6 +1736,10 @@ async fn others_are_refused(
         ],
     )
     .await;
+    // An author is not offered the Author box (no edit_others_posts).
+    let (status, form) = get(client, &format!("/mc-admin/post/{id}/edit")).await;
+    assert_eq!(status, Status::Ok, "{form}");
+    assert!(!form.contains(r#"name="author""#), "{form}");
     let saved = find(db, id).await.unwrap();
     assert_eq!(saved.status, PostStatus::Publish);
     assert_eq!(saved.title, "By the author");
@@ -1780,7 +1840,8 @@ async fn others_are_refused(
     )
     .await;
     assert_eq!(find(db, id).await.unwrap().password, None);
-    // Another author cannot be chosen: the only choice is themselves.
+    // Another author cannot be chosen: the form offers no Author box, and the save keeps the
+    // post's author, as WordPress ignores an author sent by a user who may not change it.
     let csrf = token(client).await;
     let response = post(
         client,
@@ -1788,7 +1849,7 @@ async fn others_are_refused(
         &[("_token", &csrf), title, ("author", &author_id.to_string())],
     )
     .await;
-    assert_eq!(response.status(), Status::UnprocessableEntity);
+    assert_eq!(response.status(), Status::SeeOther);
     assert_ne!(find(db, id).await.unwrap().author_id, author_id);
     let mut published = find(db, id).await.unwrap();
     published.status = PostStatus::Publish;

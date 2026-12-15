@@ -877,6 +877,8 @@ pub fn post_type_resource_with_access(
         })
         .cloned()
         .collect();
+    let author_box = data.author;
+    let edit_others = data.caps.edit_others_posts.clone();
     let mut resource = screen_caps
         .apply(RuntimeResource::new(
             def.slug.clone(),
@@ -888,6 +890,14 @@ pub fn post_type_resource_with_access(
         .navigation_create_item(true)
         .navigation_create_label(crate::admin::navigation::CREATE_LABEL);
     resource = crate::admin::stay_on_edit(resource);
+    // The Author box is shown to a user who may edit others' posts, as WordPress's
+    // post_author_meta_box is (Task A1). The save ignores the field for the others, see `for_actor`.
+    if author_box {
+        let edit_others = edit_others.clone();
+        resource.conditions = resource
+            .conditions
+            .hidden(AUTHOR, move |form| !form.user().can(&edit_others));
+    }
     field_checks::register_rules(
         &def.slug,
         &post_rules(def.supports(Support::PageAttributes)),
@@ -3529,8 +3539,8 @@ impl RuntimeData for PostTypeData {
         })
     }
 
-    /// The choices for `user`: a user without `edit_others_posts` is offered only themselves as
-    /// the author (WordPress shows them no Author box).
+    /// The choices for `user`: a user without `manage_options` is offered only themselves as the
+    /// author, and the form shows them no Author box (Task A1).
     fn options_for<'a>(
         &'a self,
         db: &'a Database,
