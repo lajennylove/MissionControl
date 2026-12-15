@@ -1861,6 +1861,8 @@ name = "mission-control-import"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "getrandom 0.4.3",
+ "ignite-core",
  "mission-control-core",
  "mission-control-testing",
  "orbit-orm",
