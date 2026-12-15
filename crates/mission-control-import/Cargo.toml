@@ -8,7 +8,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Terms, taxonomies and term meta, the same code the content API and the REST API use.
+mission-control-core = { path = "../mission-control-core" }
 # Streaming XML reader for WXR (MIT). Namespace-aware, so `wp:`, `dc:` and `content:` resolve by URI.
 quick-xml = "0.42"
 # Rust values of PHP serialised meta, as JSON (MIT OR Apache-2.0).
 serde_json = "1"
+# The schema builder's row type and errors, the same Orbit as Mission Control (MIT OR Apache-2.0).
+orbit-orm.workspace = true
+# The ledger's `created_at` (MIT OR Apache-2.0). The version Orbit already uses.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+# The `#[tokio::test]` runtime for the database tests.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+mission-control-testing = { path = "../mission-control-testing" }
