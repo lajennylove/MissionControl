@@ -1860,8 +1860,13 @@ dependencies = [
 name = "mission-control-import"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "mission-control-core",
+ "mission-control-testing",
+ "orbit-orm",
  "quick-xml",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
