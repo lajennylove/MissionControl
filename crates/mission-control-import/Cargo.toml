@@ -26,6 +26,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The HTTP client of the `--fetch-attachments` source (MIT OR Apache-2.0): the version core already
 # locks, over rustls, with redirects and the timeout set in `wp2mc/fetch.rs`.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The name lookup that the address check runs before a connection (MIT). Only the `net` feature.
+tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 # The `#[tokio::test]` runtime for the database tests.

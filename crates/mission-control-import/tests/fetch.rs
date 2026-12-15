@@ -1,48 +1,28 @@
-//! Media, HTTP source (plan section 4, W7b): an attachment's file is fetched from its
-//! `wp:attachment_url`, relative URLs resolved against `wp:base_site_url`. Off unless the operator
-//! turns it on, as WordPress has it. Over `MC_UPLOAD_MAX_BYTES`, or bytes that are not the type
-//! the name claims, the file is refused and writes no row. The fetch runs against a local server.
+//! Media, HTTP source (plan section 4, W7b), with the public policy: the source is off unless the
+//! operator turns it on, and it never connects to a loopback, private, link-local or unspecified
+//! address, whether the URL names it, a name resolves to it, or a redirect gives it. The fetch
+//! paths that need a server are in `src/wp2mc/fetch/tests.rs`, which allows loopback for that
+//! server only.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{IpAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use mission_control_core::media::{ImageSizes, LocalStorage, Storage, get_attachment};
+use mission_control_core::media::{ImageSizes, LocalStorage, Storage};
 use mission_control_core::migrations::migrator;
 use mission_control_import::ledger::{self, SourceKind};
-use mission_control_import::wp2mc::fetch::{FetchOutcome, FetchSkip, HttpMedia};
-use mission_control_import::wp2mc::media::{AttachmentItem, MediaOutcome, MediaSkip};
+use mission_control_import::wp2mc::fetch::{FetchOutcome, FetchSkip, HttpMedia, blocked_address};
+use mission_control_import::wp2mc::media::AttachmentItem;
 use mission_control_testing::{create_users_table, database, unique_email};
 use orbit_orm::{Database, Value, raw};
 
 const SITE: &str = "https://blog.example.com";
 const LIMIT: u64 = 10 * 1024 * 1024;
-/// A 400 by 300 JPEG, 6.7 KB, from `tests/fixtures/media/`.
-const JPEG: &[u8] = include_bytes!("fixtures/media/image.jpg");
 
-/// How the local server answers: the status, the body, and whether it sends a `Content-Length`.
-#[derive(Clone)]
-struct Answer {
-    status: u16,
-    body: Vec<u8>,
-    length: bool,
-}
-
-impl Answer {
-    fn ok(body: &[u8]) -> Self {
-        Self {
-            status: 200,
-            body: body.to_vec(),
-            length: true,
-        }
-    }
-}
-
-/// A local server that gives `answer` to every request. Returns its base address and the request
-/// lines it has seen, so a test can count the requests.
-fn serve(answer: Answer) -> (String, Arc<Mutex<Vec<String>>>) {
+/// A local server that answers every request with a 200 and records each request line.
+fn serve() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
     let address = listener.local_addr().expect("has an address");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -60,23 +40,14 @@ fn serve(answer: Answer) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
             }
             records.lock().expect("records").push(request);
-            let mut head = format!(
-                "HTTP/1.1 {} Test\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n",
-                answer.status
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG",
             );
-            if answer.length {
-                head.push_str(&format!("Content-Length: {}\r\n", answer.body.len()));
-            }
-            head.push_str("\r\n");
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&answer.body);
         }
     });
     (format!("http://{address}"), seen)
 }
 
-/// A scratch folder for one test: `store/` is Mission Control's uploads. Removed when the test
-/// ends, even when it fails.
 struct Scratch {
     root: PathBuf,
 }
@@ -100,21 +71,17 @@ impl Drop for Scratch {
     }
 }
 
-/// The HTTP source over `scratch`'s storage, with the site address the server gave.
-fn source(scratch: &Scratch, base: &str, enabled: bool, max_bytes: u64) -> HttpMedia {
+fn source(scratch: &Scratch, enabled: bool) -> HttpMedia {
     let storage: Arc<dyn Storage> = Arc::new(LocalStorage::new(scratch.store()));
     HttpMedia::new(
         storage,
         Arc::new(ImageSizes::new()),
-        max_bytes,
-        base,
+        LIMIT,
+        "https://unused.example.com",
         enabled,
     )
-    .expect("the client is built")
 }
 
-/// A database with the core migrations, and an author for the attachments. The `users` table is
-/// shared on a server and never emptied, so the author gets a unique email and its own ID.
 async fn ready() -> (mission_control_testing::TestDatabase, i64) {
     let test = database().await;
     create_users_table(test.db()).await;
@@ -142,16 +109,15 @@ async fn ready() -> (mission_control_testing::TestDatabase, i64) {
     (test, author)
 }
 
-/// An attachment item with `_wp_attached_file` = `attached_file`.
 fn item(author: i64, source_id: i64, attached_file: &str) -> AttachmentItem<'_> {
     AttachmentItem {
         source_id,
         attached_file,
         post_date: "2003-05-06 10:00:00",
         title: "Harbour",
-        caption: "Boats at dawn",
+        caption: "",
         description: "",
-        alt: "The harbour",
+        alt: "",
         parent: None,
         author,
     }
@@ -173,16 +139,16 @@ async fn fetching_is_off_unless_the_operator_turns_it_on() {
     let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("off");
-    let (base, requests) = serve(Answer::ok(JPEG));
+    let (base, requests) = serve();
 
-    let media = source(&scratch, &base, false, LIMIT);
+    let media = source(&scratch, false);
     assert!(!media.is_on(), "the source is off when it is not enabled");
     let outcome = media
         .fetch(
             db,
             SITE,
             &item(author, 1, "2003/05/image.jpg"),
-            "/wp-content/uploads/2003/05/image.jpg",
+            &format!("{base}/image.jpg"),
         )
         .await
         .expect("the fetch runs");
@@ -193,281 +159,110 @@ async fn fetching_is_off_unless_the_operator_turns_it_on() {
         "no request is sent"
     );
     assert_eq!(attachment_rows(db).await, 0);
-    assert!(!scratch.store().join("2003/05/image.jpg").exists());
 }
 
 #[tokio::test]
-async fn a_jpeg_is_fetched_with_a_relative_url_and_imported_like_a_local_file() {
+async fn a_loopback_url_is_refused_before_any_connection() {
     let (test, author) = ready().await;
     let db = test.db();
-    let scratch = Scratch::new("ok");
-    let (base, requests) = serve(Answer::ok(JPEG));
+    let scratch = Scratch::new("loopback");
+    let (base, requests) = serve();
+    let media = source(&scratch, true);
 
-    let media = source(&scratch, &base, true, LIMIT);
-    assert!(media.is_on());
+    let url = format!("{base}/wp-content/uploads/2003/05/image.jpg");
     let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 2, "2003/05/image.jpg"),
-            "/wp-content/uploads/2003/05/image.jpg",
-        )
-        .await
-        .expect("the fetch runs");
-
-    let FetchOutcome::Media(MediaOutcome::Imported {
-        local_id,
-        path,
-        sizes,
-        relinked,
-    }) = outcome
-    else {
-        panic!("the JPEG is imported, got {outcome:?}");
-    };
-    assert_eq!(path, "2003/05/image.jpg");
-    assert_eq!(sizes, 2, "thumbnail and medium are made");
-    assert!(!relinked);
-    {
-        let seen = requests.lock().expect("records");
-        assert_eq!(seen.len(), 1, "one GET is sent");
-        assert!(
-            seen[0].starts_with("GET /wp-content/uploads/2003/05/image.jpg "),
-            "the request is for the resolved path, got {:?}",
-            seen[0]
-        );
-    }
-
-    let stored = fs::read(scratch.store().join("2003/05/image.jpg")).expect("the copy exists");
-    assert_eq!(stored, JPEG, "the fetched bytes are stored unchanged");
-    let attachment = get_attachment(db, local_id)
-        .await
-        .expect("the attachment reads")
-        .expect("the attachment exists");
-    assert_eq!(attachment.mime_type, "image/jpeg");
-    assert_eq!(attachment.alt, "The harbour");
-    assert_eq!(
-        ledger::find(db, SourceKind::Attachment, SITE, 2)
-            .await
-            .expect("the ledger reads"),
-        Some(local_id)
-    );
-}
-
-#[tokio::test]
-async fn an_absolute_url_is_fetched_as_it_is() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("absolute");
-    let (base, requests) = serve(Answer::ok(JPEG));
-
-    let media = source(&scratch, "https://unused.example.com", true, LIMIT);
-    let url = format!("{base}/files/photo.jpg");
-    let outcome = media
-        .fetch(db, SITE, &item(author, 3, "2003/05/photo.jpg"), &url)
-        .await
-        .expect("the fetch runs");
-
-    assert!(matches!(
-        outcome,
-        FetchOutcome::Media(MediaOutcome::Imported { .. })
-    ));
-    let seen = requests.lock().expect("records");
-    assert!(
-        seen[0].starts_with("GET /files/photo.jpg "),
-        "got {:?}",
-        seen[0]
-    );
-}
-
-#[tokio::test]
-async fn a_file_over_the_upload_limit_is_refused_by_its_content_length() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("big-length");
-    let (base, _requests) = serve(Answer::ok(JPEG));
-
-    let media = source(&scratch, &base, true, 1024);
-    let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 4, "2003/05/image.jpg"),
-            "/image.jpg",
-        )
-        .await
-        .expect("the fetch runs");
-
-    assert!(
-        matches!(
-            outcome,
-            FetchOutcome::Skipped {
-                reason: FetchSkip::Refused(_),
-                ..
-            }
-        ),
-        "an over-limit file is refused, got {outcome:?}"
-    );
-    assert_eq!(attachment_rows(db).await, 0, "no row is written");
-    assert!(!scratch.store().join("2003/05/image.jpg").exists());
-    assert_eq!(
-        ledger::find(db, SourceKind::Attachment, SITE, 4)
-            .await
-            .expect("the ledger reads"),
-        None
-    );
-}
-
-#[tokio::test]
-async fn a_file_over_the_upload_limit_is_refused_when_it_is_streamed() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("big-stream");
-    let (base, _requests) = serve(Answer {
-        status: 200,
-        body: JPEG.to_vec(),
-        length: false,
-    });
-
-    let media = source(&scratch, &base, true, 1024);
-    let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 5, "2003/05/image.jpg"),
-            "/image.jpg",
-        )
-        .await
-        .expect("the fetch runs");
-
-    assert!(
-        matches!(
-            outcome,
-            FetchOutcome::Skipped {
-                reason: FetchSkip::Refused(_),
-                ..
-            }
-        ),
-        "a streamed over-limit file is refused, got {outcome:?}"
-    );
-    assert_eq!(attachment_rows(db).await, 0);
-    assert!(!scratch.store().join("2003/05/image.jpg").exists());
-}
-
-#[tokio::test]
-async fn bytes_that_are_not_the_type_the_name_claims_are_refused() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("wrong");
-    let (base, _requests) = serve(Answer::ok(b"<html>not a picture</html>"));
-
-    let media = source(&scratch, &base, true, LIMIT);
-    let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 6, "2003/05/image.jpg"),
-            "/image.jpg",
-        )
-        .await
-        .expect("the fetch runs");
-
-    let FetchOutcome::Media(MediaOutcome::Skipped { path, reason }) = outcome else {
-        panic!("wrong bytes are refused by the upload check, got {outcome:?}");
-    };
-    assert_eq!(path, "2003/05/image.jpg");
-    assert!(matches!(reason, MediaSkip::Refused(_)), "got {reason:?}");
-    assert_eq!(attachment_rows(db).await, 0, "no row is written");
-    assert!(!scratch.store().join("2003/05/image.jpg").exists());
-}
-
-#[tokio::test]
-async fn an_empty_body_is_refused() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("empty");
-    let (base, _requests) = serve(Answer::ok(b""));
-
-    let media = source(&scratch, &base, true, LIMIT);
-    let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 7, "2003/05/image.jpg"),
-            "/image.jpg",
-        )
-        .await
-        .expect("the fetch runs");
-
-    assert!(
-        matches!(outcome, FetchOutcome::Media(MediaOutcome::Skipped { .. })),
-        "an empty file is refused, got {outcome:?}"
-    );
-    assert_eq!(attachment_rows(db).await, 0);
-}
-
-#[tokio::test]
-async fn an_error_status_writes_no_row() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("status");
-    let (base, _requests) = serve(Answer {
-        status: 404,
-        body: b"gone".to_vec(),
-        length: true,
-    });
-
-    let media = source(&scratch, &base, true, LIMIT);
-    let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 8, "2003/05/image.jpg"),
-            "/image.jpg",
-        )
+        .fetch(db, SITE, &item(author, 2, "2003/05/image.jpg"), &url)
         .await
         .expect("the fetch runs");
 
     assert_eq!(
         outcome,
         FetchOutcome::Skipped {
-            url: "/image.jpg".to_owned(),
-            reason: FetchSkip::Status(404),
+            url: url.clone(),
+            reason: FetchSkip::Blocked("127.0.0.1".parse().expect("an address")),
         }
     );
+    assert!(
+        requests.lock().expect("records").is_empty(),
+        "the server is never reached"
+    );
+    assert_eq!(attachment_rows(db).await, 0);
+    assert_eq!(
+        ledger::find(db, SourceKind::Attachment, SITE, 2)
+            .await
+            .expect("the ledger reads"),
+        None
+    );
+    assert!(!scratch.store().join("2003/05/image.jpg").exists());
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_loopback_is_refused_before_any_connection() {
+    let (test, author) = ready().await;
+    let db = test.db();
+    let scratch = Scratch::new("localhost");
+    let (base, requests) = serve();
+    let port = base.rsplit(':').next().expect("a port");
+    let media = source(&scratch, true);
+
+    let outcome = media
+        .fetch(
+            db,
+            SITE,
+            &item(author, 3, "2003/05/image.jpg"),
+            &format!("http://localhost:{port}/image.jpg"),
+        )
+        .await
+        .expect("the fetch runs");
+
+    assert!(
+        matches!(
+            outcome,
+            FetchOutcome::Skipped {
+                reason: FetchSkip::Blocked(_),
+                ..
+            }
+        ),
+        "localhost is refused, got {outcome:?}"
+    );
+    assert!(requests.lock().expect("records").is_empty());
     assert_eq!(attachment_rows(db).await, 0);
 }
 
 #[tokio::test]
-async fn an_attachment_that_is_already_imported_is_not_fetched_again() {
+async fn literal_private_link_local_and_unspecified_addresses_are_refused() {
     let (test, author) = ready().await;
     let db = test.db();
-    let scratch = Scratch::new("again");
-    let (base, requests) = serve(Answer::ok(JPEG));
-    let media = source(&scratch, &base, true, LIMIT);
-    let entry = item(author, 9, "2003/05/image.jpg");
+    let scratch = Scratch::new("literals");
+    let media = source(&scratch, true);
 
-    let first = media
-        .fetch(db, SITE, &entry, "/image.jpg")
-        .await
-        .expect("the first run");
-    let FetchOutcome::Media(MediaOutcome::Imported { local_id, .. }) = first else {
-        panic!("the first run imports, got {first:?}");
-    };
-    let second = media
-        .fetch(db, SITE, &entry, "/image.jpg")
-        .await
-        .expect("the second run");
-
-    assert_eq!(
-        second,
-        FetchOutcome::Media(MediaOutcome::AlreadyImported { local_id })
-    );
-    assert_eq!(
-        requests.lock().expect("records").len(),
-        1,
-        "one GET in total"
-    );
-    assert_eq!(attachment_rows(db).await, 1);
+    for url in [
+        "http://[::1]:9/image.jpg",
+        "http://10.0.0.1:9/image.jpg",
+        "http://172.16.4.2/image.jpg",
+        "http://192.168.1.10/image.jpg",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0/image.jpg",
+        "http://[fe80::1]/image.jpg",
+        "http://[fd00::1]/image.jpg",
+        "http://[::ffff:127.0.0.1]:9/image.jpg",
+    ] {
+        let outcome = media
+            .fetch(db, SITE, &item(author, 4, "2003/05/image.jpg"), url)
+            .await
+            .expect("the fetch runs");
+        assert!(
+            matches!(
+                outcome,
+                FetchOutcome::Skipped {
+                    reason: FetchSkip::Blocked(_),
+                    ..
+                }
+            ),
+            "{url} is refused, got {outcome:?}"
+        );
+    }
+    assert_eq!(attachment_rows(db).await, 0);
 }
 
 #[tokio::test]
@@ -475,8 +270,8 @@ async fn a_path_that_leaves_the_uploads_is_refused_before_any_request() {
     let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("unsafe");
-    let (base, requests) = serve(Answer::ok(JPEG));
-    let media = source(&scratch, &base, true, LIMIT);
+    let (base, requests) = serve();
+    let media = source(&scratch, true);
 
     for attached in [
         "../../evil.jpg",
@@ -485,7 +280,12 @@ async fn a_path_that_leaves_the_uploads_is_refused_before_any_request() {
         "2003\\x.jpg",
     ] {
         let outcome = media
-            .fetch(db, SITE, &item(author, 10, attached), "/image.jpg")
+            .fetch(
+                db,
+                SITE,
+                &item(author, 10, attached),
+                &format!("{base}/image.jpg"),
+            )
             .await
             .expect("the fetch runs");
         assert!(
@@ -507,40 +307,11 @@ async fn a_path_that_leaves_the_uploads_is_refused_before_any_request() {
 }
 
 #[tokio::test]
-async fn a_missing_attached_file_takes_its_name_from_the_url() {
-    let (test, author) = ready().await;
-    let db = test.db();
-    let scratch = Scratch::new("no-meta");
-    let (base, requests) = serve(Answer::ok(JPEG));
-    let media = source(&scratch, &base, true, LIMIT);
-
-    let outcome = media
-        .fetch(
-            db,
-            SITE,
-            &item(author, 12, ""),
-            "/wp-content/uploads/2003/05/image.jpg",
-        )
-        .await
-        .expect("the fetch runs");
-
-    let FetchOutcome::Media(MediaOutcome::Imported { path, .. }) = outcome else {
-        panic!("the file is imported under the URL's name, got {outcome:?}");
-    };
-    assert_eq!(
-        path, "2003/05/image.jpg",
-        "the folder is the item's own date"
-    );
-    assert_eq!(requests.lock().expect("records").len(), 1);
-}
-
-#[tokio::test]
 async fn a_url_that_is_not_http_is_refused_before_any_request() {
     let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("scheme");
-    let (base, requests) = serve(Answer::ok(JPEG));
-    let media = source(&scratch, &base, true, LIMIT);
+    let media = source(&scratch, true);
 
     let outcome = media
         .fetch(
@@ -562,6 +333,52 @@ async fn a_url_that_is_not_http_is_refused_before_any_request() {
         ),
         "a file: URL is refused, got {outcome:?}"
     );
-    assert!(requests.lock().expect("records").is_empty());
     assert_eq!(attachment_rows(db).await, 0);
+}
+
+#[test]
+fn the_blocked_ranges_are_refused_and_public_addresses_are_not() {
+    let blocked = [
+        "127.0.0.1",
+        "127.255.0.9",
+        "10.1.2.3",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.0.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "100.64.0.1",
+        "100.127.255.255",
+        "224.0.0.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "fe80::1",
+        "febf::1",
+        "fec0::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "ff02::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::808:808",
+    ];
+    for text in blocked {
+        let ip: IpAddr = text.parse().expect("an address");
+        assert!(blocked_address(ip), "{text} is blocked");
+    }
+    let allowed = [
+        "8.8.8.8",
+        "93.184.216.34",
+        "172.15.0.1",
+        "172.32.0.1",
+        "100.63.255.255",
+        "2606:4700:4700::1111",
+        "::ffff:8.8.8.8",
+    ];
+    for text in allowed {
+        let ip: IpAddr = text.parse().expect("an address");
+        assert!(!blocked_address(ip), "{text} is allowed");
+    }
 }
