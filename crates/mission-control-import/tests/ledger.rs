@@ -163,3 +163,21 @@ fn the_site_key_drops_one_trailing_slash_and_surrounding_space() {
         "https://blog.example.com/blog"
     );
 }
+
+#[tokio::test]
+async fn relink_points_an_existing_mapping_at_a_new_local_row() {
+    let test = ready().await;
+    let db = test.db();
+    ledger::record(db, SourceKind::Term, SITE, 8, 40)
+        .await
+        .unwrap();
+
+    ledger::relink(db, SourceKind::Term, SITE, 8, 91)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        ledger::find(db, SourceKind::Term, SITE, 8).await.unwrap(),
+        Some(91)
+    );
+}

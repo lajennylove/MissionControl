@@ -100,6 +100,36 @@ pub async fn record(
     Ok(())
 }
 
+/// Points the existing mapping of the WordPress item `source_id` of `kind` on `site` at the row
+/// `local_id`. Used when the row a mapping named was deleted and the item is imported again: the
+/// unique key allows one mapping per item, so the old one is changed, not added to.
+///
+/// # Errors
+///
+/// The site is too long for the column, or the database refused the update.
+pub async fn relink(
+    db: &Database,
+    kind: SourceKind,
+    site: &str,
+    source_id: i64,
+    local_id: i64,
+) -> Result<(), LedgerError> {
+    let site = checked_site(site)?;
+    raw::execute(
+        db,
+        "UPDATE wp2mc_import_map SET local_id = ? \
+         WHERE source_kind = ? AND source_site = ? AND source_id = ?",
+        &[
+            Value::Int(local_id),
+            Value::from(kind.as_str()),
+            Value::from(site.as_str()),
+            Value::Int(source_id),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 /// The local row the WordPress item became, or `None` when the ledger has no mapping for it.
 ///
 /// # Errors
