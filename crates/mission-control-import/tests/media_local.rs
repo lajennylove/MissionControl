@@ -15,7 +15,7 @@ use mission_control_import::ledger::{self, SourceKind};
 use mission_control_import::wp2mc::media::{
     AttachmentItem, LocalMedia, MediaOutcome, MediaSkip, import_attachment,
 };
-use mission_control_testing::{create_users_table, database};
+use mission_control_testing::{create_users_table, database, unique_email};
 use orbit_orm::{Database, Value, raw};
 
 const SITE: &str = "https://blog.example.com";
@@ -62,8 +62,9 @@ fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).expect("the file is written");
 }
 
-/// A database with the core migrations and user 1, the author of every test attachment.
-async fn ready() -> mission_control_testing::TestDatabase {
+/// A database with the core migrations, and an author for the attachments. The `users` table is
+/// shared on a server and never emptied, so the author gets a unique email and its own ID.
+async fn ready() -> (mission_control_testing::TestDatabase, i64) {
     let test = database().await;
     create_users_table(test.db()).await;
     migrator()
@@ -71,15 +72,23 @@ async fn ready() -> mission_control_testing::TestDatabase {
         .run(test.db())
         .await
         .expect("the core migrations run");
+    let email = unique_email("author");
     raw::execute(
         test.db(),
-        "INSERT INTO users (id, name, email, password_hash, created_at) \
-         VALUES (1, 'author', 'author@example.com', '', NULL)",
-        &[],
+        "INSERT INTO users (name, email, password_hash, created_at) VALUES ('author', ?, '', NULL)",
+        &[Value::from(email.as_str())],
     )
     .await
     .expect("the author is inserted");
-    test
+    let row: Option<(i64,)> = raw::fetch_optional(
+        test.db(),
+        "SELECT id FROM users WHERE email = ?",
+        &[Value::from(email.as_str())],
+    )
+    .await
+    .expect("the author is read back");
+    let (author,) = row.expect("the author exists");
+    (test, author)
 }
 
 /// The media importer over `scratch`, with the storage and sizes the test also holds.
@@ -97,7 +106,7 @@ fn storage_over(scratch: &Scratch) -> Arc<dyn Storage> {
 }
 
 /// An attachment item from WordPress with `_wp_attached_file` = `attached_file`.
-fn item(source_id: i64, attached_file: &str) -> AttachmentItem<'_> {
+fn item(author: i64, source_id: i64, attached_file: &str) -> AttachmentItem<'_> {
     AttachmentItem {
         source_id,
         attached_file,
@@ -107,7 +116,7 @@ fn item(source_id: i64, attached_file: &str) -> AttachmentItem<'_> {
         description: "",
         alt: "The harbour",
         parent: None,
-        author: 1,
+        author,
     }
 }
 
@@ -124,7 +133,7 @@ async fn attachment_rows(db: &Database) -> i64 {
 
 #[tokio::test]
 async fn a_jpeg_is_copied_to_its_yyyy_mm_path_and_gets_its_sizes() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("jpeg");
     scratch.put_source("2003/05/image.jpg", JPEG);
@@ -134,7 +143,7 @@ async fn a_jpeg_is_copied_to_its_yyyy_mm_path_and_gets_its_sizes() {
         db,
         SITE,
         &media(&scratch, &storage, LIMIT),
-        &item(1, "2003/05/image.jpg"),
+        &item(author, 1, "2003/05/image.jpg"),
     )
     .await
     .expect("the import runs");
@@ -183,7 +192,7 @@ async fn a_jpeg_is_copied_to_its_yyyy_mm_path_and_gets_its_sizes() {
 
 #[tokio::test]
 async fn a_file_without_year_and_month_takes_the_folder_of_its_own_date() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("date");
     scratch.put_source("image.jpg", JPEG);
@@ -193,7 +202,7 @@ async fn a_file_without_year_and_month_takes_the_folder_of_its_own_date() {
         db,
         SITE,
         &media(&scratch, &storage, LIMIT),
-        &item(2, "image.jpg"),
+        &item(author, 2, "image.jpg"),
     )
     .await
     .expect("the import runs");
@@ -210,7 +219,7 @@ async fn a_file_without_year_and_month_takes_the_folder_of_its_own_date() {
 
 #[tokio::test]
 async fn a_missing_file_is_reported_and_makes_no_row() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("missing");
     let storage = storage_over(&scratch);
@@ -219,7 +228,7 @@ async fn a_missing_file_is_reported_and_makes_no_row() {
         db,
         SITE,
         &media(&scratch, &storage, LIMIT),
-        &item(3, "2003/05/gone.jpg"),
+        &item(author, 3, "2003/05/gone.jpg"),
     )
     .await
     .expect("the import runs");
@@ -243,7 +252,7 @@ async fn a_missing_file_is_reported_and_makes_no_row() {
 
 #[tokio::test]
 async fn a_file_that_is_not_the_type_it_claims_is_refused_and_makes_no_row() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("refused");
     scratch.put_source("2003/05/notes.jpg", b"this is plain text, not a picture");
@@ -253,7 +262,7 @@ async fn a_file_that_is_not_the_type_it_claims_is_refused_and_makes_no_row() {
         db,
         SITE,
         &media(&scratch, &storage, LIMIT),
-        &item(4, "2003/05/notes.jpg"),
+        &item(author, 4, "2003/05/notes.jpg"),
     )
     .await
     .expect("the import runs");
@@ -274,7 +283,7 @@ async fn a_file_that_is_not_the_type_it_claims_is_refused_and_makes_no_row() {
 
 #[tokio::test]
 async fn a_file_over_the_upload_limit_is_refused_before_it_is_copied() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("limit");
     scratch.put_source("2003/05/image.jpg", JPEG);
@@ -284,7 +293,7 @@ async fn a_file_over_the_upload_limit_is_refused_before_it_is_copied() {
         db,
         SITE,
         &media(&scratch, &storage, 1024),
-        &item(5, "2003/05/image.jpg"),
+        &item(author, 5, "2003/05/image.jpg"),
     )
     .await
     .expect("the import runs");
@@ -302,7 +311,7 @@ async fn a_file_over_the_upload_limit_is_refused_before_it_is_copied() {
 
 #[tokio::test]
 async fn a_path_that_leaves_the_uploads_folder_is_refused() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("escape");
     write(&scratch.root.join("secret.jpg"), JPEG);
@@ -313,7 +322,7 @@ async fn a_path_that_leaves_the_uploads_folder_is_refused() {
             db,
             SITE,
             &media(&scratch, &storage, LIMIT),
-            &item(6, attached),
+            &item(author, 6, attached),
         )
         .await
         .expect("the import runs");
@@ -333,7 +342,7 @@ async fn a_path_that_leaves_the_uploads_folder_is_refused() {
 
 #[tokio::test]
 async fn a_name_already_in_the_folder_takes_the_next_number() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("clash");
     scratch.put_source("2003/05/image.jpg", JPEG);
@@ -346,7 +355,7 @@ async fn a_name_already_in_the_folder_takes_the_next_number() {
         db,
         SITE,
         &media(&scratch, &storage, LIMIT),
-        &item(7, "2003/05/image.jpg"),
+        &item(author, 7, "2003/05/image.jpg"),
     )
     .await
     .expect("the import runs");
@@ -364,13 +373,13 @@ async fn a_name_already_in_the_folder_takes_the_next_number() {
 
 #[tokio::test]
 async fn a_second_run_imports_nothing() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("rerun");
     scratch.put_source("2003/05/image.jpg", JPEG);
     let storage = storage_over(&scratch);
     let media = media(&scratch, &storage, LIMIT);
-    let attached = item(8, "2003/05/image.jpg");
+    let attached = item(author, 8, "2003/05/image.jpg");
 
     let first = import_attachment(db, SITE, &media, &attached)
         .await
@@ -389,13 +398,13 @@ async fn a_second_run_imports_nothing() {
 
 #[tokio::test]
 async fn an_attachment_deleted_since_the_last_run_is_imported_again() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("relink");
     scratch.put_source("2003/05/image.jpg", JPEG);
     let storage = storage_over(&scratch);
     let media = media(&scratch, &storage, LIMIT);
-    let attached = item(9, "2003/05/image.jpg");
+    let attached = item(author, 9, "2003/05/image.jpg");
 
     let MediaOutcome::Imported { local_id, .. } = import_attachment(db, SITE, &media, &attached)
         .await
@@ -434,7 +443,7 @@ async fn an_attachment_deleted_since_the_last_run_is_imported_again() {
 
 #[tokio::test]
 async fn the_post_meta_of_the_file_is_set_as_wordpress_sets_it() {
-    let test = ready().await;
+    let (test, author) = ready().await;
     let db = test.db();
     let scratch = Scratch::new("meta");
     scratch.put_source("2003/05/image.jpg", JPEG);
@@ -444,7 +453,7 @@ async fn the_post_meta_of_the_file_is_set_as_wordpress_sets_it() {
         db,
         SITE,
         &media(&scratch, &storage, LIMIT),
-        &item(10, "2003/05/image.jpg"),
+        &item(author, 10, "2003/05/image.jpg"),
     )
     .await
     .expect("the import runs") else {
