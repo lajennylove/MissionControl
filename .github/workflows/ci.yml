@@ -134,3 +134,57 @@ jobs:
           done
           docker logs mc
           exit 1
+      # The wizard runs over HTTP on SQLite (no database server). The administrator password is
+      # made for this run, never printed and never stored. The wizard's own checks run on it.
+      - name: Completes the install wizard on SQLite
+        run: |
+          base=http://127.0.0.1:8000/mc-admin/install
+          fail() { echo "::error::$1"; docker logs mc; exit 1; }
+          # The value of the hidden field $2 in the HTML $1.
+          field() { grep -o "name=\"$2\" value=\"[^\"]*\"" <<< "$1" | head -n 1 | sed 's/.*value="//; s/"$//'; }
+          page="$(curl -fsS "$base")" || fail "The installer page did not answer."
+          token="$(field "$page" mc_nonce)"
+          test -n "$token" || fail "The installer page has no form token."
+          code="$(curl -s -o /dev/null -w '%{http_code}' --data-urlencode "mc_nonce=$token" --data-urlencode "driver=sqlite" "$base?step=1")"
+          test "$code" = 303 || fail "Choosing SQLite answered $code, not 303."
+          page="$(curl -fsS "$base?step=2")" || fail "The site step did not answer."
+          choice="$(field "$page" database_choice)"
+          test -n "$choice" || fail "The site step has no database choice."
+          admin_password="$(openssl rand -hex 16)"
+          body="$(curl -fsS "$base?step=2" \
+            --data-urlencode "mc_nonce=$token" \
+            --data-urlencode "database_choice=$choice" \
+            --data-urlencode "weblog_title=CI smoke test" \
+            --data-urlencode "user_name=admin" \
+            --data-urlencode "admin_password=$admin_password" \
+            --data-urlencode "admin_password2=$admin_password" \
+            --data-urlencode "admin_email=owner@example.com")" || fail "The site form was refused."
+          grep -q "Success!" <<< "$body" || fail "The wizard did not finish."
+          docker exec mc test -f /data/.env || fail "The wizard did not write .env."
+          echo "The wizard finished; the container restarts into normal mode."
+      # The finish exits with status 0 and Docker starts the container again (unless-stopped).
+      # "/" answers 200 only in normal mode: setup mode redirects every page to the installer.
+      - name: Normal mode answers after the wizard
+        run: |
+          for i in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ || true)"
+            if test "$code" = 200; then echo "Normal mode answers on / (200)."; exit 0; fi
+            sleep 1
+          done
+          docker logs mc
+          echo "::error::The site did not answer in normal mode after the wizard (last status $code)."
+          exit 1
+      - name: Comes back after a docker restart
+        run: |
+          docker restart mc
+          for i in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ || true)"
+            if test "$code" = 200; then echo "Normal mode answers on / after the restart (200)."; exit 0; fi
+            sleep 1
+          done
+          docker logs mc
+          echo "::error::The site did not come back after docker restart (last status $code)."
+          exit 1
+      - name: Container logs
+        if: always()
+        run: docker logs mc || true
