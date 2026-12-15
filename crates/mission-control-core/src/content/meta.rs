@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use orbit_orm::{Database, Error, Value as Sql, raw};
+use orbit_orm::{Database, Error, Transaction, Value as Sql, raw};
 use serde_json::Value;
 
 use super::taxonomy::Conn;
@@ -538,6 +538,21 @@ pub async fn set_post_meta(
     value: &Value,
 ) -> Result<(), MetaError> {
     POST_META.set(db, post_id, key, value).await
+}
+
+/// [`set_post_meta`] on the connection of a transaction the caller holds, so the value commits or
+/// rolls back with the caller's other writes.
+///
+/// # Errors
+///
+/// As [`set_post_meta`].
+pub async fn set_post_meta_in(
+    tx: &mut Transaction,
+    post_id: i64,
+    key: &str,
+    value: &Value,
+) -> Result<(), MetaError> {
+    Ok(POST_META.put(tx, post_id, key, &value.to_string()).await?)
 }
 
 /// Sets post meta `key` to `json`, text that must be valid JSON; stores it as given.

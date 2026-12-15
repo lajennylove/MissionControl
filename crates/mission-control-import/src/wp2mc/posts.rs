@@ -26,23 +26,26 @@
 //!   are left out silently, as WordPress leaves them out.
 //! - Terms are attached by taxonomy and slug. A term not found locally is reported. `nav_menu`
 //!   waits for menus.
+//! - Each post is one savepoint (`tx`). A post the database refuses is rolled back, listed as
+//!   skipped, and the pass goes on. A lost connection stops the pass.
 
 use std::collections::HashMap;
 
 use chrono::NaiveDateTime;
 use mission_control_core::content::{
-    NewPost, Post, PostStatus, Taxonomy, Term, make_slug, unique_slug,
+    NewPost, Post, PostStatus, Taxonomy, Term, make_slug, unique_slug_in,
 };
-use orbit_orm::{Database, Error, Model, Value, raw};
+use orbit_orm::{Database, Error, Model, Transaction, Value, raw};
 use serde_json::json;
 
 use crate::ledger::{self, LedgerError, SourceKind};
+use crate::tx;
 use crate::wp2mc::meta::{self, DecodedMeta};
 use crate::wp2mc::rules::{self, MetaRule, RuleError, Status};
 use crate::wxr::{Item, Meta, Wxr};
 
 /// The post types this pass imports. Attachments are left to the media pass.
-const KNOWN_TYPES: &[&str] = &["post", "page"];
+pub const KNOWN_TYPES: &[&str] = &["post", "page"];
 
 /// WordPress's GMT date format in the export, such as `2026-05-01 10:00:00`.
 const GMT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
@@ -62,34 +65,34 @@ pub struct Authors {
 pub struct PostPass {
     /// Posts created.
     pub imported: usize,
-    /// Posts the ledger already maps to an existing row. Not touched.
+    /// Posts the ledger already maps to an existing post. Not touched.
     pub already_imported: usize,
-    /// Posts the ledger mapped to a row that was deleted, and that were imported again.
+    /// Posts created again because the mapped post had been deleted.
     pub reimported: usize,
-    /// Posts linked to their parent in the backfill.
+    /// Posts linked to a parent that came later in the file.
     pub parents_backfilled: usize,
     /// Attachments in the file, left to the media pass.
     pub attachments_left_to_media: usize,
-    /// Comments in the file, not stored (Mission Control has none yet).
+    /// Comments in the imported posts, which are not stored.
     pub comments_dropped: usize,
-    /// Posts marked sticky in the file; Mission Control has no sticky posts.
+    /// Posts marked sticky, which is not stored.
     pub sticky_dropped: usize,
     /// Posts not imported, with the reason.
     pub skipped: Vec<PostNote>,
     /// Posts left at the top because their parent is not in the file or was not imported.
     pub parent_missing: Vec<PostNote>,
-    /// Posts imported under the importing admin because their author is not in the map.
+    /// Posts whose author is not in the file, so the importing admin takes them.
     pub author_fallback: Vec<PostNote>,
-    /// Meta rows not written, with the reason, under the post they belong to.
+    /// Meta rows that were not written, with the reason.
     pub dropped_meta: Vec<PostNote>,
-    /// Terms the post is filed under that were not found locally.
+    /// Terms the post is filed under that are not found locally.
     pub dropped_terms: Vec<PostNote>,
 }
 
-/// One post in a pass's report.
+/// One post in a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostNote {
-    /// The WordPress `post_id`.
+    /// The WordPress post ID.
     pub source_id: i64,
     /// The post's title, as the file has it.
     pub title: String,
@@ -148,14 +151,74 @@ struct Plan {
     password: Option<String>,
 }
 
-/// Imports the posts and pages of `wxr` for the site `site`, with `authors` as the author map.
+/// What one item did, once its writes are done.
+enum Done {
+    /// The ledger maps the item to a post that exists.
+    Already,
+    /// A post was written. `deferred_parent` is the WordPress parent to link later, if the parent
+    /// was not settled yet.
+    Written {
+        local_id: i64,
+        relink: bool,
+        deferred_parent: Option<i64>,
+    },
+}
+
+/// The lengths of the lists an item may append to, so a rolled-back item can be taken back out.
+struct Mark {
+    skipped: usize,
+    parent_missing: usize,
+    author_fallback: usize,
+    dropped_meta: usize,
+    dropped_terms: usize,
+}
+
+impl Mark {
+    fn of(pass: &PostPass) -> Self {
+        Self {
+            skipped: pass.skipped.len(),
+            parent_missing: pass.parent_missing.len(),
+            author_fallback: pass.author_fallback.len(),
+            dropped_meta: pass.dropped_meta.len(),
+            dropped_terms: pass.dropped_terms.len(),
+        }
+    }
+
+    fn restore(&self, pass: &mut PostPass) {
+        pass.skipped.truncate(self.skipped);
+        pass.parent_missing.truncate(self.parent_missing);
+        pass.author_fallback.truncate(self.author_fallback);
+        pass.dropped_meta.truncate(self.dropped_meta);
+        pass.dropped_terms.truncate(self.dropped_terms);
+    }
+}
+
+/// Imports the posts and pages of `wxr` for the site `site`, with `authors` as the author map, in
+/// a transaction of its own.
 ///
 /// # Errors
 ///
-/// The ledger or the database failed. An item that cannot be imported is skipped and reported
-/// instead; if its terms or meta fail after creation, the post is deleted again first.
+/// As [`import_posts_in`].
 pub async fn import_posts(
     db: &Database,
+    site: &str,
+    wxr: &Wxr,
+    authors: &Authors,
+) -> Result<PostPass, PostsError> {
+    db.transaction(async |tx| import_posts_in(tx, site, wxr, authors).await)
+        .await
+}
+
+/// Imports the posts and pages of `wxr` for the site `site`, on the transaction `tx`. Each post is
+/// one savepoint.
+///
+/// # Errors
+///
+/// The ledger or the database failed for a reason that stops the pass: a lost connection, a
+/// deadlock, or a site address too long for the ledger. A post the database refuses is rolled back
+/// and listed; the pass goes on.
+pub async fn import_posts_in(
+    tx: &mut Transaction,
     site: &str,
     wxr: &Wxr,
     authors: &Authors,
@@ -170,6 +233,7 @@ pub async fn import_posts(
             pass.attachments_left_to_media += 1;
             continue;
         }
+        let mark = Mark::of(&pass);
         let plan = match plan(item, authors, &mut pass) {
             Ok(plan) => plan,
             Err(reason) => {
@@ -178,58 +242,102 @@ pub async fn import_posts(
             }
         };
 
-        let relink = match ledger::find(db, SourceKind::Post, site, item.post_id).await? {
-            Some(local_id) => {
-                if post_row_exists(db, local_id).await? {
-                    pass.already_imported += 1;
-                    settled.insert(item.post_id, local_id);
-                    continue;
+        tx::begin_item(tx).await?;
+        match import_item(tx, site, item, &plan, &settled, &mut pass).await {
+            Ok(done) => {
+                tx::finish_item(tx).await?;
+                match done {
+                    Done::Already => pass.already_imported += 1,
+                    Done::Written {
+                        local_id,
+                        relink,
+                        deferred_parent,
+                    } => {
+                        if relink {
+                            pass.reimported += 1;
+                        } else {
+                            pass.imported += 1;
+                        }
+                        pass.comments_dropped += item.comment_count;
+                        pass.sticky_dropped += usize::from(item.is_sticky);
+                        settled.insert(item.post_id, local_id);
+                        if let Some(parent_source) = deferred_parent {
+                            pending.push(Pending {
+                                local_id,
+                                parent_source,
+                                source_id: item.post_id,
+                                title: item.title.clone(),
+                            });
+                        }
+                    }
                 }
-                // The mapped row was deleted: import again, and point the mapping at the new row.
-                true
             }
-            None => false,
-        };
-
-        // A parent not settled yet is linked in the backfill, once every post exists.
-        let mut deferred_parent = None;
-        let parent = match item.post_parent {
-            0 => None,
-            source => match parent_local(db, site, &settled, source).await? {
-                Some(id) => Some(id),
-                None => {
-                    deferred_parent = Some(source);
-                    None
-                }
-            },
-        };
-
-        let post = create_post(db, item, &plan, parent).await?;
-        if let Err(e) = settle(db, site, item, &post, &plan, relink, &mut pass).await {
-            // Best effort: a delete that fails leaves the post, which a re-run then maps.
-            let _ = post.delete(db).await;
-            return Err(e);
-        }
-        if relink {
-            pass.reimported += 1;
-        } else {
-            pass.imported += 1;
-        }
-        pass.comments_dropped += item.comment_count;
-        pass.sticky_dropped += usize::from(item.is_sticky);
-        settled.insert(item.post_id, post.id);
-        if let Some(parent_source) = deferred_parent {
-            pending.push(Pending {
-                local_id: post.id,
-                parent_source,
-                source_id: item.post_id,
-                title: item.title.clone(),
-            });
+            Err(err) if refuses_post(&err) => {
+                tx::abandon_item(tx).await?;
+                mark.restore(&mut pass);
+                pass.skipped.push(note(
+                    item,
+                    format!("the database refused this post, so it was rolled back: {err}"),
+                ));
+            }
+            Err(err) => return Err(err),
         }
     }
 
-    backfill_parents(db, site, pending, &settled, &mut pass).await?;
+    backfill_parents(tx, site, pending, &settled, &mut pass).await?;
     Ok(pass)
+}
+
+/// Whether a post's error refuses only that post. A lost connection, or a ledger failure, stops
+/// the pass.
+fn refuses_post(err: &PostsError) -> bool {
+    match err {
+        PostsError::Database(e) | PostsError::Ledger(LedgerError::Database(e)) => !tx::stops_run(e),
+        PostsError::Ledger(_) => false,
+    }
+}
+
+/// Writes one post with its dates, terms and meta, and records its mapping, inside the item's
+/// savepoint.
+async fn import_item(
+    tx: &mut Transaction,
+    site: &str,
+    item: &Item,
+    plan: &Plan,
+    settled: &HashMap<i64, i64>,
+    pass: &mut PostPass,
+) -> Result<Done, PostsError> {
+    let relink = match ledger::find(&mut *tx, SourceKind::Post, site, item.post_id).await? {
+        Some(local_id) => {
+            if post_row_exists(tx, local_id).await? {
+                return Ok(Done::Already);
+            }
+            // The mapped row was deleted: import again, and point the mapping at the new row.
+            true
+        }
+        None => false,
+    };
+
+    // A parent not settled yet is linked in the backfill, once every post exists.
+    let mut deferred_parent = None;
+    let parent = match item.post_parent {
+        0 => None,
+        source => match parent_local(tx, site, settled, source).await? {
+            Some(id) => Some(id),
+            None => {
+                deferred_parent = Some(source);
+                None
+            }
+        },
+    };
+
+    let post = create_post(tx, item, plan, parent).await?;
+    settle(tx, site, item, &post, plan, relink, pass).await?;
+    Ok(Done::Written {
+        local_id: post.id,
+        relink,
+        deferred_parent,
+    })
 }
 
 /// Checks the item's type, status, dates, order and author. The reason of a refusal is what the
@@ -289,7 +397,7 @@ fn gmt(text: &str) -> Result<Option<NaiveDateTime>, RuleError> {
 /// The local ID of the post with WordPress ID `source_id`: settled in this run, or mapped by an
 /// earlier one.
 async fn parent_local(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     settled: &HashMap<i64, i64>,
     source_id: i64,
@@ -297,19 +405,19 @@ async fn parent_local(
     if let Some(id) = settled.get(&source_id) {
         return Ok(Some(*id));
     }
-    Ok(ledger::find(db, SourceKind::Post, site, source_id).await?)
+    Ok(ledger::find(&mut *tx, SourceKind::Post, site, source_id).await?)
 }
 
 /// Creates the post for `item` under `parent`, with its slug made unique.
 async fn create_post(
-    db: &Database,
+    tx: &mut Transaction,
     item: &Item,
     plan: &Plan,
     parent: Option<i64>,
 ) -> Result<Post, Error> {
     let base = slug_base(item);
     let slug = free_slug(
-        db,
+        tx,
         &plan.post_type,
         parent,
         &base,
@@ -317,8 +425,8 @@ async fn create_post(
         None,
     )
     .await?;
-    Post::create(
-        db,
+    Post::create_with_steps_in(
+        tx,
         NewPost {
             author_id: plan.author_id,
             post_type: plan.post_type.clone(),
@@ -353,7 +461,7 @@ fn slug_base(item: &Item) -> String {
 /// `exclude` is the post being changed, whose own slug does not count. An empty base stays empty,
 /// as a draft may have no slug.
 async fn free_slug(
-    db: &Database,
+    tx: &mut Transaction,
     post_type: &str,
     parent: Option<i64>,
     base: &str,
@@ -363,11 +471,11 @@ async fn free_slug(
     if base.is_empty() {
         return Ok(String::new());
     }
-    let mut candidate = unique_slug(db, post_type, parent, base, exclude).await?;
+    let mut candidate = unique_slug_in(tx, post_type, parent, base, exclude).await?;
     let mut n = 2;
-    while slug_taken(db, post_type, &candidate, trashed, exclude).await? {
+    while slug_taken(tx, post_type, &candidate, trashed, exclude).await? {
         let next = format!("{base}-{n}");
-        candidate = unique_slug(db, post_type, parent, &next, exclude).await?;
+        candidate = unique_slug_in(tx, post_type, parent, &next, exclude).await?;
         n += 1;
     }
     Ok(candidate)
@@ -376,7 +484,7 @@ async fn free_slug(
 /// Whether a post of `post_type` other than `exclude` has `slug`: any post when `trashed`, or a
 /// trashed one otherwise.
 async fn slug_taken(
-    db: &Database,
+    tx: &mut Transaction,
     post_type: &str,
     slug: &str,
     trashed: bool,
@@ -395,14 +503,13 @@ async fn slug_taken(
             vec![Value::from(post_type), Value::from(slug)],
         ),
     };
-    let row: Option<(i64,)> = raw::fetch_optional(db, &sql, &params).await?;
+    let row: Option<(i64,)> = raw::fetch_optional(&mut *tx, &sql, &params).await?;
     Ok(row.is_some_and(|(n,)| n > 0))
 }
 
-/// Writes the post's dates, terms and meta, and records its mapping. The caller deletes the post
-/// when this fails.
+/// Writes the post's dates, terms and meta, and records its mapping, inside the item's savepoint.
 async fn settle(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     item: &Item,
     post: &Post,
@@ -412,21 +519,21 @@ async fn settle(
 ) -> Result<(), PostsError> {
     if let Some(modified) = plan.modified_at {
         raw::execute(
-            db,
+            &mut *tx,
             "UPDATE posts SET modified_at = ? WHERE id = ?",
             &[Value::DateTime(modified), Value::Int(post.id)],
         )
         .await?;
     }
-    attach_terms(db, item, post, pass).await?;
-    let rows = meta_rows(db, site, item, pass).await?;
+    attach_terms(tx, item, post, pass).await?;
+    let rows = meta_rows(tx, site, item, pass).await?;
     for row in &rows {
-        add_post_meta(db, post.id, &row.key, &row.json).await?;
+        add_post_meta(tx, post.id, &row.key, &row.json).await?;
     }
     if relink {
-        ledger::relink(db, SourceKind::Post, site, item.post_id, post.id).await?;
+        ledger::relink(&mut *tx, SourceKind::Post, site, item.post_id, post.id).await?;
     } else {
-        ledger::record(db, SourceKind::Post, site, item.post_id, post.id).await?;
+        ledger::record(&mut *tx, SourceKind::Post, site, item.post_id, post.id).await?;
     }
     Ok(())
 }
@@ -434,7 +541,7 @@ async fn settle(
 /// Attaches the post to the terms it is filed under, one taxonomy at a time. A term that is not
 /// found locally is reported. `nav_menu` terms wait for menus.
 async fn attach_terms(
-    db: &Database,
+    tx: &mut Transaction,
     item: &Item,
     post: &Post,
     pass: &mut PostPass,
@@ -445,7 +552,7 @@ async fn attach_terms(
             continue;
         }
         let taxonomy = taxonomy_of(&term.domain);
-        match Term::find_by_slug(db, &taxonomy, &term.nicename).await? {
+        match Term::find_by_slug_in(tx, &taxonomy, &term.nicename).await? {
             Some(found) => push_term(&mut by_taxonomy, &term.domain, found.term_taxonomy_id),
             None => pass.dropped_terms.push(note(
                 item,
@@ -457,7 +564,7 @@ async fn attach_terms(
         }
     }
     for (name, ids) in &by_taxonomy {
-        post.attach_terms(db, &taxonomy_of(name), ids).await?;
+        post.attach_terms_in(tx, &taxonomy_of(name), ids).await?;
     }
     Ok(())
 }
@@ -478,7 +585,7 @@ fn taxonomy_of(name: &str) -> Taxonomy {
 /// The meta rows to write, in order. Skipped keys are left out; `_edit_last` and an unmapped
 /// `_thumbnail_id` are reported. Values that cannot be stored are reported by [`meta::decode_meta`].
 async fn meta_rows(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     item: &Item,
     pass: &mut PostPass,
@@ -495,7 +602,7 @@ async fn meta_rows(
                     row.key
                 ),
             )),
-            MetaRule::ThumbnailId => match remap_thumbnail(db, site, &row.value).await? {
+            MetaRule::ThumbnailId => match remap_thumbnail(tx, site, &row.value).await? {
                 Ok(local) => remapped.push(DecodedMeta {
                     key: row.key.clone(),
                     value: json!(local),
@@ -520,14 +627,14 @@ async fn meta_rows(
 /// The local attachment a WordPress `_thumbnail_id` names, from the ledger. `Err` is the reason
 /// the value is dropped.
 async fn remap_thumbnail(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     value: &str,
 ) -> Result<Result<i64, String>, PostsError> {
     let Ok(source_id) = value.trim().parse::<i64>() else {
         return Ok(Err(format!("the attachment ID {value:?} is not a number")));
     };
-    match ledger::find(db, SourceKind::Attachment, site, source_id).await? {
+    match ledger::find(&mut *tx, SourceKind::Attachment, site, source_id).await? {
         Some(local) => Ok(Ok(local)),
         None => Ok(Err(format!(
             "the featured image (attachment {source_id}) is not imported"
@@ -537,16 +644,17 @@ async fn remap_thumbnail(
 
 /// Links every post whose parent came later in the file, after every post exists. A parent that
 /// is still unknown leaves the post at the top, and is reported. A linked post's slug is made
-/// unique among its new siblings.
+/// unique among its new siblings. Each link is its own savepoint: one the database refuses is
+/// rolled back and reported, and the rest are linked.
 async fn backfill_parents(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     pending: Vec<Pending>,
     settled: &HashMap<i64, i64>,
     pass: &mut PostPass,
 ) -> Result<(), PostsError> {
     for p in pending {
-        let Some(parent_id) = parent_local(db, site, settled, p.parent_source).await? else {
+        let Some(parent_id) = parent_local(tx, site, settled, p.parent_source).await? else {
             pass.parent_missing.push(PostNote {
                 source_id: p.source_id,
                 title: p.title,
@@ -557,38 +665,72 @@ async fn backfill_parents(
             });
             continue;
         };
-        let Some(post) = Post::query().find(db, p.local_id).await? else {
-            continue;
-        };
-        let slug = free_slug(
-            db,
-            &post.post_type,
-            Some(parent_id),
-            &post.slug,
-            post.status == PostStatus::Trash,
-            Some(post.id),
-        )
-        .await?;
-        raw::execute(
-            db,
-            "UPDATE posts SET parent_id = ?, slug = ? WHERE id = ?",
-            &[
-                Value::Int(parent_id),
-                Value::from(slug.as_str()),
-                Value::Int(post.id),
-            ],
-        )
-        .await?;
-        pass.parents_backfilled += 1;
+        tx::begin_item(tx).await?;
+        match link_parent(tx, p.local_id, parent_id).await {
+            Ok(linked) => {
+                tx::finish_item(tx).await?;
+                if linked {
+                    pass.parents_backfilled += 1;
+                }
+            }
+            Err(err) if refuses_post(&err) => {
+                tx::abandon_item(tx).await?;
+                pass.parent_missing.push(PostNote {
+                    source_id: p.source_id,
+                    title: p.title,
+                    reason: format!(
+                        "the post was imported but could not be linked to its parent, so it was left at the top: {err}"
+                    ),
+                });
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(())
 }
 
+/// Sets the parent of local post `local_id` and makes its slug unique among its new siblings.
+/// `false` when the post is gone.
+async fn link_parent(
+    tx: &mut Transaction,
+    local_id: i64,
+    parent_id: i64,
+) -> Result<bool, PostsError> {
+    let Some(post) = Post::query().find(&mut *tx, local_id).await? else {
+        return Ok(false);
+    };
+    let slug = free_slug(
+        tx,
+        &post.post_type,
+        Some(parent_id),
+        &post.slug,
+        post.status == PostStatus::Trash,
+        Some(post.id),
+    )
+    .await?;
+    raw::execute(
+        &mut *tx,
+        "UPDATE posts SET parent_id = ?, slug = ? WHERE id = ?",
+        &[
+            Value::Int(parent_id),
+            Value::from(slug.as_str()),
+            Value::Int(post.id),
+        ],
+    )
+    .await?;
+    Ok(true)
+}
+
 /// Adds one post meta row. A key may repeat: each call adds a row, as WordPress's `add_post_meta`
 /// does.
-async fn add_post_meta(db: &Database, post_id: i64, key: &str, json: &str) -> Result<(), Error> {
+async fn add_post_meta(
+    tx: &mut Transaction,
+    post_id: i64,
+    key: &str,
+    json: &str,
+) -> Result<(), Error> {
     raw::execute(
-        db,
+        &mut *tx,
         "INSERT INTO post_meta (post_id, meta_key, meta_value) VALUES (?, ?, ?)",
         &[Value::Int(post_id), Value::from(key), Value::from(json)],
     )
@@ -597,9 +739,13 @@ async fn add_post_meta(db: &Database, post_id: i64, key: &str, json: &str) -> Re
 }
 
 /// Whether a `posts` row with this id is still there.
-async fn post_row_exists(db: &Database, id: i64) -> Result<bool, Error> {
-    let row: Option<(i64,)> =
-        raw::fetch_optional(db, "SELECT id FROM posts WHERE id = ?", &[Value::Int(id)]).await?;
+async fn post_row_exists(tx: &mut Transaction, id: i64) -> Result<bool, Error> {
+    let row: Option<(i64,)> = raw::fetch_optional(
+        &mut *tx,
+        "SELECT id FROM posts WHERE id = ?",
+        &[Value::Int(id)],
+    )
+    .await?;
     Ok(row.is_some())
 }
 

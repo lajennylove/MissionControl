@@ -15,13 +15,16 @@
 //! - `nav_menu` terms wait for menus (plan 9.4) and are skipped and reported.
 //! - Term meta: every row with a key is written, as WordPress's `process_termmeta` does. The
 //!   post skip list (`rules::meta_rule`) does not apply to terms.
+//! - Each term is one item: it runs in its own savepoint (`tx`). A term the database refuses is
+//!   rolled back, listed as skipped, and the pass goes on. A lost connection stops the pass.
 
 use std::collections::HashMap;
 
 use mission_control_core::content::{NewTerm, Taxonomy, Term, TermError};
-use orbit_orm::{Database, Error, Value, raw};
+use orbit_orm::{Database, Error, Transaction, Value, raw};
 
 use crate::ledger::{self, LedgerError, SourceKind};
+use crate::tx;
 use crate::wp2mc::meta::{self, DecodedMeta};
 use crate::wxr::{Meta, Wxr};
 
@@ -31,24 +34,24 @@ use crate::wxr::{Meta, Wxr};
 pub struct TermPass {
     /// Terms created.
     pub imported: usize,
-    /// Terms the ledger already maps to an existing row. Not touched.
+    /// Terms the ledger already maps to an existing term. Not touched.
     pub already_imported: usize,
-    /// Terms mapped to a term that already had the same slug in its taxonomy.
+    /// Terms mapped to an existing term with the same slug. Not changed.
     pub mapped_existing: usize,
-    /// Terms the ledger mapped to a row that was deleted, and that were imported again.
+    /// Terms created again because the mapped term had been deleted.
     pub reimported: usize,
     /// Terms not imported, with the reason.
     pub skipped: Vec<TermNote>,
-    /// Terms imported at the top level because their parent was neither in the file nor local.
+    /// Terms imported at the top because their parent is not in the file or locally.
     pub parent_missing: Vec<TermNote>,
-    /// Meta rows not written, with the reason, under the term they belong to.
+    /// Meta rows that were not written, with the reason.
     pub dropped_meta: Vec<TermNote>,
 }
 
-/// One term in a pass's report.
+/// One term in a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermNote {
-    /// The WordPress `term_id`.
+    /// The WordPress term ID.
     pub source_id: i64,
     /// The term's name, as the file has it.
     pub name: String,
@@ -104,19 +107,73 @@ struct Group<'a> {
     items: Vec<Item<'a>>,
 }
 
-/// Imports the categories, tags and custom terms of `wxr` for the site `site`.
+/// What one item did, once its writes are done.
+enum Outcome {
+    /// The item's writes were refused before a term existed; the reason is in `skipped`.
+    Refused,
+    /// The ledger maps the item to a term that exists.
+    Already(i64),
+    /// The item was mapped to an existing term with the same slug.
+    Mapped(i64),
+    /// A new term was created.
+    Imported(i64),
+    /// A new term was created because the mapped one had been deleted.
+    Reimported(i64),
+}
+
+/// The lengths of the lists an item may append to, so a rolled-back item can be taken back out.
+struct Mark {
+    skipped: usize,
+    parent_missing: usize,
+    dropped_meta: usize,
+}
+
+impl Mark {
+    fn of(pass: &TermPass) -> Self {
+        Self {
+            skipped: pass.skipped.len(),
+            parent_missing: pass.parent_missing.len(),
+            dropped_meta: pass.dropped_meta.len(),
+        }
+    }
+
+    fn restore(&self, pass: &mut TermPass) {
+        pass.skipped.truncate(self.skipped);
+        pass.parent_missing.truncate(self.parent_missing);
+        pass.dropped_meta.truncate(self.dropped_meta);
+    }
+}
+
+/// Imports the categories, tags and custom terms of `wxr` for the site `site`, in a transaction of
+/// its own.
+///
+/// # Errors
+///
+/// The ledger or the database failed in a way that stops the pass. See [`import_terms_in`].
+pub async fn import_terms(db: &Database, site: &str, wxr: &Wxr) -> Result<TermPass, TermsError> {
+    db.transaction(async |tx| import_terms_in(tx, site, wxr).await)
+        .await
+}
+
+/// Imports the categories, tags and custom terms of `wxr` for the site `site`, on the transaction
+/// `tx`. Each term is one savepoint.
 ///
 /// Categories come first, then tags, then each custom taxonomy in the order the file first names
 /// it. Within a taxonomy, parents come before children.
 ///
 /// # Errors
 ///
-/// The ledger or the database failed. A term that cannot be created is skipped and reported
-/// instead; if its row or meta fails after creation, the term is deleted again first.
-pub async fn import_terms(db: &Database, site: &str, wxr: &Wxr) -> Result<TermPass, TermsError> {
+/// The ledger or the database failed for a reason that stops the pass: a lost connection, a
+/// deadlock, or a site address too long for the ledger. A term the database refuses is rolled
+/// back and listed; the pass goes on.
+pub async fn import_terms_in(
+    tx: &mut Transaction,
+    site: &str,
+    wxr: &Wxr,
+) -> Result<TermPass, TermsError> {
     let mut pass = TermPass::default();
     for group in groups(wxr, &mut pass) {
-        import_group(db, site, group, &mut pass).await?;
+        import_group(tx, site, group, &mut pass).await?;
     }
     Ok(pass)
 }
@@ -191,9 +248,9 @@ fn non_empty(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Imports one taxonomy's terms, parents first.
+/// Imports one taxonomy's terms, parents first. Each term is one savepoint.
 async fn import_group(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     group: Group<'_>,
     pass: &mut TermPass,
@@ -204,46 +261,92 @@ async fn import_group(
     let parents: Vec<Option<&str>> = group.items.iter().map(|i| i.parent).collect();
     for index in parents_first(&slugs, &parents) {
         let item = &group.items[index];
-        let taxonomy = &group.taxonomy;
-
-        if let Some(local_id) = ledger::find(db, SourceKind::Term, site, item.source_id).await? {
-            if term_row_exists(db, local_id).await? {
-                pass.already_imported += 1;
-                local.insert(item.slug, local_id);
-                continue;
+        let mark = Mark::of(pass);
+        tx::begin_item(tx).await?;
+        match import_item(tx, site, item, &group.taxonomy, &local, pass).await {
+            Ok(outcome) => {
+                tx::finish_item(tx).await?;
+                match outcome {
+                    Outcome::Refused => {}
+                    Outcome::Already(id) => {
+                        pass.already_imported += 1;
+                        local.insert(item.slug, id);
+                    }
+                    Outcome::Mapped(id) => {
+                        pass.mapped_existing += 1;
+                        local.insert(item.slug, id);
+                    }
+                    Outcome::Imported(id) => {
+                        pass.imported += 1;
+                        local.insert(item.slug, id);
+                    }
+                    Outcome::Reimported(id) => {
+                        pass.reimported += 1;
+                        local.insert(item.slug, id);
+                    }
+                }
             }
-            // The mapped row was deleted: import again, and point the mapping at the new row.
-            let term = match create_term(db, taxonomy, item, &local, pass).await? {
-                Some(term) => term,
-                None => continue,
-            };
-            settle(db, site, item, &term, pass, true).await?;
-            pass.reimported += 1;
-            local.insert(item.slug, term.term_id);
-            continue;
+            Err(err) if refuses_item(&err) => {
+                tx::abandon_item(tx).await?;
+                mark.restore(pass);
+                pass.skipped.push(TermNote {
+                    source_id: item.source_id,
+                    name: item.name.to_owned(),
+                    reason: format!("the database refused this term, so it was rolled back: {err}"),
+                });
+            }
+            Err(err) => return Err(err),
         }
-
-        if let Some(existing) = Term::find_by_slug(db, taxonomy, item.slug).await? {
-            map(db, site, item.source_id, existing.term_id, false).await?;
-            pass.mapped_existing += 1;
-            local.insert(item.slug, existing.term_id);
-            continue;
-        }
-
-        let Some(term) = create_term(db, taxonomy, item, &local, pass).await? else {
-            continue;
-        };
-        settle(db, site, item, &term, pass, false).await?;
-        pass.imported += 1;
-        local.insert(item.slug, term.term_id);
     }
     Ok(())
+}
+
+/// Whether an item's error refuses only that item. The ledger's site-length check and a lost
+/// connection stop the run; so does any error the database raises for the whole transaction.
+fn refuses_item(err: &TermsError) -> bool {
+    match err {
+        TermsError::Database(e) | TermsError::Ledger(LedgerError::Database(e)) => !tx::stops_run(e),
+        TermsError::Ledger(_) => false,
+    }
+}
+
+/// Writes one term and its meta, and records its mapping, inside the item's savepoint.
+async fn import_item(
+    tx: &mut Transaction,
+    site: &str,
+    item: &Item<'_>,
+    taxonomy: &Taxonomy,
+    local: &HashMap<&str, i64>,
+    pass: &mut TermPass,
+) -> Result<Outcome, TermsError> {
+    if let Some(local_id) = ledger::find(&mut *tx, SourceKind::Term, site, item.source_id).await? {
+        if term_row_exists(tx, local_id).await? {
+            return Ok(Outcome::Already(local_id));
+        }
+        // The mapped row was deleted: import again, and point the mapping at the new row.
+        let Some(term) = create_term(tx, taxonomy, item, local, pass).await? else {
+            return Ok(Outcome::Refused);
+        };
+        settle(tx, site, item, &term, pass, true).await?;
+        return Ok(Outcome::Reimported(term.term_id));
+    }
+
+    if let Some(existing) = Term::find_by_slug_in(tx, taxonomy, item.slug).await? {
+        map(tx, site, item.source_id, existing.term_id, false).await?;
+        return Ok(Outcome::Mapped(existing.term_id));
+    }
+
+    let Some(term) = create_term(tx, taxonomy, item, local, pass).await? else {
+        return Ok(Outcome::Refused);
+    };
+    settle(tx, site, item, &term, pass, false).await?;
+    Ok(Outcome::Imported(term.term_id))
 }
 
 /// Creates the term for `item`, with its parent resolved. `None` when the term was refused; the
 /// refusal is in `pass.skipped`.
 async fn create_term(
-    db: &Database,
+    tx: &mut Transaction,
     taxonomy: &Taxonomy,
     item: &Item<'_>,
     local: &HashMap<&str, i64>,
@@ -253,7 +356,7 @@ async fn create_term(
         None => None,
         Some(parent) => match local.get(parent) {
             Some(id) => Some(*id),
-            None => match Term::find_by_slug(db, taxonomy, parent).await? {
+            None => match Term::find_by_slug_in(tx, taxonomy, parent).await? {
                 Some(found) => Some(found.term_id),
                 None => {
                     pass.parent_missing.push(TermNote {
@@ -274,7 +377,7 @@ async fn create_term(
         description: item.description.to_owned(),
         parent_id,
     };
-    match Term::create(db, taxonomy, new).await {
+    match Term::create_in(tx, taxonomy, new).await {
         Ok(term) => Ok(Some(term)),
         Err(TermError::Database(e)) => Err(e.into()),
         Err(other) => {
@@ -288,10 +391,10 @@ async fn create_term(
     }
 }
 
-/// Writes the meta of a created term and records its mapping. If either fails, the term is
-/// deleted again, so a re-run imports it once rather than twice.
+/// Writes the meta of a created term and records its mapping. The caller rolls the item back when
+/// this fails.
 async fn settle(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     item: &Item<'_>,
     term: &Term,
@@ -306,47 +409,46 @@ async fn settle(
             reason: format!("meta {:?}: {}", note.key, note.reason),
         });
     }
-    let written = write_meta(db, term.term_id, &rows).await;
-    let recorded = match written {
-        Ok(()) => map(db, site, item.source_id, term.term_id, relink).await,
-        Err(e) => Err(e),
-    };
-    if let Err(e) = recorded {
-        // Best effort: a delete that fails leaves the term, which a re-run then maps.
-        let _ = term.delete(db).await;
-        return Err(e);
-    }
-    Ok(())
+    write_meta(tx, term.term_id, &rows).await?;
+    map(tx, site, item.source_id, term.term_id, relink).await
 }
 
 /// Records that WordPress term `source_id` became local term `local_id`; with `relink`, the
 /// existing mapping is changed instead, because its row was deleted.
 async fn map(
-    db: &Database,
+    tx: &mut Transaction,
     site: &str,
     source_id: i64,
     local_id: i64,
     relink: bool,
 ) -> Result<(), TermsError> {
     if relink {
-        ledger::relink(db, SourceKind::Term, site, source_id, local_id).await?;
+        ledger::relink(&mut *tx, SourceKind::Term, site, source_id, local_id).await?;
     } else {
-        ledger::record(db, SourceKind::Term, site, source_id, local_id).await?;
+        ledger::record(&mut *tx, SourceKind::Term, site, source_id, local_id).await?;
     }
     Ok(())
 }
 
-async fn write_meta(db: &Database, term_id: i64, rows: &[DecodedMeta]) -> Result<(), TermsError> {
+async fn write_meta(
+    tx: &mut Transaction,
+    term_id: i64,
+    rows: &[DecodedMeta],
+) -> Result<(), TermsError> {
     for row in rows {
-        meta::add_term_meta(db, term_id, &row.key, &row.json).await?;
+        meta::add_term_meta(&mut *tx, term_id, &row.key, &row.json).await?;
     }
     Ok(())
 }
 
 /// Whether a `terms` row with this id is still there.
-async fn term_row_exists(db: &Database, id: i64) -> Result<bool, Error> {
-    let row: Option<(i64,)> =
-        raw::fetch_optional(db, "SELECT id FROM terms WHERE id = ?", &[Value::Int(id)]).await?;
+async fn term_row_exists(tx: &mut Transaction, id: i64) -> Result<bool, Error> {
+    let row: Option<(i64,)> = raw::fetch_optional(
+        &mut *tx,
+        "SELECT id FROM terms WHERE id = ?",
+        &[Value::Int(id)],
+    )
+    .await?;
     Ok(row.is_some())
 }
 

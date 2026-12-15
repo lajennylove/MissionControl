@@ -297,6 +297,21 @@ impl Term {
         taxonomy: &Taxonomy,
         new: NewTerm,
     ) -> Result<Self, TermError> {
+        db.transaction(async |tx| Self::create_in(tx, taxonomy, new).await)
+            .await
+    }
+
+    /// [`create`](Self::create) on the connection of a transaction the caller holds, so the term
+    /// commits or rolls back with the caller's other writes (the WordPress importer's items).
+    ///
+    /// # Errors
+    ///
+    /// As [`create`](Self::create).
+    pub async fn create_in(
+        tx: &mut Transaction,
+        taxonomy: &Taxonomy,
+        new: NewTerm,
+    ) -> Result<Self, TermError> {
         let name = new.name.trim().to_owned();
         if name.is_empty() {
             return Err(TermError::EmptyName);
@@ -310,7 +325,7 @@ impl Term {
             });
         }
         let taxonomy = taxonomy.clone();
-        db.transaction(async |tx| {
+        {
             if let Some(parent) = new.parent_id {
                 let found = TermTaxonomyRow::query()
                     .where_eq("term_id", parent)
@@ -372,8 +387,7 @@ impl Term {
                 parent_id: new.parent_id,
                 count: 0,
             })
-        })
-        .await
+        }
     }
 
     /// Updates this term of `taxonomy` (its own) with `changes`, as WordPress's `wp_update_term`
@@ -513,6 +527,19 @@ impl Term {
         slug: &str,
     ) -> Result<Option<Self>, Error> {
         find_by_slug(&mut { db }, taxonomy, slug).await
+    }
+
+    /// [`find_by_slug`](Self::find_by_slug) on the connection of a transaction the caller holds.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the database's error.
+    pub async fn find_by_slug_in(
+        tx: &mut Transaction,
+        taxonomy: &Taxonomy,
+        slug: &str,
+    ) -> Result<Option<Self>, Error> {
+        find_by_slug(tx, taxonomy, slug).await
     }
 
     /// Every term of `taxonomy`, ordered by name.
@@ -675,6 +702,20 @@ impl Post {
         term_taxonomy_ids: &[i64],
     ) -> Result<(), Error> {
         set_terms(db, self.id, taxonomy, term_taxonomy_ids, true).await
+    }
+
+    /// [`attach_terms`](Self::attach_terms) on the connection of a transaction the caller holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`attach_terms`](Self::attach_terms).
+    pub async fn attach_terms_in(
+        &self,
+        tx: &mut Transaction,
+        taxonomy: &Taxonomy,
+        term_taxonomy_ids: &[i64],
+    ) -> Result<(), Error> {
+        set_terms_in(tx, self.id, taxonomy, term_taxonomy_ids, true).await
     }
 
     /// Removes `term_taxonomy_ids` from this post's terms in `taxonomy`, as Laravel's `detach`

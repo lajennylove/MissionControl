@@ -1,7 +1,7 @@
 //! Meta rows (plan sections 3 and 3.1): WordPress's serialised values become JSON, and each row
 //! is written as WordPress's `add_term_meta` writes it, so a key may repeat.
 
-use orbit_orm::{Database, Error, Value, raw};
+use orbit_orm::{Error, Executor, Value, raw};
 use serde_json::Value as Json;
 
 use crate::php_value::{PhpValueError, php_value_to_json};
@@ -81,7 +81,7 @@ fn decode_value(text: &str) -> Result<Json, String> {
 ///
 /// The database refused the row, for example a term that does not exist.
 pub async fn add_term_meta(
-    db: &Database,
+    db: impl Executor<'_>,
     term_id: i64,
     key: &str,
     json: &str,

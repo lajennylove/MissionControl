@@ -1868,6 +1868,7 @@ dependencies = [
  "orbit-orm",
  "quick-xml",
  "serde_json",
+ "sqlx",
  "tokio",
 ]
 
