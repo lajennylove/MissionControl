@@ -11,6 +11,10 @@
 //! normal mode: by replacing itself, or, under systemd or a container, by exiting with status 0
 //! for the supervisor to start again (see [`mission_control_app::restart`]).
 //!
+//! `mission-control-app import wordpress <file>` runs the WordPress import and exits (see
+//! [`mission_control_app::wordpress_cli`]): `--uploads`, `--dry-run`, `--report` and the other flags
+//! `--help` lists.
+//!
 //! `mission-control-app ignite <command>` runs Ignite's command line instead of the site, as
 //! Laravel's `artisan` is the app's own console (Ruling R122): `ignite user create --email ...
 //! --name ...`, `ignite user role add <email> administrator` and the others `ignite` lists. It
@@ -22,7 +26,12 @@ use mission_control_app::setup::{Mode, setup_rocket_with_restart};
 
 fn main() {
     // The console runs on its own runtime, so it starts before Rocket's.
-    let mut args = std::env::args().skip(1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `import wordpress <file>` runs the WordPress import and exits with its status (WP2MC W10).
+    if args.first().map(String::as_str) == Some("import") {
+        std::process::exit(mission_control_app::wordpress_cli::run_command(&args[1..]));
+    }
+    let mut args = args.into_iter();
     if args.next().as_deref() == Some("ignite") {
         // Ignite stops with a panic when DATABASE_URL is missing; say it plainly instead.
         ignite_panel::load_env();
