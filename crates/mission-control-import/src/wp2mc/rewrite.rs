@@ -20,6 +20,14 @@
 //!   links to such posts are left and reported. The time zone name is not read (only the offset).
 //! - A link with no target is left as it is and listed in the report, once per post.
 //! - Only post content is rewritten, not the excerpt, titles or meta.
+//!
+//! Not done (documented gaps, not bugs):
+//! - `%category%` and `%author%` in the permalink structure: posts under such a structure get no
+//!   address, so links to them are left and reported.
+//! - The time zone name (`timezone_string`) is not read; only `gmt_offset` is.
+//! - Query-style links to the old site (`?p=ID`, `?page_id=ID`) are not mapped; they are reported.
+//! - Sized image copies are not mapped (see Uploads above).
+//! - Excerpts, titles and post meta are not rewritten.
 
 use std::collections::HashMap;
 
