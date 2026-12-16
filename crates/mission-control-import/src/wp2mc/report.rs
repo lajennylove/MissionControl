@@ -44,6 +44,8 @@ pub struct PassReport {
     pub dropped: BTreeMap<&'static str, usize>,
     /// Attachments linked to their parent post after the posts pass (media runs before posts).
     pub parents_linked: usize,
+    /// Links in post content rewritten to the new site (`--rewrite-urls`). Zero when the flag is off.
+    pub links_rewritten: usize,
 }
 
 /// One item in a list.
@@ -113,6 +115,9 @@ impl Report {
                     entry.source_id, entry.title, entry.reason
                 );
             }
+            if pass.links_rewritten > 0 {
+                let _ = writeln!(out, "  {} links rewritten", pass.links_rewritten);
+            }
             for entry in &pass.notes {
                 let _ = writeln!(
                     out,
@@ -152,6 +157,7 @@ fn pass_json(pass: &PassReport) -> Value {
         "notes": pass.notes.iter().map(entry_json).collect::<Vec<Value>>(),
         "dropped": pass.dropped,
         "parents_linked": pass.parents_linked,
+        "links_rewritten": pass.links_rewritten,
     })
 }
 

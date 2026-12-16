@@ -6,6 +6,7 @@ pub mod media;
 pub mod meta;
 pub mod posts;
 pub mod report;
+pub mod rewrite;
 pub mod rules;
 pub mod run;
 pub mod terms;

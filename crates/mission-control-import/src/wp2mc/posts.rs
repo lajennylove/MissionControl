@@ -42,6 +42,7 @@ use serde_json::json;
 use crate::ledger::{self, LedgerError, SourceKind};
 use crate::tx;
 use crate::wp2mc::meta::{self, DecodedMeta};
+use crate::wp2mc::rewrite::{self, Local, Rewritten, Targets};
 use crate::wp2mc::rules::{self, MetaRule, RuleError, Status};
 use crate::wxr::{Item, Meta, Wxr};
 
@@ -88,6 +89,29 @@ pub struct PostPass {
     pub dropped_meta: Vec<PostNote>,
     /// Terms the post is filed under that are not found locally.
     pub dropped_terms: Vec<PostNote>,
+    /// Links in post content rewritten to the new site (`--rewrite-urls`).
+    pub links_rewritten: usize,
+    /// Links to the old site that have no new address, so they are left as they are
+    /// (`--rewrite-urls`). Listed once per link and post.
+    pub unknown_links: Vec<PostNote>,
+}
+
+/// Options of the posts pass that the command line sets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PostsOptions {
+    /// Rewrite the links of post content that point to the old site (`--rewrite-urls`). Off by
+    /// default.
+    pub rewrite_urls: bool,
+}
+
+/// A post whose content had links with no target when it was written. Its links are rewritten
+/// again, after every post of the file exists, from `original`.
+struct Recheck {
+    local_id: i64,
+    source_id: i64,
+    title: String,
+    original: String,
+    written: String,
 }
 
 /// One post in a list.
@@ -226,7 +250,62 @@ pub async fn import_posts_in(
     wxr: &Wxr,
     authors: &Authors,
 ) -> Result<PostPass, PostsError> {
+    import_posts_with_in(tx, site, wxr, authors, &PostsOptions::default()).await
+}
+
+/// [`import_posts`], with the options of the command line. See [`import_posts_with_in`].
+///
+/// # Errors
+///
+/// As [`import_posts_in`].
+pub async fn import_posts_with(
+    db: &Database,
+    site: &str,
+    wxr: &Wxr,
+    authors: &Authors,
+    options: &PostsOptions,
+) -> Result<PostPass, PostsError> {
+    let options = *options;
+    db.transaction(async |tx| import_posts_with_in(tx, site, wxr, authors, &options).await)
+        .await
+}
+
+/// [`import_posts_in`], with the options of the command line.
+///
+/// With `rewrite_urls`, the links of each post's content that point to the old site are rewritten
+/// before the post is written, to the targets known then: the attachments' files and the posts of
+/// earlier runs. A link whose target is not known yet (a post of this file, which is written later
+/// or whose permalink is settled by the backfill) is left, and the post is listed for a second
+/// pass, after the backfill, in the same transaction. A link with no target at all is left and
+/// listed.
+///
+/// # Errors
+///
+/// As [`import_posts_in`].
+pub async fn import_posts_with_in(
+    tx: &mut Transaction,
+    site: &str,
+    wxr: &Wxr,
+    authors: &Authors,
+    options: &PostsOptions,
+) -> Result<PostPass, PostsError> {
     let mut pass = PostPass::default();
+    let local = if options.rewrite_urls {
+        Some(rewrite::local_in(tx).await?)
+    } else {
+        None
+    };
+    // The targets known before this run writes a post: the attachments' files, and the posts that
+    // earlier runs imported.
+    let known = match &local {
+        Some(local) => {
+            let mut targets = rewrite::file_targets_in(tx, site, wxr, local).await?;
+            targets.extend(rewrite::post_targets_in(tx, site, wxr, local).await?);
+            targets
+        }
+        None => Targets::new(),
+    };
+    let mut recheck: Vec<Recheck> = Vec::new();
     // WordPress author ID to login, for `_edit_last`.
     let wp_logins: HashMap<i64, String> = wxr
         .authors
@@ -251,8 +330,15 @@ pub async fn import_posts_in(
             }
         };
 
+        let rewritten: Option<Rewritten> = local
+            .as_ref()
+            .map(|_| rewrite::rewrite_links(&item.content, site, &known));
+        let content = rewritten
+            .as_ref()
+            .map_or(item.content.as_str(), |r| r.content.as_str());
+
         tx::begin_item(tx).await?;
-        match import_item(tx, site, item, &plan, &settled, &mut pass).await {
+        match import_item(tx, site, item, content, &plan, &settled, &mut pass).await {
             Ok(done) => {
                 tx::finish_item(tx).await?;
                 match done {
@@ -269,6 +355,19 @@ pub async fn import_posts_in(
                         }
                         pass.comments_dropped += item.comment_count;
                         pass.sticky_dropped += usize::from(item.is_sticky);
+                        if let Some(r) = rewritten {
+                            if r.unknown.is_empty() {
+                                pass.links_rewritten += r.rewritten;
+                            } else {
+                                recheck.push(Recheck {
+                                    local_id,
+                                    source_id: item.post_id,
+                                    title: item.title.clone(),
+                                    original: item.content.clone(),
+                                    written: r.content,
+                                });
+                            }
+                        }
                         settled.insert(item.post_id, local_id);
                         if let Some(parent_source) = deferred_parent {
                             pending.push(Pending {
@@ -294,7 +393,73 @@ pub async fn import_posts_in(
     }
 
     backfill_parents(tx, site, pending, &settled, &mut pass).await?;
+    if let Some(local) = &local
+        && !recheck.is_empty()
+    {
+        recheck_links(tx, site, wxr, local, recheck, &mut pass).await?;
+    }
     Ok(pass)
+}
+
+/// The second pass of `--rewrite-urls`: after the backfill, every post of the file has its final
+/// address. Each post listed in `recheck` is rewritten again from its original content, with the
+/// targets of the whole file, and written again if its content changed. Links that still have no
+/// target are listed. Each post is one savepoint; a post the database refuses keeps its first
+/// content and is listed.
+async fn recheck_links(
+    tx: &mut Transaction,
+    site: &str,
+    wxr: &Wxr,
+    local: &Local,
+    recheck: Vec<Recheck>,
+    pass: &mut PostPass,
+) -> Result<(), PostsError> {
+    let mut targets = rewrite::file_targets_in(tx, site, wxr, local).await?;
+    targets.extend(rewrite::post_targets_in(tx, site, wxr, local).await?);
+    for r in recheck {
+        let rewritten = rewrite::rewrite_links(&r.original, site, &targets);
+        for url in &rewritten.unknown {
+            pass.unknown_links.push(PostNote {
+                source_id: r.source_id,
+                title: r.title.clone(),
+                reason: format!(
+                    "link {url} has no new address in this import, so it is left as it is"
+                ),
+            });
+        }
+        if rewritten.content == r.written {
+            pass.links_rewritten += rewritten.rewritten;
+            continue;
+        }
+        tx::begin_item(tx).await?;
+        let updated = raw::execute(
+            &mut *tx,
+            "UPDATE posts SET content = ? WHERE id = ?",
+            &[
+                Value::from(rewritten.content.as_str()),
+                Value::Int(r.local_id),
+            ],
+        )
+        .await;
+        match updated {
+            Ok(_) => {
+                tx::finish_item(tx).await?;
+                pass.links_rewritten += rewritten.rewritten;
+            }
+            Err(err) if !tx::stops_run(&err) => {
+                tx::abandon_item(tx).await?;
+                pass.unknown_links.push(PostNote {
+                    source_id: r.source_id,
+                    title: r.title,
+                    reason: format!(
+                        "the links could not be rewritten, so the post keeps its first content: {err}"
+                    ),
+                });
+            }
+            Err(err) => return Err(PostsError::Database(err)),
+        }
+    }
+    Ok(())
 }
 
 /// Whether a post's error refuses only that post. A lost connection, or a ledger failure, stops
@@ -312,6 +477,7 @@ async fn import_item(
     tx: &mut Transaction,
     site: &str,
     item: &Item,
+    content: &str,
     plan: &Plan,
     settled: &HashMap<i64, i64>,
     pass: &mut PostPass,
@@ -340,7 +506,7 @@ async fn import_item(
         },
     };
 
-    let post = create_post(tx, item, plan, parent).await?;
+    let post = create_post(tx, item, content, plan, parent).await?;
     settle(tx, site, item, &post, plan, relink, pass).await?;
     Ok(Done::Written {
         local_id: post.id,
@@ -436,6 +602,7 @@ async fn parent_local(
 async fn create_post(
     tx: &mut Transaction,
     item: &Item,
+    content: &str,
     plan: &Plan,
     parent: Option<i64>,
 ) -> Result<Post, Error> {
@@ -457,7 +624,7 @@ async fn create_post(
             status: plan.status,
             title: item.title.clone(),
             slug,
-            content: item.content.clone(),
+            content: content.to_owned(),
             excerpt: item.excerpt.clone(),
             parent_id: parent,
             menu_order: plan.menu_order,

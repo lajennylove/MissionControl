@@ -21,8 +21,10 @@
 //!   the fetch module applies: a loopback, private or other non-public address is skipped and
 //!   listed, never connected to. A dry run fetches nothing.
 //! - The relative addresses of `wp:attachment_url` are resolved against the site address above.
-//! - `--rewrite-urls` is accepted, with a warning on standard error, because the W9 run does not
-//!   rewrite links yet.
+//! - `--rewrite-urls` is off unless given (WordPress's importer has the same default). It rewrites
+//!   the links in post content that point to the old site to the new addresses: attachments to
+//!   their new uploads path, pages and posts to their new permalink. The rules are in
+//!   `mission_control_import::wp2mc::rewrite`. A dry run rewrites nothing.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -50,7 +52,7 @@ Options:
   --uploads <dir>        the wp-content/uploads folder of the WordPress site; attachment files
                          are copied from it
   --fetch-attachments    fetch attachment files over HTTP when there is no local copy of them
-  --rewrite-urls         rewrite links to the new address (not done yet)
+  --rewrite-urls         rewrite links to the old site in post content to the new addresses
   --dry-run              report what a run would do; write no rows and no files
   --report <file>        also write the report as JSON to <file>
   -h, --help             show this help
@@ -191,12 +193,6 @@ pub fn run_command(args: &[String]) -> i32 {
 
 /// The import itself: checks the flags, reads the export, runs the W9 import, and reports.
 async fn import_file(options: ImportOptions) -> Result<(), String> {
-    if options.rewrite_urls {
-        eprintln!(
-            "--rewrite-urls is not done yet: the import does not rewrite links, so they keep \
-             their WordPress addresses. The rest of the import runs."
-        );
-    }
     if let Some(dir) = &options.uploads
         && !dir.is_dir()
     {
@@ -276,6 +272,7 @@ async fn import_into(
         dry_run: options.dry_run,
         media: media.as_ref(),
         fetch: fetch.as_ref(),
+        rewrite_urls: options.rewrite_urls,
     };
     let report = run(db, wxr, &run_options)
         .await
