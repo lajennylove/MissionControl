@@ -223,6 +223,7 @@ impl<R: BufRead> Parser<R> {
         let mut author = Author::default();
         self.each_child(|p, ns, name, _| {
             match (ns, name) {
+                (Ns::Wp, "author_id") => author.author_id = p.number("wp:author_id")?,
                 (Ns::Wp, "author_login") => author.login = p.leaf()?,
                 (Ns::Wp, "author_email") => author.email = p.leaf()?,
                 (Ns::Wp, "author_display_name") => author.display_name = p.leaf()?,

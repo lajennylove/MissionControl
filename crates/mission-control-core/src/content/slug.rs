@@ -14,7 +14,7 @@
 //! ```
 
 use deunicode::deunicode_char;
-use orbit_orm::{Database, Error, Model, Operator, Query, Value, raw};
+use orbit_orm::{Database, Error, Model, Operator, Query, Transaction, Value, raw};
 use serde_json::json;
 
 use super::meta::{add_post_meta_in, delete_post_meta_value_in, post_meta_has_value_in};
@@ -197,6 +197,31 @@ pub async fn unique_slug(
 ) -> Result<String, Error> {
     unique_slug_on(
         &mut &*db,
+        post_type,
+        // TODO(post-type registry): see `is_hierarchical`.
+        is_hierarchical(post_type),
+        parent_id,
+        base,
+        exclude_id,
+    )
+    .await
+}
+
+/// [`unique_slug`] on the connection of a transaction the caller holds, so a slug is checked
+/// against the rows that transaction has written.
+///
+/// # Errors
+///
+/// Fails with the database's error.
+pub async fn unique_slug_in(
+    tx: &mut Transaction,
+    post_type: &str,
+    parent_id: Option<i64>,
+    base: &str,
+    exclude_id: Option<i64>,
+) -> Result<String, Error> {
+    unique_slug_on(
+        tx,
         post_type,
         // TODO(post-type registry): see `is_hierarchical`.
         is_hierarchical(post_type),

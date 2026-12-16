@@ -18,6 +18,8 @@ test-hooks = []
 base64 = "0.22"
 mission-control = { path = "../mission-control" }
 mission-control-core = { path = "../mission-control-core" }
+# The WordPress import run and its report, behind `import wordpress` (WP2MC W10).
+mission-control-import = { path = "../mission-control-import" }
 # The admin panel, whose migrations (the `users`, roles and sessions tables) the installer runs
 # before the core ones (MIT). `sqlite` and `postgres` add the drivers beside MySQL and MariaDB.
 # Built on Orbit 0.4, the same Orbit as Mission Control, so its `Database` is Mission Control's.

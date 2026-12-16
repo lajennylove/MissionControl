@@ -1795,6 +1795,7 @@ dependencies = [
  "mission-control",
  "mission-control-app",
  "mission-control-core",
+ "mission-control-import",
  "mission-control-testing",
  "orbit-orm",
  "percent-encoding",
@@ -1861,11 +1862,15 @@ name = "mission-control-import"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "getrandom 0.4.3",
+ "ignite-core",
  "mission-control-core",
  "mission-control-testing",
  "orbit-orm",
  "quick-xml",
+ "reqwest",
  "serde_json",
+ "sqlx",
  "tokio",
 ]
 

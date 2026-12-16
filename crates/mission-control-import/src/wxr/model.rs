@@ -24,6 +24,8 @@ pub struct Channel {
 /// A `wp:author`. WXR has no password and no role.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Author {
+    /// `wp:author_id`: the WordPress user ID, the key of the import ledger.
+    pub author_id: i64,
     pub login: String,
     pub email: String,
     pub display_name: String,

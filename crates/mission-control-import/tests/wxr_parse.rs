@@ -31,6 +31,8 @@ fn channel_and_base_urls() {
 fn author_fields_are_read() {
     let wxr = fixture();
     let alice = &wxr.authors[0];
+    assert_eq!(alice.author_id, 1);
+    assert_eq!(wxr.authors[1].author_id, 2);
     assert_eq!(alice.login, "alice");
     assert_eq!(alice.email, "alice@example.test");
     assert_eq!(alice.display_name, "Alice Example");

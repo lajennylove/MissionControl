@@ -2,5 +2,6 @@
 
 pub mod ledger;
 pub mod php_value;
+pub mod tx;
 pub mod wp2mc;
 pub mod wxr;
