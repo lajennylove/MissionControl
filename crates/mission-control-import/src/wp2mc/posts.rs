@@ -20,10 +20,11 @@
 //!   that is not in the file, or was skipped, leaves the post at the top, and is reported.
 //! - An author login the map does not know is the importing admin, and is reported.
 //! - Comments and sticky are not stored: they are counted.
-//! - Post meta: `_edit_last` is dropped and reported, because WXR's author IDs are not read yet,
-//!   so the old user ID cannot be remapped. `_thumbnail_id` is remapped to the local attachment
-//!   the ledger holds; without one it is dropped and reported. Skipped keys (`rules::meta_rule`)
-//!   are left out silently, as WordPress leaves them out.
+//! - Post meta: `_edit_last` is remapped to the local user that the WXR author with that ID maps to
+//!   (plan 3.1, `:1014-1020`); when that user is not in the file it is dropped and reported.
+//!   `_thumbnail_id` is remapped to the local attachment the ledger holds; without one it is
+//!   dropped and reported. Skipped keys (`rules::meta_rule`) are left out silently, as WordPress
+//!   leaves them out.
 //! - Terms are attached by taxonomy and slug. A term not found locally is reported. `nav_menu`
 //!   waits for menus.
 //! - Each post is one savepoint (`tx`). A post the database refuses is rolled back, listed as
@@ -145,6 +146,8 @@ struct Plan {
     post_type: String,
     status: PostStatus,
     author_id: i64,
+    /// The local user `_edit_last` names, when the file has that user.
+    edit_last: Option<i64>,
     published_at: Option<NaiveDateTime>,
     modified_at: Option<NaiveDateTime>,
     menu_order: i32,
@@ -224,6 +227,12 @@ pub async fn import_posts_in(
     authors: &Authors,
 ) -> Result<PostPass, PostsError> {
     let mut pass = PostPass::default();
+    // WordPress author ID to login, for `_edit_last`.
+    let wp_logins: HashMap<i64, String> = wxr
+        .authors
+        .iter()
+        .map(|a| (a.author_id, a.login.clone()))
+        .collect();
     // WordPress post ID to the local ID, for posts this run has settled.
     let mut settled: HashMap<i64, i64> = HashMap::new();
     let mut pending: Vec<Pending> = Vec::new();
@@ -234,7 +243,7 @@ pub async fn import_posts_in(
             continue;
         }
         let mark = Mark::of(&pass);
-        let plan = match plan(item, authors, &mut pass) {
+        let plan = match plan(item, authors, &wp_logins, &mut pass) {
             Ok(plan) => plan,
             Err(reason) => {
                 pass.skipped.push(note(item, reason));
@@ -342,7 +351,12 @@ async fn import_item(
 
 /// Checks the item's type, status, dates, order and author. The reason of a refusal is what the
 /// report prints. An unknown author is reported in `pass` and taken by the admin.
-fn plan(item: &Item, authors: &Authors, pass: &mut PostPass) -> Result<Plan, String> {
+fn plan(
+    item: &Item,
+    authors: &Authors,
+    wp_logins: &HashMap<i64, String>,
+    pass: &mut PostPass,
+) -> Result<Plan, String> {
     rules::post_type(&item.post_type, KNOWN_TYPES).map_err(|e| e.to_string())?;
     let status = match rules::post_status(&item.status).map_err(|e| e.to_string())? {
         Status::Publish => PostStatus::Publish,
@@ -377,11 +391,21 @@ fn plan(item: &Item, authors: &Authors, pass: &mut PostPass) -> Result<Plan, Str
         post_type: item.post_type.clone(),
         status,
         author_id,
+        edit_last: edit_last_user(item, authors, wp_logins),
         published_at,
         modified_at,
         menu_order,
         password: (!item.post_password.is_empty()).then(|| item.post_password.clone()),
     })
+}
+
+/// The local user the item's `_edit_last` names: the WXR author with that ID, found by its login.
+/// `None` when the value is not an ID, or the file has no such author.
+fn edit_last_user(item: &Item, authors: &Authors, wp_logins: &HashMap<i64, String>) -> Option<i64> {
+    let value = item.meta.iter().find(|m| m.key == "_edit_last")?;
+    let source_id: i64 = value.value.trim().parse().ok()?;
+    let login = wp_logins.get(&source_id)?;
+    authors.by_login.get(login).copied()
 }
 
 /// A WordPress GMT date. `0000-00-00 00:00:00` and an empty value are no date.
@@ -526,7 +550,7 @@ async fn settle(
         .await?;
     }
     attach_terms(tx, item, post, pass).await?;
-    let rows = meta_rows(tx, site, item, pass).await?;
+    let rows = meta_rows(tx, site, item, plan.edit_last, pass).await?;
     for row in &rows {
         add_post_meta(tx, post.id, &row.key, &row.json).await?;
     }
@@ -588,6 +612,7 @@ async fn meta_rows(
     tx: &mut Transaction,
     site: &str,
     item: &Item,
+    edit_last: Option<i64>,
     pass: &mut PostPass,
 ) -> Result<Vec<DecodedMeta>, PostsError> {
     let mut kept: Vec<Meta> = Vec::new();
@@ -595,13 +620,20 @@ async fn meta_rows(
     for row in &item.meta {
         match rules::meta_rule(&row.key) {
             MetaRule::Skip => {}
-            MetaRule::EditLast => pass.dropped_meta.push(note(
-                item,
-                format!(
-                    "meta {:?}: the WXR has no author IDs, so the editing user is not kept",
-                    row.key
-                ),
-            )),
+            MetaRule::EditLast => match edit_last {
+                Some(local) => remapped.push(DecodedMeta {
+                    key: row.key.clone(),
+                    value: json!(local),
+                    json: local.to_string(),
+                }),
+                None => pass.dropped_meta.push(note(
+                    item,
+                    format!(
+                        "meta {:?}: the editing user is not in the file, so it is not kept",
+                        row.key
+                    ),
+                )),
+            },
             MetaRule::ThumbnailId => match remap_thumbnail(tx, site, &row.value).await? {
                 Ok(local) => remapped.push(DecodedMeta {
                     key: row.key.clone(),

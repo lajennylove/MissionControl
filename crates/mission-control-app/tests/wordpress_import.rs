@@ -1,204 +1,21 @@
-//! The `import wordpress <file>` command (WP2MC W10), run on the app's binary.
+//! The `import wordpress <file>` command (WP2MC W10), run on the app's binary: the flags.
 //!
-//! The command reads a WXR export and runs the W9 import on the database `DATABASE_URL` names.
-//! Each flow is a scratch database (SQLite, or the server `MC_TEST_DATABASE_URL` names) with the
-//! installer's migrations and one administrator made with the app's own `ignite` console. The
-//! binary runs from a temporary folder, so no `.env` is read.
+//! The harness (a freshly installed site, the binary's environment) is in `wordpress_support`.
+//! The end-to-end checks of a run are in `e2e.rs`.
+
+mod wordpress_support;
 
 use std::fs;
-use std::io::Write;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 
-use base64::Engine;
-use ignite_panel::authz;
-use mission_control_app::install::run::run_migrations;
 use mission_control_app::wordpress_cli::{Command as CliCommand, ImportOptions, parse};
-use mission_control_core::users::WORDPRESS_ROLES;
-use mission_control_testing::{ScratchDatabase, scratch_database, tables};
-use orbit_orm::{Database, raw};
 use serde_json::Value as Json;
+use wordpress_support::{Site, code, fixture_wxr, secret_key, stderr, stdout};
 
-/// The fixture WXR file, reused from the import crate's tests.
-fn fixture_wxr() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../mission-control-import/tests/fixtures/site.wxr")
-}
-
-/// The fixture image, which the attachment `2003/05/image.jpg` names.
-fn fixture_image() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../mission-control-import/tests/fixtures/media/image.jpg")
-}
-
-/// A site: a migrated scratch database with one administrator, and a folder for the command to
-/// run in, with a WordPress uploads folder (`uploads/`) and Mission Control's store (`store/`).
-struct Site {
-    scratch: ScratchDatabase,
-    folder: tempfile::TempDir,
-}
-
-impl Site {
-    async fn installed(label: &str) -> Self {
-        let scratch = scratch_database(label).await;
-        run_migrations(scratch.url())
-            .await
-            .expect("the installer's migrations run");
-        // The installer creates the five WordPress roles before the administrator (as its wizard
-        // does), so `administrator` exists for `ignite user role add`.
-        let db = Database::connect(scratch.url()).await.expect("connects");
-        for role in WORDPRESS_ROLES {
-            authz::create_role(&db, role)
-                .await
-                .expect("the role is created");
-        }
-        db.close().await;
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        fs::create_dir_all(folder.path().join("uploads/2003/05")).unwrap();
-        fs::create_dir_all(folder.path().join("store")).unwrap();
-        fs::copy(
-            fixture_image(),
-            folder.path().join("uploads/2003/05/image.jpg"),
-        )
-        .unwrap();
-        let site = Self { scratch, folder };
-        site.console(
-            &[
-                "user",
-                "create",
-                "--email",
-                "admin@example.test",
-                "--name",
-                "admin",
-                "--password-stdin",
-            ],
-            "a long console password\n",
-        );
-        site.console(
-            &["user", "role", "add", "admin@example.test", "administrator"],
-            "",
-        );
-        site
-    }
-
-    fn uploads(&self) -> PathBuf {
-        self.folder.path().join("uploads")
-    }
-
-    fn store(&self) -> PathBuf {
-        self.folder.path().join("store")
-    }
-
-    fn report_path(&self) -> PathBuf {
-        self.folder.path().join("report.json")
-    }
-
-    /// The binary, with the site's environment and the given arguments after `import wordpress`.
-    fn command(&self, extra: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mission-control-app"));
-        command
-            .arg("import")
-            .arg("wordpress")
-            .arg(fixture_wxr())
-            .args(extra)
-            .env("DATABASE_URL", self.scratch.url())
-            .env("IGNITE_SECRET_KEY", secret_key())
-            .env("MC_UPLOADS_DIR", self.store())
-            .current_dir(self.folder.path());
-        command
-    }
-
-    /// Runs the import with `extra` and returns its output.
-    fn import(&self, extra: &[&str]) -> Output {
-        self.command(extra).output().expect("runs the import")
-    }
-
-    /// Runs the app's `ignite` console with `stdin` as its input.
-    fn console(&self, args: &[&str], stdin: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mission-control-app"))
-            .arg("ignite")
-            .args(args)
-            .env("DATABASE_URL", self.scratch.url())
-            .env("IGNITE_SECRET_KEY", secret_key())
-            .current_dir(self.folder.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("runs the console");
-        let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
-        let output = child.wait_with_output().expect("waits for the console");
-        assert!(
-            output.status.success(),
-            "the console {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
-    }
-
-    /// Every table's row count, in name order: a run that writes nothing leaves this unchanged.
-    async fn snapshot(&self) -> Vec<(String, i64)> {
-        let db = Database::connect(self.scratch.url())
-            .await
-            .expect("connects");
-        let mut counts = Vec::new();
-        for name in tables(&db).await {
-            let count: i64 = raw::fetch_scalar(&db, &format!("SELECT COUNT(*) FROM {name}"), &[])
-                .await
-                .expect("the rows are counted");
-            counts.push((name, count));
-        }
-        db.close().await;
-        counts
-    }
-
-    /// The number of files under the store.
-    fn store_files(&self) -> usize {
-        fn count(path: &Path) -> usize {
-            let Ok(entries) = fs::read_dir(path) else {
-                return 0;
-            };
-            entries
-                .flatten()
-                .map(|e| {
-                    if e.path().is_dir() {
-                        count(&e.path())
-                    } else {
-                        1
-                    }
-                })
-                .sum()
-        }
-        count(&self.store())
-    }
-
-    async fn post_count(&self) -> i64 {
-        let db = Database::connect(self.scratch.url())
-            .await
-            .expect("connects");
-        let count = raw::fetch_scalar(&db, "SELECT COUNT(*) FROM posts", &[])
-            .await
-            .expect("the posts are counted");
-        db.close().await;
-        count
-    }
-}
-
-/// A valid `IGNITE_SECRET_KEY`: base64 of 32 bytes.
-fn secret_key() -> String {
-    base64::engine::general_purpose::STANDARD.encode([7u8; 32])
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn code(output: &Output) -> i32 {
-    output.status.code().unwrap_or(-1)
-}
+/// The fixture's attachment without its file (`missing.pdf`), with its address in the export.
+const MISSING_URL: &str = "https://example.test/wp-content/uploads/2003/05/missing.pdf";
 
 // The argument parser (no database, no binary).
 
@@ -313,24 +130,6 @@ fn a_bad_command_line_exits_2_with_the_usage() {
         "the usage is printed: {}",
         stderr(&output)
     );
-}
-
-#[test]
-fn fetch_attachments_is_refused_before_anything_runs() {
-    // No DATABASE_URL: the refusal comes first, so the message is about the flag alone.
-    let output = Command::new(env!("CARGO_BIN_EXE_mission-control-app"))
-        .args(["import", "wordpress"])
-        .arg(fixture_wxr())
-        .arg("--fetch-attachments")
-        .env_remove("DATABASE_URL")
-        .current_dir(std::env::temp_dir())
-        .output()
-        .expect("runs the binary");
-    assert_eq!(code(&output), 1);
-    let err = stderr(&output);
-    assert!(err.contains("--fetch-attachments"), "{err}");
-    assert!(err.contains("not available yet"), "{err}");
-    assert!(!err.contains("DATABASE_URL"), "{err}");
 }
 
 #[test]
@@ -480,5 +279,158 @@ fn a_missing_file_exits_1_and_writes_nothing() {
             stderr(&output)
         );
         assert_eq!(site.snapshot().await, before);
+    });
+}
+
+// The fetch flag (WP2MC W11). The public fetch policy refuses loopback, so a local server is the
+// one place a request could go: it must see no connection.
+
+/// A loopback listener that is never answered. A connection that reaches it is a request the
+/// fetch made, so the count of connections is the check.
+fn loopback() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
+    listener
+        .set_nonblocking(true)
+        .expect("the listener is non-blocking");
+    let base = format!("http://{}", listener.local_addr().expect("has an address"));
+    (listener, base)
+}
+
+/// The connections the listener has been sent so far.
+fn connections(listener: &TcpListener) -> usize {
+    let mut count = 0;
+    while listener.accept().is_ok() {
+        count += 1;
+    }
+    count
+}
+
+/// The fixture export with the missing file's address pointed at `base`, written to `file`.
+fn write_loopback_export(base: &str, file: &Path) {
+    let text = fs::read_to_string(fixture_wxr()).expect("the fixture is there");
+    let text = text.replace(
+        MISSING_URL,
+        &format!("{base}/wp-content/uploads/2003/05/missing.pdf"),
+    );
+    assert!(text.contains(base), "the address was replaced");
+    fs::write(file, text).expect("writes the export");
+}
+
+/// The report's entry for the attachment `source_id` in the media pass, as JSON.
+fn media_skip(report: &Json, source_id: i64) -> Option<String> {
+    let media = report["passes"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"] == "media")?;
+    media["skipped"]
+        .as_array()?
+        .iter()
+        .find(|e| e["source_id"] == source_id)
+        .map(|e| e["reason"].as_str().unwrap_or_default().to_owned())
+}
+
+#[test]
+fn fetch_attachments_reaches_the_fetch_path() {
+    rocket::async_test(async {
+        let site = Site::installed("wp_fetch_flag").await;
+        let (listener, base) = loopback();
+        let file = site.folder.path().join("loopback.wxr");
+        write_loopback_export(&base, &file);
+        let report = site.report_path();
+        let uploads = site.uploads();
+        let output = site
+            .command_for(
+                &file,
+                &[
+                    "--fetch-attachments",
+                    "--uploads",
+                    uploads.to_str().unwrap(),
+                    "--report",
+                    report.to_str().unwrap(),
+                ],
+            )
+            .output()
+            .expect("runs the import");
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert!(
+            !stderr(&output).contains("not available yet"),
+            "{}",
+            stderr(&output)
+        );
+        let json: Json = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        let reason = media_skip(&json, 21).expect("the missing file is listed");
+        assert!(
+            reason.contains("is not fetched"),
+            "the loopback address is refused by the fetch: {reason}"
+        );
+        assert_eq!(
+            connections(&listener),
+            0,
+            "the refused address was never connected to"
+        );
+        // The local copy still comes first: the image is copied, not fetched.
+        assert!(site.store().join("2003/05/image.jpg").is_file());
+    });
+}
+
+#[test]
+fn fetch_is_off_unless_the_flag_is_given() {
+    rocket::async_test(async {
+        let site = Site::installed("wp_fetch_off").await;
+        let (listener, base) = loopback();
+        let file = site.folder.path().join("loopback.wxr");
+        write_loopback_export(&base, &file);
+        let report = site.report_path();
+        let uploads = site.uploads();
+        let output = site
+            .command_for(
+                &file,
+                &[
+                    "--uploads",
+                    uploads.to_str().unwrap(),
+                    "--report",
+                    report.to_str().unwrap(),
+                ],
+            )
+            .output()
+            .expect("runs the import");
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        let json: Json = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        let reason = media_skip(&json, 21).expect("the missing file is listed");
+        assert!(reason.contains("not in the uploads folder"), "{reason}");
+        assert_eq!(connections(&listener), 0);
+    });
+}
+
+#[test]
+fn a_dry_run_with_the_flag_makes_no_request_and_writes_nothing() {
+    rocket::async_test(async {
+        let site = Site::installed("wp_fetch_dry").await;
+        let (listener, base) = loopback();
+        let file = site.folder.path().join("loopback.wxr");
+        write_loopback_export(&base, &file);
+        let before = site.snapshot().await;
+        let uploads = site.uploads();
+        let output = site
+            .command_for(
+                &file,
+                &[
+                    "--dry-run",
+                    "--fetch-attachments",
+                    "--uploads",
+                    uploads.to_str().unwrap(),
+                ],
+            )
+            .output()
+            .expect("runs the import");
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert!(
+            stdout(&output).contains("not fetched in a dry run"),
+            "{}",
+            stdout(&output)
+        );
+        assert_eq!(site.snapshot().await, before, "no table changed");
+        assert_eq!(site.store_files(), 0, "no file was written");
+        assert_eq!(connections(&listener), 0, "a dry run makes no request");
     });
 }

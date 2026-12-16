@@ -7,7 +7,7 @@ use mission_control_core::content::{NewTerm, Post, PostStatus, Taxonomy, Term, g
 use mission_control_core::migrations::migrator;
 use mission_control_import::ledger::{self, SourceKind};
 use mission_control_import::wp2mc::posts::{Authors, import_posts};
-use mission_control_import::wxr::{Item, ItemTerm, Meta, Wxr};
+use mission_control_import::wxr::{Author, Item, ItemTerm, Meta, Wxr};
 use mission_control_testing::{create_users_table, database, unique_email};
 use orbit_orm::{Database, Value, raw};
 use serde_json::json;
@@ -606,4 +606,67 @@ async fn a_mapped_row_that_was_deleted_is_imported_again_and_the_map_moves() {
     assert_ne!(second.id, first.id);
     let mapped = ledger::find(db, SourceKind::Post, SITE, 1).await.unwrap();
     assert_eq!(mapped, Some(second.id));
+}
+
+#[tokio::test]
+async fn edit_last_is_the_new_id_of_the_user_its_author_id_names() {
+    let (test, authors) = ready().await;
+    let db = test.db();
+    let wxr = Wxr {
+        authors: vec![
+            Author {
+                author_id: 7,
+                login: "ann".into(),
+                email: unique_email("ann-wxr"),
+                display_name: "Ann".into(),
+                first_name: String::new(),
+                last_name: String::new(),
+            },
+            Author {
+                author_id: 9,
+                login: "gone".into(),
+                email: unique_email("gone-wxr"),
+                display_name: "Gone".into(),
+                first_name: String::new(),
+                last_name: String::new(),
+            },
+        ],
+        items: vec![
+            Item {
+                meta: vec![Meta {
+                    key: "_edit_last".into(),
+                    value: "7".into(),
+                }],
+                ..item(1, "Known")
+            },
+            Item {
+                meta: vec![Meta {
+                    key: "_edit_last".into(),
+                    value: "9".into(),
+                }],
+                ..item(2, "Unknown")
+            },
+        ],
+        ..Wxr::default()
+    };
+
+    let pass = import_posts(db, SITE, &wxr, &authors).await.unwrap();
+
+    let known = stored(db, "post", "Known").await;
+    assert_eq!(
+        get_post_meta(db, known.id, "_edit_last").await.unwrap(),
+        Some(json!(authors.by_login["ann"]))
+    );
+    let unknown = stored(db, "post", "Unknown").await;
+    assert_eq!(
+        get_post_meta(db, unknown.id, "_edit_last").await.unwrap(),
+        None
+    );
+    assert!(
+        pass.dropped_meta
+            .iter()
+            .any(|m| m.source_id == 2 && m.reason.contains("editing user")),
+        "the dropped value is reported: {:?}",
+        pass.dropped_meta
+    );
 }

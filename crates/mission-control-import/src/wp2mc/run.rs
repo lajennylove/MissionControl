@@ -22,6 +22,10 @@
 //!   reset, not copied (owner decision, plan 5).
 //! - Comments and sticky are counted in `dropped`. Menus are skipped and listed.
 //! - A media item with no uploads folder is listed as skipped, not copied.
+//! - With `--fetch-attachments`, an attachment with no local file is fetched over HTTP (W7b). A local
+//!   file that is present but refused is not fetched instead. A dry run fetches nothing and lists
+//!   such attachments as notes. The fetch runs inside the run's transaction, so the database
+//!   connection stays open while a request is in flight (a download is limited to 300 seconds).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -30,7 +34,8 @@ use orbit_orm::{Database, Error, Transaction, Value, raw};
 
 use crate::ledger::{self, LedgerError, SourceKind};
 use crate::tx;
-use crate::wp2mc::media::{self, AttachmentItem, LocalMedia, MediaError, MediaOutcome};
+use crate::wp2mc::fetch::{FetchOutcome, HttpMedia};
+use crate::wp2mc::media::{self, AttachmentItem, LocalMedia, MediaError, MediaOutcome, MediaSkip};
 use crate::wp2mc::posts::{self, Authors, PostsError};
 use crate::wp2mc::report::{Entry, PassReport, Report};
 use crate::wp2mc::terms::{self, TermsError};
@@ -39,6 +44,9 @@ use crate::wxr::{Item, Wxr};
 
 /// Why an attachment is not copied when no uploads folder was given.
 const NO_UPLOADS: &str = "no uploads folder was given, so the file was not copied";
+/// Why a dry run does not count an attachment it would fetch: a dry run makes no request.
+const DRY_FETCH: &str =
+    "not fetched in a dry run; a real run with --fetch-attachments fetches it over HTTP";
 /// The note for each new user: the password is reset, not copied (owner decision, plan 5).
 const NO_PASSWORD: &str =
     "no password is imported; the user must be sent a password reset before signing in";
@@ -52,8 +60,12 @@ pub struct RunOptions<'a> {
     pub admin: i64,
     /// Write nothing; report what a run would do.
     pub dry_run: bool,
-    /// The local copy of `wp-content/uploads`. `None` lists each attachment as skipped.
+    /// The local copy of `wp-content/uploads`. `None` lists each attachment as skipped, unless it
+    /// can be fetched.
     pub media: Option<&'a LocalMedia>,
+    /// The HTTP source, when `--fetch-attachments` is given. It is used only for an attachment with
+    /// no local file, and never in a dry run.
+    pub fetch: Option<&'a HttpMedia>,
 }
 
 /// Why a run stopped. Items that cannot be imported are not errors: they are in the report.
@@ -322,6 +334,14 @@ fn posts_report(posts: posts::PostPass) -> PassReport {
     pass
 }
 
+/// How one attachment's file was dealt with: from the local copy, or by the HTTP source.
+enum Done {
+    /// The local copy (or the lack of one, when nothing else can fetch it).
+    Local(MediaOutcome),
+    /// The HTTP source.
+    Fetched(FetchOutcome),
+}
+
 /// The media pass: each attachment is one savepoint. A file the database or storage refuses is
 /// rolled back and listed; the next one is tried.
 async fn real_media(
@@ -332,13 +352,14 @@ async fn real_media(
 ) -> Result<PassReport, RunError> {
     let mut pass = PassReport::named("media");
     for item in attachments(wxr) {
-        let Some(media) = options.media else {
+        let attached = attached_file(item);
+        let fetchable = fetchable(options, item);
+        if options.media.is_none() && !fetchable {
             pass.skipped
                 .push(Entry::new(item.post_id, &item.title, NO_UPLOADS));
             continue;
-        };
-        let attached = attached_file(item);
-        if attached.is_empty() {
+        }
+        if attached.is_empty() && !fetchable {
             pass.skipped.push(Entry::new(
                 item.post_id,
                 &item.title,
@@ -378,26 +399,10 @@ async fn real_media(
             author,
         };
         tx::begin_item(tx).await?;
-        match media::import_attachment_in(tx, options.site, media, &item_view).await {
-            Ok(outcome) => {
+        match import_or_fetch(tx, options, item, &item_view).await {
+            Ok(done) => {
                 tx::finish_item(tx).await?;
-                match outcome {
-                    MediaOutcome::Imported { relinked, .. } => {
-                        if relinked {
-                            pass.reimported += 1;
-                        } else {
-                            pass.imported += 1;
-                        }
-                    }
-                    MediaOutcome::AlreadyImported { .. } => pass.already_imported += 1,
-                    MediaOutcome::Skipped { path, reason } => {
-                        pass.skipped.push(Entry::new(
-                            item.post_id,
-                            &item.title,
-                            format!("{path}: {reason}"),
-                        ));
-                    }
-                }
+                count_media(&mut pass, item, done);
             }
             Err(err) if refuses_media(&err) => {
                 tx::abandon_item(tx).await?;
@@ -413,6 +418,84 @@ async fn real_media(
     Ok(pass)
 }
 
+/// Whether the attachment has an address the HTTP source can fetch, and the source is on.
+fn fetchable(options: &RunOptions<'_>, item: &Item) -> bool {
+    options.fetch.is_some() && !item.attachment_url.is_empty()
+}
+
+/// Imports the attachment's file from the local copy when there is one. When the local copy has no
+/// file for it (or there is no local copy), and `--fetch-attachments` is on, fetches it over HTTP.
+/// A local file that is present but refused is not fetched instead.
+async fn import_or_fetch(
+    tx: &mut Transaction,
+    options: &RunOptions<'_>,
+    item: &Item,
+    view: &AttachmentItem<'_>,
+) -> Result<Done, MediaError> {
+    if let Some(media) = options.media
+        && !view.attached_file.is_empty()
+    {
+        let outcome = media::import_attachment_in(tx, options.site, media, view).await?;
+        let missing = matches!(
+            outcome,
+            MediaOutcome::Skipped {
+                reason: MediaSkip::Missing,
+                ..
+            }
+        );
+        if !missing || !fetchable(options, item) {
+            return Ok(Done::Local(outcome));
+        }
+    }
+    match options.fetch {
+        Some(http) if fetchable(options, item) => Ok(Done::Fetched(
+            http.fetch_in(tx, options.site, view, &item.attachment_url)
+                .await?,
+        )),
+        _ => Ok(Done::Local(MediaOutcome::Skipped {
+            path: view.attached_file.to_owned(),
+            reason: MediaSkip::Missing,
+        })),
+    }
+}
+
+/// Counts one attachment in the media pass, or lists it as skipped.
+fn count_media(pass: &mut PassReport, item: &Item, done: Done) {
+    let outcome = match done {
+        Done::Local(outcome) | Done::Fetched(FetchOutcome::Media(outcome)) => outcome,
+        Done::Fetched(FetchOutcome::Skipped { url, reason }) => {
+            pass.skipped.push(Entry::new(
+                item.post_id,
+                &item.title,
+                format!("{url}: {reason}"),
+            ));
+            return;
+        }
+        Done::Fetched(FetchOutcome::Off) => {
+            pass.skipped
+                .push(Entry::new(item.post_id, &item.title, NO_UPLOADS));
+            return;
+        }
+    };
+    match outcome {
+        MediaOutcome::Imported { relinked, .. } => {
+            if relinked {
+                pass.reimported += 1;
+            } else {
+                pass.imported += 1;
+            }
+        }
+        MediaOutcome::AlreadyImported { .. } => pass.already_imported += 1,
+        MediaOutcome::Skipped { path, reason } => {
+            pass.skipped.push(Entry::new(
+                item.post_id,
+                &item.title,
+                format!("{path}: {reason}"),
+            ));
+        }
+    }
+}
+
 /// Whether an attachment's error refuses only that attachment: a database refusal that is not a
 /// lost connection, or a storage or attachment failure for this file. A ledger failure stops the
 /// run.
@@ -424,8 +507,9 @@ fn refuses_media(err: &MediaError) -> bool {
     }
 }
 
-/// The dry-run media pass: no file is written and no row is made. Each attachment is checked the
-/// way the real pass checks it, against the ledger and the file.
+/// The dry-run media pass: no file is written, no row is made and no request is sent. Each
+/// attachment is checked the way the real pass checks it, against the ledger and the file. An
+/// attachment a real run would fetch is listed as a note, since a dry run does not count it.
 async fn dry_media(
     tx: &mut Transaction,
     options: &RunOptions<'_>,
@@ -433,18 +517,29 @@ async fn dry_media(
 ) -> Result<PassReport, RunError> {
     let mut pass = PassReport::named("media");
     for item in attachments(wxr) {
+        let fetchable = fetchable(options, item);
         let Some(media) = options.media else {
-            pass.skipped
-                .push(Entry::new(item.post_id, &item.title, NO_UPLOADS));
+            if fetchable {
+                pass.notes
+                    .push(Entry::new(item.post_id, &item.title, DRY_FETCH));
+            } else {
+                pass.skipped
+                    .push(Entry::new(item.post_id, &item.title, NO_UPLOADS));
+            }
             continue;
         };
         let attached = attached_file(item);
         if attached.is_empty() {
-            pass.skipped.push(Entry::new(
-                item.post_id,
-                &item.title,
-                "the attachment has no _wp_attached_file, so there is no file to copy",
-            ));
+            if fetchable {
+                pass.notes
+                    .push(Entry::new(item.post_id, &item.title, DRY_FETCH));
+            } else {
+                pass.skipped.push(Entry::new(
+                    item.post_id,
+                    &item.title,
+                    "the attachment has no _wp_attached_file, so there is no file to copy",
+                ));
+            }
             continue;
         }
         let mut relink = false;
@@ -467,6 +562,10 @@ async fn dry_media(
         match media::probe(media, attached, &item.post_date) {
             Ok(()) if relink => pass.reimported += 1,
             Ok(()) => pass.imported += 1,
+            Err(MediaSkip::Missing) if fetchable => {
+                pass.notes
+                    .push(Entry::new(item.post_id, &item.title, DRY_FETCH));
+            }
             Err(reason) => pass.skipped.push(Entry::new(
                 item.post_id,
                 &item.title,

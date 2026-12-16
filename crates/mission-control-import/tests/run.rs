@@ -304,6 +304,7 @@ fn options<'a>(
         admin,
         dry_run,
         media,
+        fetch: None,
     }
 }
 

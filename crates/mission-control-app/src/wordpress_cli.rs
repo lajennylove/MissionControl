@@ -16,8 +16,11 @@
 //! - Skipped items do not fail the command: exit status 0 with the skips in the summary. Status 1
 //!   is a failure that stops the run (no file, no database, a lost connection), and nothing is
 //!   committed then.
-//! - `--fetch-attachments` is refused before any file or database is read, because the HTTP fetch
-//!   (W7b) is not merged yet. It is wired when W7b merges.
+//! - `--fetch-attachments` is off unless given (WordPress has the same default, `class-wp-import.php:74`).
+//!   It fetches only an attachment with no local file under `--uploads`, and the address check of
+//!   the fetch module applies: a loopback, private or other non-public address is skipped and
+//!   listed, never connected to. A dry run fetches nothing.
+//! - The relative addresses of `wp:attachment_url` are resolved against the site address above.
 //! - `--rewrite-urls` is accepted, with a warning on standard error, because the W9 run does not
 //!   rewrite links yet.
 
@@ -29,6 +32,7 @@ use std::sync::Arc;
 use mission_control_core::config;
 use mission_control_core::media::{ImageSizes, LocalStorage, Storage};
 use mission_control_core::users::ignite_roles::users_with_cap;
+use mission_control_import::wp2mc::fetch::HttpMedia;
 use mission_control_import::wp2mc::media::LocalMedia;
 use mission_control_import::wp2mc::report::write_json;
 use mission_control_import::wp2mc::run::{RunOptions, run};
@@ -45,7 +49,7 @@ DATABASE_URL. The passes run in order: terms, users, media, posts. Prints the su
 Options:
   --uploads <dir>        the wp-content/uploads folder of the WordPress site; attachment files
                          are copied from it
-  --fetch-attachments    fetch attachment files over HTTP (not available yet)
+  --fetch-attachments    fetch attachment files over HTTP when there is no local copy of them
   --rewrite-urls         rewrite links to the new address (not done yet)
   --dry-run              report what a run would do; write no rows and no files
   --report <file>        also write the report as JSON to <file>
@@ -187,13 +191,6 @@ pub fn run_command(args: &[String]) -> i32 {
 
 /// The import itself: checks the flags, reads the export, runs the W9 import, and reports.
 async fn import_file(options: ImportOptions) -> Result<(), String> {
-    if options.fetch_attachments {
-        return Err(
-            "--fetch-attachments is not available yet: fetching attachment files over HTTP is not \
-             in this build. Copy the WordPress uploads folder and pass it with --uploads <dir>."
-                .to_owned(),
-        );
-    }
     if options.rewrite_urls {
         eprintln!(
             "--rewrite-urls is not done yet: the import does not rewrite links, so they keep \
@@ -239,11 +236,12 @@ async fn import_into(
     let admin = importing_admin(db).await?;
 
     let storage: Arc<dyn Storage> = Arc::new(LocalStorage::new(config.uploads_dir.clone()));
+    let sizes = Arc::new(ImageSizes::new());
     let media = options.uploads.as_ref().map(|dir| {
         LocalMedia::new(
             dir.clone(),
             Arc::clone(&storage),
-            Arc::new(ImageSizes::new()),
+            Arc::clone(&sizes),
             config.upload_max_bytes,
         )
     });
@@ -262,11 +260,22 @@ async fn import_into(
         );
     }
 
+    let fetch = options.fetch_attachments.then(|| {
+        HttpMedia::new(
+            Arc::clone(&storage),
+            Arc::clone(&sizes),
+            config.upload_max_bytes,
+            site,
+            true,
+        )
+    });
+
     let run_options = RunOptions {
         site,
         admin,
         dry_run: options.dry_run,
         media: media.as_ref(),
+        fetch: fetch.as_ref(),
     };
     let report = run(db, wxr, &run_options)
         .await
