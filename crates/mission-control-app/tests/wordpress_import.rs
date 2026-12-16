@@ -133,18 +133,13 @@ fn a_bad_command_line_exits_2_with_the_usage() {
 }
 
 #[test]
-fn rewrite_urls_is_accepted_and_says_it_is_not_done() {
+fn rewrite_urls_is_accepted_without_a_warning() {
     rocket::async_test(async {
         let site = Site::installed("wp_rewrite").await;
         let output = site.import(&["--rewrite-urls", "--dry-run"]);
         assert_eq!(code(&output), 0, "{}", stderr(&output));
         assert!(
-            stderr(&output).contains("--rewrite-urls"),
-            "{}",
-            stderr(&output)
-        );
-        assert!(
-            stderr(&output).contains("not done yet"),
+            !stderr(&output).contains("not done yet"),
             "{}",
             stderr(&output)
         );

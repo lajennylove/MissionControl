@@ -36,7 +36,7 @@ use crate::ledger::{self, LedgerError, SourceKind};
 use crate::tx;
 use crate::wp2mc::fetch::{FetchOutcome, HttpMedia};
 use crate::wp2mc::media::{self, AttachmentItem, LocalMedia, MediaError, MediaOutcome, MediaSkip};
-use crate::wp2mc::posts::{self, Authors, PostsError};
+use crate::wp2mc::posts::{self, Authors, PostsError, PostsOptions};
 use crate::wp2mc::report::{Entry, PassReport, Report};
 use crate::wp2mc::terms::{self, TermsError};
 use crate::wp2mc::users::{self, UserPass, UsersError};
@@ -66,6 +66,9 @@ pub struct RunOptions<'a> {
     /// The HTTP source, when `--fetch-attachments` is given. It is used only for an attachment with
     /// no local file, and never in a dry run.
     pub fetch: Option<&'a HttpMedia>,
+    /// Rewrite the links of post content that point to the old site to the new addresses
+    /// (`--rewrite-urls`). Off by default.
+    pub rewrite_urls: bool,
 }
 
 /// Why a run stopped. Items that cannot be imported are not errors: they are in the report.
@@ -200,7 +203,10 @@ async fn run_passes(
         real_media(tx, wxr, options, &authors).await?
     };
 
-    let posts = posts::import_posts_in(tx, site, wxr, &authors).await?;
+    let posts_options = PostsOptions {
+        rewrite_urls: options.rewrite_urls,
+    };
+    let posts = posts::import_posts_with_in(tx, site, wxr, &authors, &posts_options).await?;
     let posts_pass = posts_report(posts);
 
     // The posts pass runs after media, so an attachment's parent post is known only now.
@@ -327,8 +333,10 @@ fn posts_report(posts: posts::PostPass) -> PassReport {
         .chain(&posts.author_fallback)
         .chain(&posts.dropped_meta)
         .chain(&posts.dropped_terms)
+        .chain(&posts.unknown_links)
         .map(|n| Entry::new(n.source_id, &n.title, &n.reason))
         .collect();
+    pass.links_rewritten = posts.links_rewritten;
     pass.dropped.insert("comments", posts.comments_dropped);
     pass.dropped.insert("sticky", posts.sticky_dropped);
     pass

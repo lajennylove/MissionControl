@@ -305,6 +305,7 @@ fn options<'a>(
         dry_run,
         media,
         fetch: None,
+        rewrite_urls: false,
     }
 }
 
