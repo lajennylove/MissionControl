@@ -45,15 +45,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use mission_control_core::media::{ImageSizes, Storage, StorageError, check_size, get_attachment};
-use orbit_orm::Database;
+use mission_control_core::media::{ImageSizes, Storage, StorageError, check_size};
+use orbit_orm::{Database, Transaction};
 use reqwest::header::LOCATION;
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, Url};
 
 use crate::ledger::{self, SourceKind};
 use crate::wp2mc::media::{
-    AttachmentItem, LocalMedia, MediaError, MediaOutcome, import_attachment,
+    AttachmentItem, LocalMedia, MediaError, MediaOutcome, attachment_exists, import_attachment_in,
 };
 
 /// How long one download may take, as WordPress's `download_url` allows (300 seconds).
@@ -118,7 +118,8 @@ impl HttpMedia {
         self.enabled
     }
 
-    /// Fetches one attachment's file and imports it as the W7a importer does.
+    /// Fetches one attachment's file and imports it as the W7a importer does, in a transaction of
+    /// its own.
     ///
     /// `attachment_url` is `wp:attachment_url` as the WXR file gives it: absolute, or relative to
     /// `wp:base_site_url`. `site` is the WordPress site address the ledger keys on.
@@ -138,10 +139,31 @@ impl HttpMedia {
         if !self.enabled {
             return Ok(FetchOutcome::Off);
         }
+        db.transaction(async |tx| self.fetch_in(tx, site, item, attachment_url).await)
+            .await
+    }
+
+    /// [`HttpMedia::fetch`] on the transaction `tx`, which the caller holds (the import run does).
+    /// The row, its meta and its ledger entry commit or roll back with the caller's writes. The
+    /// network request is made while the transaction is open.
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpMedia::fetch`].
+    pub async fn fetch_in(
+        &self,
+        tx: &mut Transaction,
+        site: &str,
+        item: &AttachmentItem<'_>,
+        attachment_url: &str,
+    ) -> Result<FetchOutcome, MediaError> {
+        if !self.enabled {
+            return Ok(FetchOutcome::Off);
+        }
 
         if let Some(local_id) =
-            ledger::find(db, SourceKind::Attachment, site, item.source_id).await?
-            && get_attachment(db, local_id).await?.is_some()
+            ledger::find(&mut *tx, SourceKind::Attachment, site, item.source_id).await?
+            && attachment_exists(tx, local_id).await?
         {
             return Ok(FetchOutcome::Media(MediaOutcome::AlreadyImported {
                 local_id,
@@ -190,7 +212,7 @@ impl HttpMedia {
             attached_file: &name,
             ..*item
         };
-        let outcome = import_attachment(db, site, &local, &staged_item).await;
+        let outcome = import_attachment_in(tx, site, &local, &staged_item).await;
         drop(staging);
         Ok(FetchOutcome::Media(outcome?))
     }

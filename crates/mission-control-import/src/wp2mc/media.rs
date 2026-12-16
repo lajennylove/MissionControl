@@ -424,8 +424,8 @@ async fn write_meta(
     Ok(())
 }
 
-/// Whether `id` is an attachment row, on the transaction.
-async fn attachment_exists(tx: &mut Transaction, id: i64) -> Result<bool, OrmError> {
+/// Whether the post `id` still exists and is an attachment, on the transaction.
+pub async fn attachment_exists(tx: &mut Transaction, id: i64) -> Result<bool, OrmError> {
     let post: Option<Post> = Post::query().find(&mut *tx, id).await?;
     Ok(post.is_some_and(|post| post.post_type == "attachment"))
 }
